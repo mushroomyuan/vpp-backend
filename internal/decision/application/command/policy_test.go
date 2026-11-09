@@ -3,6 +3,7 @@ package command_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/application"
 	"github.com/mushroomyuan/vpp-backend/decision/application/command"
 	"github.com/mushroomyuan/vpp-backend/decision/application/query"
+	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
@@ -19,14 +21,18 @@ import (
 func TestPolicyCRUD_Lock_Name_AndEnablePrecheck(t *testing.T) {
 	repo := memory.NewPolicyRepository()
 	resource := &fakeResource{scope: readyScope()}
-	app := application.New(application.Dependencies{Policies: repo, Resource: resource, Metrics: nopMetrics{}})
+	evaluators := evaluation.NewRegistry(
+		evaluation.NewSOCEvaluator(memory.NewCooldownStore(), time.Minute, seqPolicyIDs()),
+	)
+	app := application.New(application.Dependencies{Policies: repo, Resource: resource, Evaluators: evaluators, Metrics: nopMetrics{}})
 	ctx := context.Background()
 
 	created, err := app.Commands.CreatePolicy.Handle(ctx, sampleCreate("asset soc"))
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if created.Enabled || created.Version != 1 || created.SOC.MinSOC != 20 {
+	createdSpec, ok := created.Spec.(*policy.SOCThresholdSpec)
+	if created.Enabled || created.Version != 1 || !ok || createdSpec.MinSOC != 20 {
 		t.Fatalf("created = %+v", created)
 	}
 	if created.ID == "" {
@@ -219,7 +225,7 @@ func sampleCreate(name string) command.CreatePolicy {
 		Kind:     policy.KindSOCThreshold,
 		Scope:    policy.TargetScope{Type: port.ScopeAsset, ID: "asset-1"},
 		Cooldown: 2 * time.Minute,
-		SOC: &policy.SOCThresholdSpec{
+		Spec: &policy.SOCThresholdSpec{
 			MinSOC: 20, MaxSOC: 90, ChargePowerKW: 100, DischargePowerKW: 80,
 		},
 	}
@@ -233,7 +239,15 @@ func updateOf(current *policy.Policy, name string) command.UpdatePolicy {
 		Name:     name,
 		Scope:    current.Scope,
 		Cooldown: current.Cooldown,
-		SOC:      current.SOC,
+		Spec:     current.Spec,
+	}
+}
+
+func seqPolicyIDs() func() string {
+	n := 0
+	return func() string {
+		n++
+		return fmt.Sprintf("id-%d", n)
 	}
 }
 

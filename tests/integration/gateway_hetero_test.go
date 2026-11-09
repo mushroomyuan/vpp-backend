@@ -161,7 +161,7 @@ func TestGateway_TwoVendorsCanonicalBinding(t *testing.T) {
 	// A one-millisecond cooldown lets the same policy fire again after the address change.
 	updated, err := e.Policies.Commands.UpdatePolicy.Handle(ctx, decisioncommand.UpdatePolicy{
 		TenantID: tenantID, ID: enabled.ID, Name: enabled.Name, Version: enabled.Version,
-		Scope: enabled.Scope, Cooldown: time.Millisecond, SOC: enabled.SOC,
+		Scope: enabled.Scope, Cooldown: time.Millisecond, Spec: enabled.Spec,
 	})
 	require.NoError(t, err)
 	require.True(t, updated.Enabled)

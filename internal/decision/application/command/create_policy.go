@@ -17,7 +17,7 @@ type CreatePolicy struct {
 	Kind     policy.Kind
 	Scope    policy.TargetScope
 	Cooldown time.Duration
-	SOC      *policy.SOCThresholdSpec
+	Spec     policy.Spec
 }
 
 // CreatePolicyHandler stores a new policy.
@@ -38,11 +38,6 @@ func NewCreatePolicyHandler(repo policy.Repository, metricsClient decorator.Metr
 }
 
 func (h createPolicyHandler) Handle(ctx context.Context, cmd CreatePolicy) (*policy.Policy, error) {
-	var spec *policy.SOCThresholdSpec
-	if cmd.SOC != nil {
-		copied := *cmd.SOC
-		spec = &copied
-	}
 	created, err := policy.NewPolicy(policy.NewPolicyParams{
 		ID:       idgen.Must(),
 		TenantID: cmd.TenantID,
@@ -51,7 +46,7 @@ func (h createPolicyHandler) Handle(ctx context.Context, cmd CreatePolicy) (*pol
 		Scope:    cmd.Scope,
 		Enabled:  false,
 		Cooldown: cmd.Cooldown,
-		SOC:      spec,
+		Spec:     cmd.Spec,
 	})
 	if err != nil {
 		return nil, policy.Invalid(err)

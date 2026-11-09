@@ -8,18 +8,8 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 )
 
-// SOCScopeQuery is the ResolveScope request used before a SOC policy may be enabled.
-// Active storage CUs must have a valid energy.storage.v1 spec, a SOC read binding,
-// and an active-power setpoint write binding. Other CUs are exclusions, not failures.
-func SOCScopeQuery(p *Policy) (port.ScopeQuery, error) {
-	if err := p.Validate(); err != nil {
-		return port.ScopeQuery{}, err
-	}
-	if p.Kind != KindSOCThreshold {
-		return port.ScopeQuery{}, fmt.Errorf("policy: kind %q has no scope precheck", p.Kind)
-	}
-	return SOCScopeQueryFor(p.TenantID, p.Scope)
-}
+// The per-kind scope precheck lives with the kind's evaluator in domain/evaluation,
+// so enable precheck and the decision cycle resolve scope the same way.
 
 // SOCScopeQueryFor is the ResolveScope request for a SOC objective.
 // Enable precheck and plan execution both use it, so a revision check sees the same members.

@@ -4,6 +4,7 @@ package application
 import (
 	"github.com/mushroomyuan/vpp-backend/decision/application/command"
 	"github.com/mushroomyuan/vpp-backend/decision/application/query"
+	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
@@ -11,9 +12,10 @@ import (
 
 // Dependencies are the ports the policy API needs.
 type Dependencies struct {
-	Policies policy.Repository
-	Resource port.ResourcePort
-	Metrics  decorator.MetricsClient
+	Policies   policy.Repository
+	Resource   port.ResourcePort
+	Evaluators *evaluation.Registry
+	Metrics    decorator.MetricsClient
 }
 
 // Application is the policy API. The decision cycle is wired in the process composition root.
@@ -37,17 +39,17 @@ type Queries struct {
 	ListPolicies query.ListPoliciesHandler
 }
 
-// New wires handlers. Both dependencies are required.
+// New wires handlers. All dependencies are required.
 func New(deps Dependencies) Application {
-	if deps.Policies == nil || deps.Resource == nil || deps.Metrics == nil {
-		panic("application.New: policies, resource, and metrics are required")
+	if deps.Policies == nil || deps.Resource == nil || deps.Evaluators == nil || deps.Metrics == nil {
+		panic("application.New: policies, resource, evaluators, and metrics are required")
 	}
 	return Application{
 		Commands: Commands{
 			CreatePolicy:  command.NewCreatePolicyHandler(deps.Policies, deps.Metrics),
-			UpdatePolicy:  command.NewUpdatePolicyHandler(deps.Policies, deps.Resource, deps.Metrics),
+			UpdatePolicy:  command.NewUpdatePolicyHandler(deps.Policies, deps.Resource, deps.Evaluators, deps.Metrics),
 			DeletePolicy:  command.NewDeletePolicyHandler(deps.Policies, deps.Metrics),
-			EnablePolicy:  command.NewEnablePolicyHandler(deps.Policies, deps.Resource, deps.Metrics),
+			EnablePolicy:  command.NewEnablePolicyHandler(deps.Policies, deps.Resource, deps.Evaluators, deps.Metrics),
 			DisablePolicy: command.NewDisablePolicyHandler(deps.Policies, deps.Metrics),
 		},
 		Queries: Queries{

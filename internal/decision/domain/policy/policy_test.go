@@ -18,9 +18,10 @@ func TestNewPolicy_SOCThreshold(t *testing.T) {
 	if p.Version != 1 || !p.Enabled || p.Kind != KindSOCThreshold {
 		t.Fatalf("policy = %+v", p)
 	}
-	params.SOC.MinSOC = 1
-	if p.SOC.MinSOC != 20 {
-		t.Fatal("constructor must copy the SOC spec")
+	spec := socThreshold(t, p)
+	params.Spec.(*SOCThresholdSpec).MinSOC = 1
+	if spec.MinSOC != 20 {
+		t.Fatal("constructor must copy the spec")
 	}
 }
 
@@ -37,12 +38,15 @@ func TestNewPolicy_Rejects(t *testing.T) {
 		{name: "point scope", mutate: func(p *NewPolicyParams) { p.Scope.Type = "point" }, want: "scope type"},
 		{name: "missing scope id", mutate: func(p *NewPolicyParams) { p.Scope.ID = "" }, want: "scope id is required"},
 		{name: "negative cooldown", mutate: func(p *NewPolicyParams) { p.Cooldown = -time.Second }, want: "cooldown"},
-		{name: "unknown kind", mutate: func(p *NewPolicyParams) { p.Kind = "market" }, want: "unknown kind"},
-		{name: "missing soc spec", mutate: func(p *NewPolicyParams) { p.SOC = nil }, want: "soc threshold spec"},
-		{name: "soc out of range", mutate: func(p *NewPolicyParams) { p.SOC.MaxSOC = 101 }, want: "max_soc"},
-		{name: "min not below max", mutate: func(p *NewPolicyParams) { p.SOC.MinSOC = 90; p.SOC.MaxSOC = 90 }, want: "min_soc"},
-		{name: "zero charge power", mutate: func(p *NewPolicyParams) { p.SOC.ChargePowerKW = 0 }, want: "charge_power_kw"},
-		{name: "negative discharge power", mutate: func(p *NewPolicyParams) { p.SOC.DischargePowerKW = -10 }, want: "discharge_power_kw"},
+		{name: "kind without matching spec", mutate: func(p *NewPolicyParams) { p.Kind = "market" }, want: "does not match"},
+		{name: "missing spec", mutate: func(p *NewPolicyParams) { p.Spec = nil }, want: "spec is required"},
+		{name: "soc out of range", mutate: func(p *NewPolicyParams) { p.Spec.(*SOCThresholdSpec).MaxSOC = 101 }, want: "max_soc"},
+		{name: "min not below max", mutate: func(p *NewPolicyParams) {
+			p.Spec.(*SOCThresholdSpec).MinSOC = 90
+			p.Spec.(*SOCThresholdSpec).MaxSOC = 90
+		}, want: "min_soc"},
+		{name: "zero charge power", mutate: func(p *NewPolicyParams) { p.Spec.(*SOCThresholdSpec).ChargePowerKW = 0 }, want: "charge_power_kw"},
+		{name: "negative discharge power", mutate: func(p *NewPolicyParams) { p.Spec.(*SOCThresholdSpec).DischargePowerKW = -10 }, want: "discharge_power_kw"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -66,12 +70,12 @@ func TestNewPolicy_ZeroCooldownAndDisabled(t *testing.T) {
 	}
 }
 
-func TestSOCScopeQuery(t *testing.T) {
+func TestSOCScopeQueryFor(t *testing.T) {
 	p, err := NewPolicy(validPolicyParams())
 	if err != nil {
 		t.Fatal(err)
 	}
-	query, err := SOCScopeQuery(p)
+	query, err := SOCScopeQueryFor(p.TenantID, p.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +113,16 @@ func TestDirectionAndCooldownKey(t *testing.T) {
 	}
 }
 
+// socThreshold extracts the SOC spec for tests that mutate policy fields.
+func socThreshold(t *testing.T, p *Policy) *SOCThresholdSpec {
+	t.Helper()
+	spec, ok := p.Spec.(*SOCThresholdSpec)
+	if !ok {
+		t.Fatalf("policy %s spec = %T, want *SOCThresholdSpec", p.ID, p.Spec)
+	}
+	return spec
+}
+
 type fakeCooldown struct{}
 
 func (fakeCooldown) CoolingDown(context.Context, CooldownKey, time.Time) (bool, error) {
@@ -127,7 +141,7 @@ func validPolicyParams() NewPolicyParams {
 		Scope:    TargetScope{Type: port.ScopeAsset, ID: "asset-1"},
 		Enabled:  true,
 		Cooldown: 2 * time.Minute,
-		SOC: &SOCThresholdSpec{
+		Spec: &SOCThresholdSpec{
 			MinSOC:           20,
 			MaxSOC:           90,
 			ChargePowerKW:    100,

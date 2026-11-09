@@ -34,13 +34,13 @@ func policyToProto(p *policy.Policy) *decisionpb.Policy {
 	if !p.UpdatedAt.IsZero() {
 		out.UpdatedAt = timestamppb.New(p.UpdatedAt)
 	}
-	if p.SOC != nil {
-		out.SOC = &decisionpb.SOCThresholdSpec{
-			MinSOC:           p.SOC.MinSOC,
-			MaxSOC:           p.SOC.MaxSOC,
-			ChargePowerKW:    p.SOC.ChargePowerKW,
-			DischargePowerKW: p.SOC.DischargePowerKW,
-		}
+	switch spec := p.Spec.(type) {
+	case nil:
+	case *policy.SOCThresholdSpec:
+		out.Spec = &decisionpb.Policy_SOCThreshold{SOCThreshold: socToProto(spec)}
+	default:
+		// Unknown spec types serialize without a body rather than failing the
+		// whole read; the kind field still tells the client what it is.
 	}
 	return out
 }
@@ -94,6 +94,49 @@ func scopeFromProto(scope *decisionpb.TargetScope) (policy.TargetScope, error) {
 		return policy.TargetScope{}, policy.Invalid(fmt.Errorf("policy: scope type %q is not site, asset, or cu", scope.GetType().String()))
 	}
 	return policy.TargetScope{Type: kind, ID: scope.GetID()}, nil
+}
+
+func socToProto(spec *policy.SOCThresholdSpec) *decisionpb.SOCThresholdSpec {
+	if spec == nil {
+		return nil
+	}
+	return &decisionpb.SOCThresholdSpec{
+		MinSOC:           spec.MinSOC,
+		MaxSOC:           spec.MaxSOC,
+		ChargePowerKW:    spec.ChargePowerKW,
+		DischargePowerKW: spec.DischargePowerKW,
+	}
+}
+
+// specFromCreateProto converts the request oneof into a domain spec. The spec
+// kind must match the declared policy kind; NewPolicy re-checks this.
+func specFromCreateProto(kind policy.Kind, raw any) (policy.Spec, error) {
+	switch spec := raw.(type) {
+	case nil:
+		return nil, policy.Invalid(fmt.Errorf("policy: spec is required"))
+	case *decisionpb.CreatePolicyRequest_SOCThreshold:
+		soc := socFromProto(spec.SOCThreshold)
+		if kind != policy.KindSOCThreshold {
+			return nil, policy.Invalid(fmt.Errorf("policy: SOCThreshold spec does not match kind %q", kind))
+		}
+		return soc, nil
+	default:
+		return nil, policy.Invalid(fmt.Errorf("policy: unsupported spec type %T", raw))
+	}
+}
+
+// specFromUpdateProto converts the request oneof into a domain spec. The
+// stored kind stays authoritative; policy.Validate re-checks that the spec
+// kind matches it.
+func specFromUpdateProto(raw any) (policy.Spec, error) {
+	switch spec := raw.(type) {
+	case nil:
+		return nil, policy.Invalid(fmt.Errorf("policy: spec is required"))
+	case *decisionpb.UpdatePolicyRequest_SOCThreshold:
+		return socFromProto(spec.SOCThreshold), nil
+	default:
+		return nil, policy.Invalid(fmt.Errorf("policy: unsupported spec type %T", raw))
+	}
 }
 
 func socFromProto(spec *decisionpb.SOCThresholdSpec) *policy.SOCThresholdSpec {

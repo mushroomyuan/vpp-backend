@@ -33,8 +33,12 @@ func TestPolicyRepository_NameLockAndSoftDelete(t *testing.T) {
 	}
 
 	loaded, err := repo.FindByID(ctx, first.TenantID, first.ID)
-	if err != nil || loaded.SOC.ChargePowerKW != 100 || loaded.Cooldown != 2*time.Minute {
+	if err != nil || loaded == nil {
 		t.Fatalf("loaded = %+v err %v", loaded, err)
+	}
+	loadedSpec, ok := loaded.Spec.(*policy.SOCThresholdSpec)
+	if !ok || loadedSpec.ChargePowerKW != 100 || loaded.Cooldown != 2*time.Minute {
+		t.Fatalf("loaded = %+v", loaded)
 	}
 
 	stale := loaded.Clone()
@@ -117,12 +121,12 @@ func mustPolicy(t *testing.T, id, tenantID, name string) *policy.Policy {
 		Kind:     policy.KindSOCThreshold,
 		Scope:    policy.TargetScope{Type: port.ScopeAsset, ID: "asset-1"},
 		Cooldown: 2 * time.Minute,
-		SOC: &policy.SOCThresholdSpec{
+		Spec: &policy.SOCThresholdSpec{
 			MinSOC: 20, MaxSOC: 90, ChargePowerKW: 100, DischargePowerKW: 80,
 		},
 	})
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	now := time.Now().UTC()
 	p.CreatedAt = now

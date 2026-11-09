@@ -256,8 +256,14 @@ type Policy struct {
 	// Zero means the process default cooldown. It does not disable cooldown.
 	Cooldown *durationpb.Duration `protobuf:"bytes,7,opt,name=Cooldown,proto3" json:"Cooldown,omitempty"`
 	// Version starts at 1. Update, Enable, and Disable send the version they read.
-	Version       int64                  `protobuf:"varint,8,opt,name=Version,proto3" json:"Version,omitempty"`
-	SOC           *SOCThresholdSpec      `protobuf:"bytes,9,opt,name=SOC,proto3" json:"SOC,omitempty"`
+	Version int64 `protobuf:"varint,8,opt,name=Version,proto3" json:"Version,omitempty"`
+	// Spec is the typed policy body. Exactly one member is set and it always
+	// matches Kind.
+	//
+	// Types that are valid to be assigned to Spec:
+	//
+	//	*Policy_SOCThreshold
+	Spec          isPolicy_Spec          `protobuf_oneof:"Spec"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=CreatedAt,proto3" json:"CreatedAt,omitempty"`
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=UpdatedAt,proto3" json:"UpdatedAt,omitempty"`
 	CreatedBy     string                 `protobuf:"bytes,12,opt,name=CreatedBy,proto3" json:"CreatedBy,omitempty"`
@@ -352,9 +358,18 @@ func (x *Policy) GetVersion() int64 {
 	return 0
 }
 
-func (x *Policy) GetSOC() *SOCThresholdSpec {
+func (x *Policy) GetSpec() isPolicy_Spec {
 	if x != nil {
-		return x.SOC
+		return x.Spec
+	}
+	return nil
+}
+
+func (x *Policy) GetSOCThreshold() *SOCThresholdSpec {
+	if x != nil {
+		if x, ok := x.Spec.(*Policy_SOCThreshold); ok {
+			return x.SOCThreshold
+		}
 	}
 	return nil
 }
@@ -387,14 +402,27 @@ func (x *Policy) GetUpdatedBy() string {
 	return ""
 }
 
+type isPolicy_Spec interface {
+	isPolicy_Spec()
+}
+
+type Policy_SOCThreshold struct {
+	SOCThreshold *SOCThresholdSpec `protobuf:"bytes,9,opt,name=SOCThreshold,proto3,oneof"`
+}
+
+func (*Policy_SOCThreshold) isPolicy_Spec() {}
+
 type CreatePolicyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TenantID      string                 `protobuf:"bytes,1,opt,name=TenantID,proto3" json:"TenantID,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=Name,proto3" json:"Name,omitempty"`
-	Kind          PolicyKind             `protobuf:"varint,3,opt,name=Kind,proto3,enum=decisionpb.PolicyKind" json:"Kind,omitempty"`
-	Scope         *TargetScope           `protobuf:"bytes,4,opt,name=Scope,proto3" json:"Scope,omitempty"`
-	Cooldown      *durationpb.Duration   `protobuf:"bytes,5,opt,name=Cooldown,proto3" json:"Cooldown,omitempty"`
-	SOC           *SOCThresholdSpec      `protobuf:"bytes,6,opt,name=SOC,proto3" json:"SOC,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	TenantID string                 `protobuf:"bytes,1,opt,name=TenantID,proto3" json:"TenantID,omitempty"`
+	Name     string                 `protobuf:"bytes,2,opt,name=Name,proto3" json:"Name,omitempty"`
+	Kind     PolicyKind             `protobuf:"varint,3,opt,name=Kind,proto3,enum=decisionpb.PolicyKind" json:"Kind,omitempty"`
+	Scope    *TargetScope           `protobuf:"bytes,4,opt,name=Scope,proto3" json:"Scope,omitempty"`
+	Cooldown *durationpb.Duration   `protobuf:"bytes,5,opt,name=Cooldown,proto3" json:"Cooldown,omitempty"`
+	// Types that are valid to be assigned to Spec:
+	//
+	//	*CreatePolicyRequest_SOCThreshold
+	Spec          isCreatePolicyRequest_Spec `protobuf_oneof:"Spec"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -464,12 +492,31 @@ func (x *CreatePolicyRequest) GetCooldown() *durationpb.Duration {
 	return nil
 }
 
-func (x *CreatePolicyRequest) GetSOC() *SOCThresholdSpec {
+func (x *CreatePolicyRequest) GetSpec() isCreatePolicyRequest_Spec {
 	if x != nil {
-		return x.SOC
+		return x.Spec
 	}
 	return nil
 }
+
+func (x *CreatePolicyRequest) GetSOCThreshold() *SOCThresholdSpec {
+	if x != nil {
+		if x, ok := x.Spec.(*CreatePolicyRequest_SOCThreshold); ok {
+			return x.SOCThreshold
+		}
+	}
+	return nil
+}
+
+type isCreatePolicyRequest_Spec interface {
+	isCreatePolicyRequest_Spec()
+}
+
+type CreatePolicyRequest_SOCThreshold struct {
+	SOCThreshold *SOCThresholdSpec `protobuf:"bytes,6,opt,name=SOCThreshold,proto3,oneof"`
+}
+
+func (*CreatePolicyRequest_SOCThreshold) isCreatePolicyRequest_Spec() {}
 
 type GetPolicyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -619,18 +666,21 @@ func (x *ListPoliciesResponse) GetPolicies() []*Policy {
 	return nil
 }
 
-// UpdatePolicy replaces name, scope, cooldown, and the SOC spec.
+// UpdatePolicy replaces name, scope, cooldown, and the policy spec.
 // Kind and Enabled stay as stored. Enabled policies are prechecked again
 // against the new scope and spec; a failed precheck does not write.
 type UpdatePolicyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TenantID      string                 `protobuf:"bytes,1,opt,name=TenantID,proto3" json:"TenantID,omitempty"`
-	ID            string                 `protobuf:"bytes,2,opt,name=ID,proto3" json:"ID,omitempty"`
-	Version       int64                  `protobuf:"varint,3,opt,name=Version,proto3" json:"Version,omitempty"`
-	Name          string                 `protobuf:"bytes,4,opt,name=Name,proto3" json:"Name,omitempty"`
-	Scope         *TargetScope           `protobuf:"bytes,5,opt,name=Scope,proto3" json:"Scope,omitempty"`
-	Cooldown      *durationpb.Duration   `protobuf:"bytes,6,opt,name=Cooldown,proto3" json:"Cooldown,omitempty"`
-	SOC           *SOCThresholdSpec      `protobuf:"bytes,7,opt,name=SOC,proto3" json:"SOC,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	TenantID string                 `protobuf:"bytes,1,opt,name=TenantID,proto3" json:"TenantID,omitempty"`
+	ID       string                 `protobuf:"bytes,2,opt,name=ID,proto3" json:"ID,omitempty"`
+	Version  int64                  `protobuf:"varint,3,opt,name=Version,proto3" json:"Version,omitempty"`
+	Name     string                 `protobuf:"bytes,4,opt,name=Name,proto3" json:"Name,omitempty"`
+	Scope    *TargetScope           `protobuf:"bytes,5,opt,name=Scope,proto3" json:"Scope,omitempty"`
+	Cooldown *durationpb.Duration   `protobuf:"bytes,6,opt,name=Cooldown,proto3" json:"Cooldown,omitempty"`
+	// Types that are valid to be assigned to Spec:
+	//
+	//	*UpdatePolicyRequest_SOCThreshold
+	Spec          isUpdatePolicyRequest_Spec `protobuf_oneof:"Spec"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -707,12 +757,31 @@ func (x *UpdatePolicyRequest) GetCooldown() *durationpb.Duration {
 	return nil
 }
 
-func (x *UpdatePolicyRequest) GetSOC() *SOCThresholdSpec {
+func (x *UpdatePolicyRequest) GetSpec() isUpdatePolicyRequest_Spec {
 	if x != nil {
-		return x.SOC
+		return x.Spec
 	}
 	return nil
 }
+
+func (x *UpdatePolicyRequest) GetSOCThreshold() *SOCThresholdSpec {
+	if x != nil {
+		if x, ok := x.Spec.(*UpdatePolicyRequest_SOCThreshold); ok {
+			return x.SOCThreshold
+		}
+	}
+	return nil
+}
+
+type isUpdatePolicyRequest_Spec interface {
+	isUpdatePolicyRequest_Spec()
+}
+
+type UpdatePolicyRequest_SOCThreshold struct {
+	SOCThreshold *SOCThresholdSpec `protobuf:"bytes,7,opt,name=SOCThreshold,proto3,oneof"`
+}
+
+func (*UpdatePolicyRequest_SOCThreshold) isUpdatePolicyRequest_Spec() {}
 
 type DeletePolicyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1021,7 +1090,7 @@ const file_decision_service_proto_rawDesc = "" +
 	"\x06MinSOC\x18\x01 \x01(\x01R\x06MinSOC\x12\x16\n" +
 	"\x06MaxSOC\x18\x02 \x01(\x01R\x06MaxSOC\x12$\n" +
 	"\rChargePowerKW\x18\x03 \x01(\x01R\rChargePowerKW\x12*\n" +
-	"\x10DischargePowerKW\x18\x04 \x01(\x01R\x10DischargePowerKW\"\xee\x03\n" +
+	"\x10DischargePowerKW\x18\x04 \x01(\x01R\x10DischargePowerKW\"\x8a\x04\n" +
 	"\x06Policy\x12\x0e\n" +
 	"\x02ID\x18\x01 \x01(\tR\x02ID\x12\x1a\n" +
 	"\bTenantID\x18\x02 \x01(\tR\bTenantID\x12\x12\n" +
@@ -1030,20 +1099,22 @@ const file_decision_service_proto_rawDesc = "" +
 	"\x05Scope\x18\x05 \x01(\v2\x17.decisionpb.TargetScopeR\x05Scope\x12\x18\n" +
 	"\aEnabled\x18\x06 \x01(\bR\aEnabled\x125\n" +
 	"\bCooldown\x18\a \x01(\v2\x19.google.protobuf.DurationR\bCooldown\x12\x18\n" +
-	"\aVersion\x18\b \x01(\x03R\aVersion\x12.\n" +
-	"\x03SOC\x18\t \x01(\v2\x1c.decisionpb.SOCThresholdSpecR\x03SOC\x128\n" +
+	"\aVersion\x18\b \x01(\x03R\aVersion\x12B\n" +
+	"\fSOCThreshold\x18\t \x01(\v2\x1c.decisionpb.SOCThresholdSpecH\x00R\fSOCThreshold\x128\n" +
 	"\tCreatedAt\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tCreatedAt\x128\n" +
 	"\tUpdatedAt\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tUpdatedAt\x12\x1c\n" +
 	"\tCreatedBy\x18\f \x01(\tR\tCreatedBy\x12\x1c\n" +
-	"\tUpdatedBy\x18\r \x01(\tR\tUpdatedBy\"\x87\x02\n" +
+	"\tUpdatedBy\x18\r \x01(\tR\tUpdatedByB\x06\n" +
+	"\x04Spec\"\xa3\x02\n" +
 	"\x13CreatePolicyRequest\x12\x1a\n" +
 	"\bTenantID\x18\x01 \x01(\tR\bTenantID\x12\x12\n" +
 	"\x04Name\x18\x02 \x01(\tR\x04Name\x12*\n" +
 	"\x04Kind\x18\x03 \x01(\x0e2\x16.decisionpb.PolicyKindR\x04Kind\x12-\n" +
 	"\x05Scope\x18\x04 \x01(\v2\x17.decisionpb.TargetScopeR\x05Scope\x125\n" +
-	"\bCooldown\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\bCooldown\x12.\n" +
-	"\x03SOC\x18\x06 \x01(\v2\x1c.decisionpb.SOCThresholdSpecR\x03SOC\">\n" +
+	"\bCooldown\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\bCooldown\x12B\n" +
+	"\fSOCThreshold\x18\x06 \x01(\v2\x1c.decisionpb.SOCThresholdSpecH\x00R\fSOCThresholdB\x06\n" +
+	"\x04Spec\">\n" +
 	"\x10GetPolicyRequest\x12\x1a\n" +
 	"\bTenantID\x18\x01 \x01(\tR\bTenantID\x12\x0e\n" +
 	"\x02ID\x18\x02 \x01(\tR\x02ID\"S\n" +
@@ -1051,15 +1122,16 @@ const file_decision_service_proto_rawDesc = "" +
 	"\bTenantID\x18\x01 \x01(\tR\bTenantID\x12 \n" +
 	"\vEnabledOnly\x18\x02 \x01(\bR\vEnabledOnly\"F\n" +
 	"\x14ListPoliciesResponse\x12.\n" +
-	"\bPolicies\x18\x01 \x03(\v2\x12.decisionpb.PolicyR\bPolicies\"\x85\x02\n" +
+	"\bPolicies\x18\x01 \x03(\v2\x12.decisionpb.PolicyR\bPolicies\"\xa1\x02\n" +
 	"\x13UpdatePolicyRequest\x12\x1a\n" +
 	"\bTenantID\x18\x01 \x01(\tR\bTenantID\x12\x0e\n" +
 	"\x02ID\x18\x02 \x01(\tR\x02ID\x12\x18\n" +
 	"\aVersion\x18\x03 \x01(\x03R\aVersion\x12\x12\n" +
 	"\x04Name\x18\x04 \x01(\tR\x04Name\x12-\n" +
 	"\x05Scope\x18\x05 \x01(\v2\x17.decisionpb.TargetScopeR\x05Scope\x125\n" +
-	"\bCooldown\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\bCooldown\x12.\n" +
-	"\x03SOC\x18\a \x01(\v2\x1c.decisionpb.SOCThresholdSpecR\x03SOC\"A\n" +
+	"\bCooldown\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\bCooldown\x12B\n" +
+	"\fSOCThreshold\x18\a \x01(\v2\x1c.decisionpb.SOCThresholdSpecH\x00R\fSOCThresholdB\x06\n" +
+	"\x04Spec\"A\n" +
 	"\x13DeletePolicyRequest\x12\x1a\n" +
 	"\bTenantID\x18\x01 \x01(\tR\bTenantID\x12\x0e\n" +
 	"\x02ID\x18\x02 \x01(\tR\x02ID\"[\n" +
@@ -1138,17 +1210,17 @@ var file_decision_service_proto_depIdxs = []int32{
 	0,  // 1: decisionpb.Policy.Kind:type_name -> decisionpb.PolicyKind
 	2,  // 2: decisionpb.Policy.Scope:type_name -> decisionpb.TargetScope
 	15, // 3: decisionpb.Policy.Cooldown:type_name -> google.protobuf.Duration
-	3,  // 4: decisionpb.Policy.SOC:type_name -> decisionpb.SOCThresholdSpec
+	3,  // 4: decisionpb.Policy.SOCThreshold:type_name -> decisionpb.SOCThresholdSpec
 	16, // 5: decisionpb.Policy.CreatedAt:type_name -> google.protobuf.Timestamp
 	16, // 6: decisionpb.Policy.UpdatedAt:type_name -> google.protobuf.Timestamp
 	0,  // 7: decisionpb.CreatePolicyRequest.Kind:type_name -> decisionpb.PolicyKind
 	2,  // 8: decisionpb.CreatePolicyRequest.Scope:type_name -> decisionpb.TargetScope
 	15, // 9: decisionpb.CreatePolicyRequest.Cooldown:type_name -> google.protobuf.Duration
-	3,  // 10: decisionpb.CreatePolicyRequest.SOC:type_name -> decisionpb.SOCThresholdSpec
+	3,  // 10: decisionpb.CreatePolicyRequest.SOCThreshold:type_name -> decisionpb.SOCThresholdSpec
 	4,  // 11: decisionpb.ListPoliciesResponse.Policies:type_name -> decisionpb.Policy
 	2,  // 12: decisionpb.UpdatePolicyRequest.Scope:type_name -> decisionpb.TargetScope
 	15, // 13: decisionpb.UpdatePolicyRequest.Cooldown:type_name -> google.protobuf.Duration
-	3,  // 14: decisionpb.UpdatePolicyRequest.SOC:type_name -> decisionpb.SOCThresholdSpec
+	3,  // 14: decisionpb.UpdatePolicyRequest.SOCThreshold:type_name -> decisionpb.SOCThresholdSpec
 	14, // 15: decisionpb.PolicyPrecheckFailure.Failures:type_name -> decisionpb.PolicyPrecheckIssue
 	14, // 16: decisionpb.PolicyPrecheckFailure.Exclusions:type_name -> decisionpb.PolicyPrecheckIssue
 	5,  // 17: decisionpb.DecisionService.CreatePolicy:input_type -> decisionpb.CreatePolicyRequest
@@ -1176,6 +1248,15 @@ func init() { file_decision_service_proto_init() }
 func file_decision_service_proto_init() {
 	if File_decision_service_proto != nil {
 		return
+	}
+	file_decision_service_proto_msgTypes[2].OneofWrappers = []any{
+		(*Policy_SOCThreshold)(nil),
+	}
+	file_decision_service_proto_msgTypes[3].OneofWrappers = []any{
+		(*CreatePolicyRequest_SOCThreshold)(nil),
+	}
+	file_decision_service_proto_msgTypes[7].OneofWrappers = []any{
+		(*UpdatePolicyRequest_SOCThreshold)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

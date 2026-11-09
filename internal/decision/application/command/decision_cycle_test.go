@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestDecisionCycle_StalePolicyDoesNotBlockAnother(t *testing.T) {
 	mustSave(t, repo, cuPolicy("policy-stale", "cu-old"))
 	alive := cuPolicy("policy-ok", "cu-ok")
 	alive.Name = "ok"
-	alive.SOC.ChargePowerKW = 40
+	socSpec(alive).ChargePowerKW = 40
 	mustSave(t, repo, alive)
 	tel := &cycleTelemetry{byCU: map[string]port.CUSnapshot{
 		"cu-old": cycleSnap("cu-old", 5, at, true),
@@ -74,8 +75,8 @@ func TestDecisionCycle_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 	at := cycleAt()
 	p := cuPolicy("policy-1", "cu-1")
 	p.Cooldown = time.Minute
-	p.SOC.ChargePowerKW = 50
-	p.SOC.DischargePowerKW = 80
+	socSpec(p).ChargePowerKW = 50
+	socSpec(p).DischargePowerKW = 80
 	cu := cycleCU{id: "cu-1", soc: 5, energy: 200, charge: 80, discharge: 80}
 	repo := memory.NewPolicyRepository()
 	mustSave(t, repo, p)
@@ -107,9 +108,9 @@ func TestDecisionCycle_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 func TestDecisionCycle_AllocatesByCapacityAndSOCMargin(t *testing.T) {
 	at := cycleAt()
 	p := assetPolicy("policy-1", "asset-1")
-	p.SOC.MinSOC = 60
-	p.SOC.MaxSOC = 95
-	p.SOC.ChargePowerKW = 100
+	socSpec(p).MinSOC = 60
+	socSpec(p).MaxSOC = 95
+	socSpec(p).ChargePowerKW = 100
 	cus := []cycleCU{
 		{id: "cu-a", soc: 20, energy: 100, charge: 100, discharge: 100},
 		{id: "cu-b", soc: 80, energy: 100, charge: 100, discharge: 100},
@@ -140,7 +141,7 @@ func TestDecisionCycle_ZeroFeasiblePowerRejects(t *testing.T) {
 	min := 0.0
 	max := 40.0
 	p := cuPolicy("policy-1", "cu-1")
-	p.SOC.ChargePowerKW = 100
+	socSpec(p).ChargePowerKW = 100
 	cu := cycleCU{
 		id: "cu-1", soc: 10, energy: 100, charge: 100, discharge: 100,
 		safety: &port.SafetyConstraint{MinValue: &min, MaxValue: &max, Version: 2},
@@ -237,7 +238,9 @@ func wireCycle(repo *memory.PolicyRepository, resource port.ResourcePort, tel po
 			MaxAge:   time.Hour,
 		}),
 		Collector: dctx.NewSnapshotCollector(tel),
-		Evaluator: evaluation.NewSOCEvaluator(cooldown, time.Minute, seqIDs()),
+		Evaluators: evaluation.NewRegistry(
+			evaluation.NewSOCEvaluator(cooldown, time.Minute, seqIDs()),
+		),
 		Submit: NewSubmitObjectiveHandler(
 			planning.NewImmediatePlanner(allocation.NewHeuristicAllocator(), seqIDs()),
 			plans,
@@ -310,12 +313,21 @@ func makePolicy(id string, scope policy.TargetScope) *policy.Policy {
 	p, err := policy.NewPolicy(policy.NewPolicyParams{
 		ID: id, TenantID: "tenant-1", Name: id, Kind: policy.KindSOCThreshold,
 		Scope: scope, Enabled: true, Cooldown: time.Minute,
-		SOC: &policy.SOCThresholdSpec{MinSOC: 20, MaxSOC: 90, ChargePowerKW: 100, DischargePowerKW: 80},
+		Spec: &policy.SOCThresholdSpec{MinSOC: 20, MaxSOC: 90, ChargePowerKW: 100, DischargePowerKW: 80},
 	})
 	if err != nil {
 		panic(err)
 	}
 	return p
+}
+
+// socSpec extracts the SOC spec for tests that mutate policy fields.
+func socSpec(p *policy.Policy) *policy.SOCThresholdSpec {
+	spec, ok := p.Spec.(*policy.SOCThresholdSpec)
+	if !ok {
+		panic(fmt.Sprintf("policy %s spec = %T, want *SOCThresholdSpec", p.ID, p.Spec))
+	}
+	return spec
 }
 
 type cycleCU struct {

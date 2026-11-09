@@ -8,7 +8,6 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	dctx "github.com/mushroomyuan/vpp-backend/decision/domain/context"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/plan"
@@ -16,8 +15,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 )
-
-var socMetrics = []contracts.MetricID{contracts.MetricEnergyStorageStateOfCharge}
 
 // CycleObserver records one decision pass. Nil methods are not called.
 type CycleObserver interface {
@@ -37,7 +34,7 @@ type CycleDependencies struct {
 	Policies        policy.Repository
 	Resolver        dctx.ScopeResolver
 	Collector       dctx.StateCollector
-	Evaluator       *evaluation.SOCEvaluator
+	Evaluators      *evaluation.Registry
 	Submit          SubmitObjectiveHandler
 	Observer        CycleObserver
 	StaleAge        time.Duration
@@ -51,7 +48,7 @@ type RunDecisionCycle struct {
 	policies        policy.Repository
 	resolver        dctx.ScopeResolver
 	collector       dctx.StateCollector
-	evaluator       *evaluation.SOCEvaluator
+	evaluators      *evaluation.Registry
 	submit          SubmitObjectiveHandler
 	observer        CycleObserver
 	staleAge        time.Duration
@@ -62,8 +59,8 @@ type RunDecisionCycle struct {
 // NewRunDecisionCycle wires one pass. Dispatch stays in PlanExecutionLoop.
 func NewRunDecisionCycle(deps CycleDependencies) *RunDecisionCycle {
 	if deps.Policies == nil || deps.Resolver == nil || deps.Collector == nil ||
-		deps.Evaluator == nil || deps.Submit == nil {
-		panic("NewRunDecisionCycle: policies, resolver, collector, evaluator, and submit handler are required")
+		deps.Evaluators == nil || deps.Submit == nil {
+		panic("NewRunDecisionCycle: policies, resolver, collector, evaluators, and submit handler are required")
 	}
 	if deps.Window <= 0 || deps.DefaultCooldown <= 0 {
 		panic("NewRunDecisionCycle: window and default cooldown must be positive")
@@ -75,7 +72,7 @@ func NewRunDecisionCycle(deps CycleDependencies) *RunDecisionCycle {
 		policies:        deps.Policies,
 		resolver:        deps.Resolver,
 		collector:       deps.Collector,
-		evaluator:       deps.Evaluator,
+		evaluators:      deps.Evaluators,
 		submit:          deps.Submit,
 		observer:        deps.Observer,
 		staleAge:        deps.StaleAge,
@@ -126,11 +123,10 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 		state  dctx.ScopeState
 	}
 	items := make([]item, len(policies))
-	var scopes []port.ResolvedScope
 	var indexes []int
 	for i, current := range policies {
 		items[i].policy = current
-		query, err := policy.SOCScopeQuery(current)
+		query, err := h.evaluators.ScopeQuery(current)
 		if err != nil {
 			items[i].err = err
 			continue
@@ -149,21 +145,38 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			continue
 		}
 		items[i].scope = resolved
-		scopes = append(scopes, resolved)
 		indexes = append(indexes, i)
 	}
 
-	if len(scopes) > 0 {
-		batch, err := h.collector.CollectBatch(ctx, policies[0].TenantID, scopes, socMetrics, h.staleAge, now)
-		if err != nil || len(batch) != len(scopes) {
-			if err == nil {
-				err = fmt.Errorf("state collector: batch length %d, want %d", len(batch), len(scopes))
+	// Telemetry is collected one batch per kind, with the metrics the kind's
+	// evaluator declares.
+	indexesByKind := map[policy.Kind][]int{}
+	for _, idx := range indexes {
+		kind := policies[idx].Kind
+		indexesByKind[kind] = append(indexesByKind[kind], idx)
+	}
+	for kind, idxs := range indexesByKind {
+		metrics, err := h.evaluators.Metrics(kind)
+		if err != nil {
+			for _, idx := range idxs {
+				items[idx].err = err
 			}
-			for _, idx := range indexes {
+			continue
+		}
+		kindScopes := make([]port.ResolvedScope, len(idxs))
+		for n, idx := range idxs {
+			kindScopes[n] = items[idx].scope
+		}
+		batch, err := h.collector.CollectBatch(ctx, policies[0].TenantID, kindScopes, metrics, h.staleAge, now)
+		if err != nil || len(batch) != len(kindScopes) {
+			if err == nil {
+				err = fmt.Errorf("state collector: batch length %d, want %d", len(batch), len(kindScopes))
+			}
+			for _, idx := range idxs {
 				items[idx].err = err
 			}
 		} else {
-			for n, idx := range indexes {
+			for n, idx := range idxs {
 				if batch[n].Err != nil {
 					if errors.Is(batch[n].Err, dctx.ErrUnusableState) {
 						items[idx].skip = evaluation.ReasonUnusableState
@@ -203,7 +216,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			errs = append(errs, fmt.Errorf("policy %s: %w", current.policy.ID, err))
 			continue
 		}
-		outcome, err := h.evaluator.Evaluate(ctx, evaluation.Input{
+		outcome, err := h.evaluators.Evaluate(ctx, evaluation.Input{
 			Policy: current.policy,
 			DC:     dc,
 			Now:    now,

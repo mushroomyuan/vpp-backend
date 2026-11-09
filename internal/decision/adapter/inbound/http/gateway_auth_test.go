@@ -19,6 +19,7 @@ import (
 	grpcinbound "github.com/mushroomyuan/vpp-backend/decision/adapter/inbound/grpc"
 	"github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/memory"
 	"github.com/mushroomyuan/vpp-backend/decision/application"
+	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
@@ -38,10 +39,14 @@ func TestDialTarget(t *testing.T) {
 func TestGateway_AuthAndEnablePrecheck(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	resource := &staticResource{ok: false}
+	evaluators := evaluation.NewRegistry(
+		evaluation.NewSOCEvaluator(memory.NewCooldownStore(), time.Minute, func() string { return "id-1" }),
+	)
 	app := application.New(application.Dependencies{
-		Policies: memory.NewPolicyRepository(),
-		Resource: resource,
-		Metrics:  nopMetrics{},
+		Policies:   memory.NewPolicyRepository(),
+		Resource:   resource,
+		Evaluators: evaluators,
+		Metrics:    nopMetrics{},
 	})
 	interceptor := grpcauth.UnaryServerInterceptor(
 		grpcauth.Config{TrustProxyHeaders: true},
@@ -74,7 +79,7 @@ func TestGateway_AuthAndEnablePrecheck(t *testing.T) {
 		"Kind": "POLICY_KIND_SOC_THRESHOLD",
 		"Scope": {"Type": "SCOPE_TYPE_ASSET", "ID": "asset-1"},
 		"Cooldown": "120s",
-		"SOC": {"MinSOC": 20, "MaxSOC": 90, "ChargePowerKW": 100, "DischargePowerKW": 80}
+		"SOCThreshold": {"MinSOC": 20, "MaxSOC": 90, "ChargePowerKW": 100, "DischargePowerKW": 80}
 	}`)
 	if status, _ := do(engine, http.MethodPost, "/api/tenants/default/policies", nil, body); status != http.StatusUnauthorized {
 		t.Fatalf("missing userinfo status = %d", status)

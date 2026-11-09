@@ -2,6 +2,7 @@ package evaluation
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	eval := newEval(t)
 
 	cuPolicy := socPolicy(policy.TargetScope{Type: port.ScopeCU, ID: "cu-1"}, time.Minute)
-	cuPolicy.SOC.ChargePowerKW = 50
+	specOf(cuPolicy).ChargePowerKW = 50
 	cuDC := mustContext(t, cuPolicy.Scope, []cuFixture{{id: "cu-1", soc: 15, energy: 100}}, at)
 	fired, err := eval.Evaluate(context.Background(), Input{Policy: cuPolicy, DC: cuDC, Now: at, Window: time.Minute})
 	if err != nil {
@@ -44,7 +45,7 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	}
 
 	asset := socPolicy(policy.TargetScope{Type: port.ScopeAsset, ID: "asset-1"}, time.Minute)
-	asset.SOC.DischargePowerKW = 80
+	specOf(asset).DischargePowerKW = 80
 	assetDC := mustContext(t, asset.Scope, []cuFixture{
 		{id: "cu-a", soc: 80, energy: 100},
 		{id: "cu-b", soc: 100, energy: 300},
@@ -64,8 +65,8 @@ func TestSOCEvaluator_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 	store := memory.NewCooldownStore()
 	eval := NewSOCEvaluator(store, time.Minute, seqIDs())
 	p := socPolicy(policy.TargetScope{Type: port.ScopeCU, ID: "cu-1"}, time.Minute)
-	p.SOC.ChargePowerKW = 50
-	p.SOC.DischargePowerKW = 40
+	specOf(p).ChargePowerKW = 50
+	specOf(p).DischargePowerKW = 40
 	low := mustContext(t, p.Scope, []cuFixture{{id: "cu-1", soc: 5, energy: 200}}, at)
 	first, err := eval.Evaluate(context.Background(), Input{Policy: p, DC: low, Now: at, Window: time.Minute})
 	if err != nil || first.Reason != ReasonFired || first.Objective.TargetPowerKW != -50 {
@@ -103,7 +104,7 @@ func socPolicy(scope policy.TargetScope, cooldown time.Duration) *policy.Policy 
 		Scope:    scope,
 		Enabled:  true,
 		Cooldown: cooldown,
-		SOC: &policy.SOCThresholdSpec{
+		Spec: &policy.SOCThresholdSpec{
 			MinSOC: 20, MaxSOC: 90, ChargePowerKW: 100, DischargePowerKW: 80,
 		},
 	})
@@ -111,6 +112,15 @@ func socPolicy(scope policy.TargetScope, cooldown time.Duration) *policy.Policy 
 		panic(err)
 	}
 	return p
+}
+
+// specOf extracts the SOC spec for tests that mutate policy fields.
+func specOf(p *policy.Policy) *policy.SOCThresholdSpec {
+	spec, ok := p.Spec.(*policy.SOCThresholdSpec)
+	if !ok {
+		panic(fmt.Sprintf("policy %s spec = %T, want *SOCThresholdSpec", p.ID, p.Spec))
+	}
+	return spec
 }
 
 type cuFixture struct {

@@ -1,0 +1,110 @@
+# AI_CONTEXT — AI 助手的项目上下文笔记
+
+> 用途：跨会话恢复上下文。每次深入探索后**必须更新**本文件，修正错误、补充新知。
+> ⚠️ 当前状态：**初始浅扫版本（2026-10-23）**。以下内容仅基于目录结构、文档和极少代码抽样，
+> 未经逐文件验证，可能不准确。后续每次探索都应核实并修订对应小节。
+
+## 0. 元信息
+
+- 项目根：`\\wsl$\Ubuntu-22.04\home\yfz\project\vpp-backend`（注意：会话默认工作目录可能是其下空的嵌套目录 `vpp-backend\vpp-backend`，操作时用真实项目根的绝对路径）。
+- 项目性质：个人虚拟电厂（VPP）demo，Go 微服务 + 六边形架构，AI 辅助开发，处于"逐服务摸清细节"阶段。
+- 代码规模：internal 共 613 个 .go 文件、约 64,300 行（2026-10-23 统计）。
+
+## 1. 模块清单与规模
+
+| 模块 | 文件数 | 行数 | 定位（待验证） |
+|---|---|---|---|
+| resource | 130 | 14,389 | 资源目录服务：CU/Asset/Site、能力约束、ResolveScope |
+| decision | 97 | 12,026 | 决策服务：Policy→Objective→Plan→Dispatch |
+| dispatch | 55 | 6,462 | 任务/命令状态机，ExecuteCommand→gateway |
+| gateway | 62 | 6,436 | EMS/外部系统适配器（非统一业务网关）、canonical binding 翻译 |
+| alarm | 60 | 6,104 | 消费 dispatch/SOE 事件的告警中心，纯 HTTP |
+| platform | 79 | 6,012 | 共享库：decorator/server/discovery 等手写框架骨架 |
+| telemetry | 48 | 5,065 | 遥测权威源：Ingest / GetSnapshots / QueryAggregation |
+| forecast | 64 | 5,525 | 批算预测（naive 算法），只读 gRPC |
+| simulator | 18 | 2,283 | 模拟外部系统/设备 |
+
+## 2. 全局架构要点（来自 architecture.md / ROADMAP.md，未逐条验证）
+
+- 鉴权：APISIX（基础设施网关）+ Casdoor（IdP/PAP）+ 各服务本地 Casbin（PDP），分级 fail-closed。gRPC 经 APISIX `:9081` Path C OIDC 覆盖 dispatch 全方法 + telemetry 读 RPC。
+- 消息：Kafka 4 topic —— `vpp.resource.events` / `vpp.command.events` / `vpp.dispatch.events` / `vpp.soe.events`（schema v2，canonical metric_id）。
+- 存储：每服务一个 Postgres 库（migrations/ 分目录）；forecast 另用 Redis db=2。
+- 部署：本机 kind；resource/gateway/telemetry/dispatch 走 NodePort 接 APISIX；simulator/alarm/decision/forecast 为 ClusterIP。Consul 已移除，服务发现走 Service DNS。
+- 关键约定：CUCode = Resource CU UUID；当前值权威源是 Telemetry 快照（Resource 的 Runtime 缓存已删除）；canonical MetricID 是跨服务通用语言（如 `energy.storage.v1`、`electrical.active_power_setpoint.v1`）。
+- 明确不做：框架迁移（go-zero/Kratos 等）、真实 EMS 对接、复杂电价预测。
+
+## 3. decision 服务认知（重点梳理对象）
+
+> 2026-10-23 已精读核心代码（decision_loop / decision_cycle / submit_objective /
+> plan_execution_loop / soc / policy / planning / heuristic / context / plan /
+> resolver / collector / plan_repository / server.go / decision.yaml /
+> inbound grpc / dispatch_grpc / metrics），以下内容已验证，可信度高。
+
+### 3.1 入口与装配（server.go）
+
+- gRPC `:5008`：DecisionService 7 个 RPC（Create/Get/List/Update/Delete/Enable/Disable Policy）；HTTP `:8088` 是 grpc-gateway 转发到本机 gRPC + `/healthz`；metrics `:9108`。
+- errgroup 并发运行：gRPC / DecisionLoop / PlanExecutionLoop / HTTP / metrics /（可选）authz syncer / signal handler；30s 优雅退出。
+- **鉴权（修正浅扫时的疑点 1）**：authz 完整装配（authz.Checker + Syncer + Catalog 注册 + Casdoor 客户端），但 gRPC PEP 拦截器仅在 `trust-proxy-headers: true` 时挂载；`config/decision.yaml` 默认 false → 本地调试态无 PEP。不经 APISIX、ClusterIP 是唯一的边界。→ 仍是已知暴露面，但比"完全没有鉴权代码"准确。
+- 三个下游 client（resource/telemetry/dispatch）统一 5s 超时 + gobreaker 熔断（5 连败/最少 10 请求/失败率 0.5/开窗 30s，platform/resilience 拦截器）。
+
+### 3.2 决策链（每 60s 一轮，DecisionLoop → RunDecisionCycle）
+
+1. `ListEnabled` 读启用策略，按租户分组（组内一次批量遥测）。
+2. 每策略：`SOCScopeQuery`（要求 capability `energy.storage.v1` + SOC 读绑定 + 有功设定写绑定）→ `CachingScopeResolver.Resolve`（TTL 30s；Resource 故障时 ≤5m 的旧副本可 fallback；再老 → `scope_unavailable` 跳过；precheck 失败不缓存）。
+3. 每租户一次 `GetSnapshots`（去重 CU、metric=SOC、staleAge 90s）：CU 快照缺失/stale/质量非 GOOD/超时 → 该策略 `unusable_state` 跳过。
+4. `SOCEvaluator.Evaluate`：空 scope→`empty_scope`；CU scope 必须恰好 1 member；member 缺 spec/绑定→`invalid_capability`；SOC 聚合（CU 用自身，asset/site 按 `usable_energy_kwh` 加权）；`soc<=min`→charge(−ChargePowerKW)，`soc>=max`→discharge(+DischargePowerKW)，带内→`in_band`；再查冷却（PG store）→`cooldown`。
+5. 产出 `PowerObjective`（幂等键 `policy:direction:now_nano`，带 PolicyID+Version、window=[now, now+60s]）。
+6. `SubmitObjectiveHandler`：`ImmediatePlanner`（immediate/v1）→ `HeuristicAllocator` → `PlanRepository.Save` **单事务**写 objectives/power_objectives/plans/steps/commands + 冷却抢占（抢占失败整体回滚 `ErrCooldownHeld`）+ outbox(pending)；rejected 计划只写前 5 表留档。
+7. `ApprovalPolicy` 保留未调用（唯一实现是返回 error 的 stub）。
+
+### 3.3 HeuristicAllocator 分配算法
+
+- 权重 = SOC 余量能量：放电 `usable×SOC%`，充电 `usable×(100−SOC)%`。
+- 上限 = min(方向额定功率, binding 安全包络 min/max)。
+- 水位法迭代分配（饱和者锁 cap，余量再分）；setpoint 再过 `clampSetpoint`（safety 夹取，夹到 0 的剔除）。
+- delivered=0 → infeasible（计划 rejected）；有缺口 → partially_feasible（仍执行，差额记 UnmetPowerKW）；命令按 CUCode 排序，记 BindingRevision+Safety 快照。
+
+### 3.4 执行链（PlanExecutionLoop，1s 轮询，启动即跑一轮）
+
+- `ClaimDue`：outbox 表乐观锁（lease_token+1，租约 30s，pending/claimed 可领，竞争重试 5 次）；每次领取写一条 execution（attempt 递增，attempt>1 复用首次幂等键 `plan-step:{stepID}`）。
+- **执行前实时调 `ResolveScope`（不用缓存）**：比对 resource_revision + 每条命令的 binding enabled/revision/access∈{write,read_write} → 不符 `MarkStale`（plan→stale）。
+- `SubmitTask`：TaskType=control、TriggerType=automatic、单 Action parallel 多 Command，PointKey=canonical MetricID。
+- 结果：成功 `MarkSubmitted`（plan ready→submitted，commands 记 task_id，outbox done）；不确定错误（超时/非 4xx 类 gRPC 码）`MarkUncertain`（outbox 回 pending，5s 后同键重试）；确定错误 `MarkFailed`。
+- 所有收尾写都校验 lease token（`ErrLeaseLost`）——**DB 即协调者，设计上多副本安全**，"replicas:1 无选主"是部署选择而非缺陷（修正浅扫疑点 2 的定性）。
+
+### 3.5 指标（metrics.go）
+
+`decision_cycle_duration_seconds` / `decision_cycle_total{result}` / `decision_plans_total{feasibility}` / `decision_policy_outcomes_total{10 种 result}` / `decision_scope_resolve_total{cache,fresh,fallback,skipped}`。
+
+### 3.6 policy 类型的可扩展性（2026-11-06 验证，2026-11-09 已重构）
+
+- DB 已是 class table inheritance：`decision_policies` 只存信封+kind，spec 存子表 `decision_soc_threshold_specs`（policy_id = PK+FK）。新增 kind = 加枚举值+新建子表，主表列不动；注释明确拒绝 JSONB blob，是有意取舍。
+- **已完成注册制重构**（原硬编码点全部消除）：
+  - proto：`Policy`/`Create`/`Update` 的 spec 改为 `oneof Spec { SOCThresholdSpec SOCThreshold = …; }`，grpc JSON 字段名从 `SOC` 变为 `SOCThreshold`（breaking，已同步测试）。
+  - 领域：`policy.Spec` 接口（Kind/Validate/Clone），`Policy.SOC` → `Policy.Spec`；`Validate` 校验 spec.Kind() 与 kind 一致（替代原 unknown-kind switch）。
+  - 评估：`evaluation.Evaluator` 接口（Kind/ScopeQuery/Metrics/Evaluate）+ `evaluation.Registry`（构造时注册，重复 kind panic；未注册 kind 报 error 不静默跳过）。`SOCScopeQuery` 已删，precheck 由 evaluator.ScopeQuery 提供（enable/update 与决策循环同源）。
+  - 仓储：`postgres.specStore` per-kind 接口 + 包级注册表（`registerSpecStore`，init 注册），repository 按 kind 分发，批量读按 kind 分组。
+  - 决策循环遥测按 kind 分批采集（每 kind 一次 CollectBatch）。
+  - 装配：`server.go` 建 `evaluators := evaluation.NewRegistry(soc)`，注入 application.Dependencies 与 CycleDependencies。
+- 新增一种策略的改动点：proto 枚举+oneof 成员、新 Spec 类型、新 Evaluator、新 specStore+子表迁移，共 4 处，均为新增而非散弹修改。
+
+### 3.7 遗留观察点（非结论，待后续专题）
+
+1. `claimOnce` 全表扫 `status IN (pending,claimed)` 后在内存里挑到期行，无 LIMIT——outbox 行数大时有放大（正常流量下行数很小，风险低）。
+2. HTTP :8088 绑 127.0.0.1（仅本机），gRPC :5008 绑全网卡——kind ClusterIP 下可接受。
+3. DecisionLoop 首轮要等一个 tick（60s）才跑；ExecutionLoop 启动即跑。
+4. 旧疑点 4/5 已解决：SOC 阈值逻辑与 OVERVIEW 文档一致，文档无显著漂移。
+
+## 4. 文档地图
+
+- `architecture.md`：全局架构、服务调用矩阵、关键架构约定（§3.x）、数据边界、典型数据流、端口表。
+- `ROADMAP.md`：阶段路线 + 已知限制表（含金量高）。
+- `internal/<svc>/README.md|OVERVIEW.md`：各服务自述。
+- `docs/DECISION_FOLLOWUPS.md`：Gateway canonical binding / Alarm SOE 专项验收记录。
+- `plans/`：24 份历史方案；`discussion/`：17 份架构讨论记录。
+- `docs/presentation/diagrams/`：excalidraw 架构图（03/04 为 decision 相关，维护中）。
+
+## 5. 探索日志
+
+- 2026-10-23：初始浅扫（目录结构 + ROADMAP/architecture/OVERVIEW 文档 + 行数统计），建立本文件。
+- 2026-10-23：精读 decision 核心代码约 3500 行（决策链、执行链、分配器、仓储、装配、配置），重写 §3；扩充 `docs/presentation/diagrams/03-decision.excalidraw`（+40 元素：管理面、关键参数、outbox 状态机）和 `04-decision-modules.excalidraw`（+26 元素：代码组件对照、分配算法、单事务清单），原有元素未动。生成脚本在会话工作目录 `vpp-backend/vpp-backend/extend_diagrams.py`（一次性工具，可删）。

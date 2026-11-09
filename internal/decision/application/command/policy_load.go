@@ -5,17 +5,20 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 )
 
-// requireSOCScope calls Resource directly. Enable and update stay strict:
+// requireScopePrecheck calls Resource directly. Enable and update stay strict:
 // a Resource failure is returned, not replaced by a cached scope.
-func requireSOCScope(ctx context.Context, resources port.ResourcePort, p *policy.Policy) error {
+// The scope query comes from the kind's evaluator, so precheck and the
+// decision cycle resolve scope the same way.
+func requireScopePrecheck(ctx context.Context, resources port.ResourcePort, evaluators *evaluation.Registry, p *policy.Policy) error {
 	if resources == nil {
 		return fmt.Errorf("resolve scope: resource port is required")
 	}
-	query, err := policy.SOCScopeQuery(p)
+	query, err := evaluators.ScopeQuery(p)
 	if err != nil {
 		return policy.Invalid(err)
 	}

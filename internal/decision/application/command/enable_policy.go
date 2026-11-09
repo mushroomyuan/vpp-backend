@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
@@ -20,16 +21,17 @@ type EnablePolicy struct {
 type EnablePolicyHandler = decorator.CommandHandler[EnablePolicy, *policy.Policy]
 
 type enablePolicyHandler struct {
-	repo     policy.Repository
-	resource port.ResourcePort
+	repo       policy.Repository
+	resource   port.ResourcePort
+	evaluators *evaluation.Registry
 }
 
-func NewEnablePolicyHandler(repo policy.Repository, resource port.ResourcePort, metricsClient decorator.MetricsClient) EnablePolicyHandler {
-	if repo == nil || resource == nil || metricsClient == nil {
-		panic("NewEnablePolicyHandler: repository, resource port, and metrics are required")
+func NewEnablePolicyHandler(repo policy.Repository, resource port.ResourcePort, evaluators *evaluation.Registry, metricsClient decorator.MetricsClient) EnablePolicyHandler {
+	if repo == nil || resource == nil || evaluators == nil || metricsClient == nil {
+		panic("NewEnablePolicyHandler: repository, resource port, evaluators, and metrics are required")
 	}
 	return decorator.ApplyCommandDecorators[EnablePolicy, *policy.Policy](
-		enablePolicyHandler{repo: repo, resource: resource},
+		enablePolicyHandler{repo: repo, resource: resource, evaluators: evaluators},
 		metricsClient,
 	)
 }
@@ -39,7 +41,7 @@ func (h enablePolicyHandler) Handle(ctx context.Context, cmd EnablePolicy) (*pol
 	if err != nil {
 		return nil, err
 	}
-	if err := requireSOCScope(ctx, h.resource, current); err != nil {
+	if err := requireScopePrecheck(ctx, h.resource, h.evaluators, current); err != nil {
 		return nil, err
 	}
 	if current.Enabled {

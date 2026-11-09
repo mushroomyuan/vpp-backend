@@ -7,7 +7,8 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 )
 
-// PolicyModel is the decision_policies row. The SOC body lives in SOCThresholdSpecModel.
+// PolicyModel is the decision_policies row. The typed spec body lives in the
+// per-kind spec tables, loaded through the spec store registry.
 type PolicyModel struct {
 	ID         string     `gorm:"column:id;primaryKey;type:uuid"`
 	TenantID   string     `gorm:"column:tenant_id;not null"`
@@ -28,19 +29,8 @@ type PolicyModel struct {
 
 func (PolicyModel) TableName() string { return "decision_policies" }
 
-// SOCThresholdSpecModel is the one-to-one typed spec. It is not a JSON document.
-type SOCThresholdSpecModel struct {
-	PolicyID         string  `gorm:"column:policy_id;primaryKey;type:uuid"`
-	MinSOC           float64 `gorm:"column:min_soc;not null"`
-	MaxSOC           float64 `gorm:"column:max_soc;not null"`
-	ChargePowerKW    float64 `gorm:"column:charge_power_kw;not null"`
-	DischargePowerKW float64 `gorm:"column:discharge_power_kw;not null"`
-}
-
-func (SOCThresholdSpecModel) TableName() string { return "decision_soc_threshold_specs" }
-
-func policyToModels(p *policy.Policy) (PolicyModel, SOCThresholdSpecModel) {
-	row := PolicyModel{
+func policyToModel(p *policy.Policy) PolicyModel {
+	return PolicyModel{
 		ID:         p.ID,
 		TenantID:   p.TenantID,
 		Name:       p.Name,
@@ -55,17 +45,9 @@ func policyToModels(p *policy.Policy) (PolicyModel, SOCThresholdSpecModel) {
 		CreatedAt:  p.CreatedAt,
 		UpdatedAt:  p.UpdatedAt,
 	}
-	spec := SOCThresholdSpecModel{PolicyID: p.ID}
-	if p.SOC != nil {
-		spec.MinSOC = p.SOC.MinSOC
-		spec.MaxSOC = p.SOC.MaxSOC
-		spec.ChargePowerKW = p.SOC.ChargePowerKW
-		spec.DischargePowerKW = p.SOC.DischargePowerKW
-	}
-	return row, spec
 }
 
-func modelsToPolicy(row PolicyModel, spec SOCThresholdSpecModel) (*policy.Policy, error) {
+func modelsToPolicy(row PolicyModel, spec policy.Spec) (*policy.Policy, error) {
 	p := &policy.Policy{
 		ID:       row.ID,
 		TenantID: row.TenantID,
@@ -78,16 +60,11 @@ func modelsToPolicy(row PolicyModel, spec SOCThresholdSpecModel) (*policy.Policy
 		Enabled:   row.Enabled,
 		Cooldown:  time.Duration(row.CooldownNs),
 		Version:   row.Version,
+		Spec:      spec,
 		CreatedAt: row.CreatedAt.UTC(),
 		UpdatedAt: row.UpdatedAt.UTC(),
 		CreatedBy: row.CreatedBy,
 		UpdatedBy: row.UpdatedBy,
-		SOC: &policy.SOCThresholdSpec{
-			MinSOC:           spec.MinSOC,
-			MaxSOC:           spec.MaxSOC,
-			ChargePowerKW:    spec.ChargePowerKW,
-			DischargePowerKW: spec.DischargePowerKW,
-		},
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err

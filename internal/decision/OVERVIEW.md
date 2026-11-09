@@ -32,6 +32,16 @@ Objective、Plan、Step、Command 和 outbox 在同一事务写入。未落库�
 
 `ForecastProvider`、`Solver`、`ApprovalPolicy` 保留为端口。当前 SOC 路径不调用它们。
 
+### 4. 策略类型按 kind 注册扩展
+
+Policy 信封（`decision_policies`）与类型化 spec 分离。每种策略 kind 有三处同构的注册点，新增 kind 不需要改动信封代码：
+
+- proto：`PolicyKind` 枚举加值，`Policy`/`CreatePolicyRequest`/`UpdatePolicyRequest` 的 `oneof Spec` 加成员。
+- 领域层：`policy.Spec` 接口（`Kind/Validate/Clone`）的新实现；`policy.Validate` 校验 spec 类型与 kind 一致。
+- 适配层：`evaluation.Evaluator` 接口（`ScopeQuery/Metrics/Evaluate`）的新实现，经 `evaluation.NewRegistry` 注册；`postgres.specStore` 新实现，在 `init` 里 `registerSpecStore`，对应一张 `decision_<kind>_specs` 子表。
+
+决策循环、启用预检、仓储都按 kind 分发：未注册 kind 的策略在周期里报 error 并跳过，不静默丢弃。当前只注册了 `soc_threshold`。
+
 ## 架构概览
 
 ```mermaid

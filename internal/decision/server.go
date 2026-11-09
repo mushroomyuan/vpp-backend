@@ -18,7 +18,7 @@ import (
 	decisionpb "github.com/mushroomyuan/vpp-backend/api/decision/proto/gen"
 	grpcpkg "github.com/mushroomyuan/vpp-backend/decision/adapter/inbound/grpc"
 	httpgw "github.com/mushroomyuan/vpp-backend/decision/adapter/inbound/http"
-	"github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/approval_stub"
+	approvalstub "github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/approval_stub"
 	dispatchgrpc "github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/dispatch_grpc"
 	policyrepo "github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/postgres"
 	resourcegrpc "github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/resource_grpc"
@@ -124,10 +124,14 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	cooldown := policyrepo.NewCooldownStore(pg)
 	planner := planning.NewImmediatePlanner(allocation.NewHeuristicAllocator(), idgen.Must)
 	submit := command.NewSubmitObjectiveHandler(planner, plans, approvalstub.New(), metricsClient)
+	evaluators := evaluation.NewRegistry(
+		evaluation.NewSOCEvaluator(cooldown, cfg.DefaultCooldown, idgen.Must),
+	)
 	app := application.New(application.Dependencies{
-		Policies: policies,
-		Resource: resClient,
-		Metrics:  metricsClient,
+		Policies:   policies,
+		Resource:   resClient,
+		Evaluators: evaluators,
+		Metrics:    metricsClient,
 	})
 	decisionSvc := grpcpkg.NewServer(app)
 
@@ -148,7 +152,7 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 			Observer: obs,
 		}),
 		Collector:       dctx.NewSnapshotCollector(telClient),
-		Evaluator:       evaluation.NewSOCEvaluator(cooldown, cfg.DefaultCooldown, idgen.Must),
+		Evaluators:      evaluators,
 		Submit:          submit,
 		Observer:        obs,
 		StaleAge:        cfg.TelemetryStaleAge,

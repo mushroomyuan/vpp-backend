@@ -147,6 +147,7 @@ func startDecisionChain(ctx context.Context, in decisionChainInput) (decisionCha
 		window      = 30 * time.Second
 		cooldownFor = time.Minute
 	)
+	evaluators := evaluation.NewRegistry(evaluation.NewSOCEvaluator(cooldown, cooldownFor, idgen.Must))
 	cycle := decisioncommand.NewRunDecisionCycle(decisioncommand.CycleDependencies{
 		Policies: policies,
 		Resolver: dctx.NewCachingScopeResolver(dctx.CachingResolverConfig{
@@ -155,7 +156,7 @@ func startDecisionChain(ctx context.Context, in decisionChainInput) (decisionCha
 			MaxAge:   5 * time.Second,
 		}),
 		Collector:       dctx.NewSnapshotCollector(telemetryClient),
-		Evaluator:       evaluation.NewSOCEvaluator(cooldown, cooldownFor, idgen.Must),
+		Evaluators:      evaluators,
 		Submit:          decisioncommand.NewSubmitObjectiveHandler(planning.NewImmediatePlanner(allocation.NewHeuristicAllocator(), idgen.Must), plans, approvalstub.New(), noopMetrics{}),
 		StaleAge:        staleAge,
 		Window:          window,
@@ -174,9 +175,10 @@ func startDecisionChain(ctx context.Context, in decisionChainInput) (decisionCha
 	return decisionChain{
 		Resource: in.Resource,
 		Policies: decisionapp.New(decisionapp.Dependencies{
-			Policies: policies,
-			Resource: resourceClient,
-			Metrics:  noopMetrics{},
+			Policies:   policies,
+			Resource:   resourceClient,
+			Evaluators: evaluators,
+			Metrics:    noopMetrics{},
 		}),
 		Cycle:     cycle,
 		Execution: execution,

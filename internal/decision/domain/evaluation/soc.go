@@ -1,5 +1,3 @@
-// Package evaluation turns a policy and a decision context into an objective.
-// It does not allocate commands or call Dispatch.
 package evaluation
 
 import (
@@ -54,6 +52,25 @@ func NewSOCEvaluator(cooldown policy.CooldownStore, defaultCooldown time.Duratio
 	return &SOCEvaluator{cooldown: cooldown, defaultCooldown: defaultCooldown, newID: newID}
 }
 
+// Kind returns the policy kind this evaluator handles.
+func (e *SOCEvaluator) Kind() policy.Kind { return policy.KindSOCThreshold }
+
+// ScopeQuery builds the ResolveScope request for a SOC policy.
+func (e *SOCEvaluator) ScopeQuery(p *policy.Policy) (port.ScopeQuery, error) {
+	if p == nil || p.Kind != policy.KindSOCThreshold {
+		return port.ScopeQuery{}, fmt.Errorf("evaluation: soc policy is required")
+	}
+	if err := p.Validate(); err != nil {
+		return port.ScopeQuery{}, err
+	}
+	return policy.SOCScopeQueryFor(p.TenantID, p.Scope)
+}
+
+// Metrics returns the SOC samples the decision cycle must collect.
+func (e *SOCEvaluator) Metrics() []contracts.MetricID {
+	return []contracts.MetricID{contracts.MetricEnergyStorageStateOfCharge}
+}
+
 // Input is one enabled SOC policy plus the context collected for it.
 type Input struct {
 	Policy *policy.Policy
@@ -70,8 +87,12 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 		return Outcome{}, fmt.Errorf("evaluation: evaluator is nil")
 	}
 	p := in.Policy
-	if p == nil || p.Kind != policy.KindSOCThreshold || p.SOC == nil {
+	if p == nil || p.Kind != policy.KindSOCThreshold {
 		return Outcome{}, fmt.Errorf("evaluation: soc policy is required")
+	}
+	spec, ok := p.Spec.(*policy.SOCThresholdSpec)
+	if !ok {
+		return Outcome{}, fmt.Errorf("evaluation: policy %s has no SOC threshold spec", p.ID)
 	}
 	if err := p.Validate(); err != nil {
 		return Outcome{}, err
@@ -93,7 +114,7 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 		if _, ok := dctx.EnergyStorageSpec(member); !ok {
 			return Outcome{Reason: ReasonInvalidCapability}, nil
 		}
-		if _, ok := dctx.SetpointBinding(member); !ok {
+		if _, ok := dctx.ActivePowerSetpointBinding(member); !ok {
 			return Outcome{Reason: ReasonInvalidCapability}, nil
 		}
 	}
@@ -108,12 +129,12 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 		magnitude float64
 	)
 	switch {
-	case soc <= p.SOC.MinSOC:
+	case soc <= spec.MinSOC:
 		direction = policy.DirectionCharge
-		magnitude = p.SOC.ChargePowerKW
-	case soc >= p.SOC.MaxSOC:
+		magnitude = spec.ChargePowerKW
+	case soc >= spec.MaxSOC:
 		direction = policy.DirectionDischarge
-		magnitude = p.SOC.DischargePowerKW
+		magnitude = spec.DischargePowerKW
 	default:
 		return Outcome{Reason: ReasonInBand}, nil
 	}

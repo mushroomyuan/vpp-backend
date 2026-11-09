@@ -4,11 +4,9 @@ package policy
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
-	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 )
 
@@ -36,16 +34,6 @@ type TargetScope struct {
 	ID   string
 }
 
-// SOCThresholdSpec is the typed body of a SOC threshold policy.
-// Powers are positive scope totals in canonical kW. The signed setpoint is
-// chosen later, when a power objective is created.
-type SOCThresholdSpec struct {
-	MinSOC           float64
-	MaxSOC           float64
-	ChargePowerKW    float64
-	DischargePowerKW float64
-}
-
 // Policy is one tenant-scoped decision policy.
 // Cooldown zero means the caller supplies the process default. It does not disable cooldown.
 type Policy struct {
@@ -57,7 +45,7 @@ type Policy struct {
 	Enabled   bool
 	Cooldown  time.Duration
 	Version   int64
-	SOC       *SOCThresholdSpec
+	Spec      Spec
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	CreatedBy string
@@ -73,10 +61,10 @@ type NewPolicyParams struct {
 	Scope    TargetScope
 	Enabled  bool
 	Cooldown time.Duration
-	SOC      *SOCThresholdSpec
+	Spec     Spec
 }
 
-// NewPolicy trims identifiers, copies the SOC spec, and validates the result.
+// NewPolicy trims identifiers, copies the spec, and validates the result.
 func NewPolicy(params NewPolicyParams) (*Policy, error) {
 	p := &Policy{
 		ID:       strings.TrimSpace(params.ID),
@@ -91,9 +79,8 @@ func NewPolicy(params NewPolicyParams) (*Policy, error) {
 		Cooldown: params.Cooldown,
 		Version:  1,
 	}
-	if params.SOC != nil {
-		spec := *params.SOC
-		p.SOC = &spec
+	if params.Spec != nil {
+		p.Spec = params.Spec.Clone()
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -108,9 +95,8 @@ func (p *Policy) Clone() *Policy {
 		return nil
 	}
 	out := *p
-	if p.SOC != nil {
-		spec := *p.SOC
-		out.SOC = &spec
+	if p.Spec != nil {
+		out.Spec = p.Spec.Clone()
 	}
 	return &out
 }
@@ -138,12 +124,13 @@ func (p *Policy) Validate() error {
 	if p.Version <= 0 {
 		return fmt.Errorf("policy: version must be positive")
 	}
-	switch p.Kind {
-	case KindSOCThreshold:
-		return p.SOC.validate()
-	default:
-		return fmt.Errorf("policy: unknown kind %q", p.Kind)
+	if p.Spec == nil {
+		return fmt.Errorf("policy: spec is required")
 	}
+	if p.Spec.Kind() != p.Kind {
+		return fmt.Errorf("policy: spec kind %q does not match policy kind %q", p.Spec.Kind(), p.Kind)
+	}
+	return p.Spec.Validate()
 }
 
 // Validate accepts only a site, asset, or CU scope with an id.
@@ -167,49 +154,4 @@ func (d Direction) Validate() error {
 	default:
 		return fmt.Errorf("policy: unknown direction %q", d)
 	}
-}
-
-func (s *SOCThresholdSpec) validate() error {
-	if s == nil {
-		return fmt.Errorf("policy: soc threshold spec is required")
-	}
-	minBound, maxBound := socBounds()
-	if err := inSOCRange("min_soc", s.MinSOC, minBound, maxBound); err != nil {
-		return err
-	}
-	if err := inSOCRange("max_soc", s.MaxSOC, minBound, maxBound); err != nil {
-		return err
-	}
-	if s.MinSOC >= s.MaxSOC {
-		return fmt.Errorf("policy: min_soc must be less than max_soc")
-	}
-	if err := positivePower("charge_power_kw", s.ChargePowerKW); err != nil {
-		return err
-	}
-	return positivePower("discharge_power_kw", s.DischargePowerKW)
-}
-
-func socBounds() (float64, float64) {
-	desc, ok := contracts.LookupMetric(contracts.MetricEnergyStorageStateOfCharge)
-	if !ok || desc.MinValue == nil || desc.MaxValue == nil {
-		return 0, 100
-	}
-	return *desc.MinValue, *desc.MaxValue
-}
-
-func inSOCRange(name string, value, minBound, maxBound float64) error {
-	if math.IsNaN(value) || math.IsInf(value, 0) {
-		return fmt.Errorf("policy: %s must be finite", name)
-	}
-	if value < minBound || value > maxBound {
-		return fmt.Errorf("policy: %s must be between %g and %g", name, minBound, maxBound)
-	}
-	return nil
-}
-
-func positivePower(name string, value float64) error {
-	if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
-		return fmt.Errorf("policy: %s must be finite and positive", name)
-	}
-	return nil
 }

@@ -55,6 +55,9 @@ service DecisionService {
 enum PolicyKind {
   POLICY_KIND_UNSPECIFIED = 0;
   POLICY_KIND_SOC_THRESHOLD = 1;
+  // Reserved for future kinds. Adding one means: new enum value, new Spec
+  // message, new oneof member below, and registering its spec store and
+  // evaluator in the decision service.
 }
 
 enum ScopeType {
@@ -89,7 +92,11 @@ message Policy {
   google.protobuf.Duration Cooldown = 7;
   // Version starts at 1. Update, Enable, and Disable send the version they read.
   int64 Version = 8;
-  SOCThresholdSpec SOC = 9;
+  // Spec is the typed policy body. Exactly one member is set and it always
+  // matches Kind.
+  oneof Spec {
+    SOCThresholdSpec SOCThreshold = 9;
+  }
   google.protobuf.Timestamp CreatedAt = 10;
   google.protobuf.Timestamp UpdatedAt = 11;
   string CreatedBy = 12;
@@ -102,7 +109,9 @@ message CreatePolicyRequest {
   PolicyKind Kind = 3;
   TargetScope Scope = 4;
   google.protobuf.Duration Cooldown = 5;
-  SOCThresholdSpec SOC = 6;
+  oneof Spec {
+    SOCThresholdSpec SOCThreshold = 6;
+  }
 }
 
 message GetPolicyRequest {
@@ -119,7 +128,7 @@ message ListPoliciesResponse {
   repeated Policy Policies = 1;
 }
 
-// UpdatePolicy replaces name, scope, cooldown, and the SOC spec.
+// UpdatePolicy replaces name, scope, cooldown, and the policy spec.
 // Kind and Enabled stay as stored. Enabled policies are prechecked again
 // against the new scope and spec; a failed precheck does not write.
 message UpdatePolicyRequest {
@@ -129,7 +138,9 @@ message UpdatePolicyRequest {
   string Name = 4;
   TargetScope Scope = 5;
   google.protobuf.Duration Cooldown = 6;
-  SOCThresholdSpec SOC = 7;
+  oneof Spec {
+    SOCThresholdSpec SOCThreshold = 7;
+  }
 }
 
 message DeletePolicyRequest {

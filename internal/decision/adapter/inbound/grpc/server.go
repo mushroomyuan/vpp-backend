@@ -49,13 +49,17 @@ func (s *Server) CreatePolicy(ctx context.Context, req *decisionpb.CreatePolicyR
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
+	spec, err := specFromCreateProto(kind, req.GetSpec())
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
 	created, err := s.create.Handle(ctx, command.CreatePolicy{
 		TenantID: req.GetTenantID(),
 		Name:     req.GetName(),
 		Kind:     kind,
 		Scope:    scope,
 		Cooldown: cooldownFromProto(req.GetCooldown()),
-		SOC:      socFromProto(req.GetSOC()),
+		Spec:     spec,
 	})
 	if err != nil {
 		return nil, toGRPCError(err)
@@ -100,6 +104,10 @@ func (s *Server) UpdatePolicy(ctx context.Context, req *decisionpb.UpdatePolicyR
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
+	spec, err := specFromUpdateProto(req.GetSpec())
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
 	updated, err := s.update.Handle(ctx, command.UpdatePolicy{
 		TenantID: req.GetTenantID(),
 		ID:       req.GetID(),
@@ -107,7 +115,7 @@ func (s *Server) UpdatePolicy(ctx context.Context, req *decisionpb.UpdatePolicyR
 		Name:     req.GetName(),
 		Scope:    scope,
 		Cooldown: cooldownFromProto(req.GetCooldown()),
-		SOC:      socFromProto(req.GetSOC()),
+		Spec:     spec,
 	})
 	if err != nil {
 		return nil, toGRPCError(err)

@@ -307,7 +307,7 @@
         "Cooldown": {
           "type": "string"
         },
-        "SOC": {
+        "SOCThreshold": {
           "$ref": "#/definitions/decisionpbSOCThresholdSpec"
         }
       }
@@ -346,11 +346,11 @@
         "Cooldown": {
           "type": "string"
         },
-        "SOC": {
+        "SOCThreshold": {
           "$ref": "#/definitions/decisionpbSOCThresholdSpec"
         }
       },
-      "description": "UpdatePolicy replaces name, scope, cooldown, and the SOC spec.\nKind and Enabled stay as stored. Enabled policies are prechecked again\nagainst the new scope and spec; a failed precheck does not write."
+      "description": "UpdatePolicy replaces name, scope, cooldown, and the policy spec.\nKind and Enabled stay as stored. Enabled policies are prechecked again\nagainst the new scope and spec; a failed precheck does not write."
     },
     "decisionpbListPoliciesResponse": {
       "type": "object",
@@ -394,7 +394,7 @@
           "format": "int64",
           "description": "Version starts at 1. Update, Enable, and Disable send the version they read."
         },
-        "SOC": {
+        "SOCThreshold": {
           "$ref": "#/definitions/decisionpbSOCThresholdSpec"
         },
         "CreatedAt": {
@@ -419,7 +419,8 @@
         "POLICY_KIND_UNSPECIFIED",
         "POLICY_KIND_SOC_THRESHOLD"
       ],
-      "default": "POLICY_KIND_UNSPECIFIED"
+      "default": "POLICY_KIND_UNSPECIFIED",
+      "description": " - POLICY_KIND_SOC_THRESHOLD: Reserved for future kinds. Adding one means: new enum value, new Spec\n message, new oneof member below, and registering its spec store and\n evaluator in the decision service."
     },
     "decisionpbSOCThresholdSpec": {
       "type": "object",
@@ -471,7 +472,7 @@
           "type": "string"
         }
       },
-      "additionalProperties": {}
+      "additionalProperties": true
     },
     "rpcStatus": {
       "type": "object",

@@ -285,7 +285,7 @@ func mustEnableSOC(
 		Kind:     policy.KindSOCThreshold,
 		Scope:    policy.TargetScope{Type: scopeType, ID: scopeID},
 		Cooldown: time.Minute,
-		SOC: &policy.SOCThresholdSpec{
+		Spec: &policy.SOCThresholdSpec{
 			MinSOC:           80,
 			MaxSOC:           95,
 			ChargePowerKW:    chargeKW,

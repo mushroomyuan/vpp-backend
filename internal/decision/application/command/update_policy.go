@@ -4,12 +4,13 @@ import (
 	"context"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 )
 
-// UpdatePolicy replaces name, scope, cooldown, and the SOC spec.
+// UpdatePolicy replaces name, scope, cooldown, and the policy spec.
 // Kind and Enabled stay as stored. An enabled policy is prechecked against
 // the replacement; failure leaves the row unchanged.
 type UpdatePolicy struct {
@@ -19,23 +20,24 @@ type UpdatePolicy struct {
 	Name     string
 	Scope    policy.TargetScope
 	Cooldown time.Duration
-	SOC      *policy.SOCThresholdSpec
+	Spec     policy.Spec
 }
 
 // UpdatePolicyHandler applies an optimistic update.
 type UpdatePolicyHandler = decorator.CommandHandler[UpdatePolicy, *policy.Policy]
 
 type updatePolicyHandler struct {
-	repo     policy.Repository
-	resource port.ResourcePort
+	repo       policy.Repository
+	resource   port.ResourcePort
+	evaluators *evaluation.Registry
 }
 
-func NewUpdatePolicyHandler(repo policy.Repository, resource port.ResourcePort, metricsClient decorator.MetricsClient) UpdatePolicyHandler {
-	if repo == nil || resource == nil || metricsClient == nil {
-		panic("NewUpdatePolicyHandler: repository, resource port, and metrics are required")
+func NewUpdatePolicyHandler(repo policy.Repository, resource port.ResourcePort, evaluators *evaluation.Registry, metricsClient decorator.MetricsClient) UpdatePolicyHandler {
+	if repo == nil || resource == nil || evaluators == nil || metricsClient == nil {
+		panic("NewUpdatePolicyHandler: repository, resource port, evaluators, and metrics are required")
 	}
 	return decorator.ApplyCommandDecorators[UpdatePolicy, *policy.Policy](
-		updatePolicyHandler{repo: repo, resource: resource},
+		updatePolicyHandler{repo: repo, resource: resource, evaluators: evaluators},
 		metricsClient,
 	)
 }
@@ -49,11 +51,10 @@ func (h updatePolicyHandler) Handle(ctx context.Context, cmd UpdatePolicy) (*pol
 	next.Name = cmd.Name
 	next.Scope = policy.TargetScope{Type: cmd.Scope.Type, ID: cmd.Scope.ID}
 	next.Cooldown = cmd.Cooldown
-	if cmd.SOC != nil {
-		copied := *cmd.SOC
-		next.SOC = &copied
+	if cmd.Spec != nil {
+		next.Spec = cmd.Spec.Clone()
 	} else {
-		next.SOC = nil
+		next.Spec = nil
 	}
 	next.Version = current.Version + 1
 	next.UpdatedAt = time.Now().UTC()
@@ -62,7 +63,7 @@ func (h updatePolicyHandler) Handle(ctx context.Context, cmd UpdatePolicy) (*pol
 		return nil, policy.Invalid(err)
 	}
 	if next.Enabled {
-		if err := requireSOCScope(ctx, h.resource, next); err != nil {
+		if err := requireScopePrecheck(ctx, h.resource, h.evaluators, next); err != nil {
 			return nil, err
 		}
 	}

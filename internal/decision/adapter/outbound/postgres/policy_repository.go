@@ -15,7 +15,8 @@ import (
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 )
 
-// PolicyRepository is the GORM store for decision_policies and decision_soc_threshold_specs.
+// PolicyRepository is the GORM store for decision_policies and the per-kind
+// spec tables registered in spec_store.go.
 type PolicyRepository struct {
 	db *gorm.DB
 }
@@ -36,15 +37,16 @@ func (r *PolicyRepository) Create(ctx context.Context, p *policy.Policy) (err er
 	if err = p.Validate(); err != nil {
 		return err
 	}
-	row, spec := policyToModels(p)
+	store, err := specStoreFor(p.Kind)
+	if err != nil {
+		return err
+	}
+	row := policyToModel(p)
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&row).Error; err != nil {
 			return mapWriteError(err)
 		}
-		if err := tx.Create(&spec).Error; err != nil {
-			return mapWriteError(err)
-		}
-		return nil
+		return store.create(tx, p.ID, p.Spec)
 	})
 	return err
 }
@@ -58,7 +60,11 @@ func (r *PolicyRepository) Update(ctx context.Context, p *policy.Policy, expecte
 	if p.Version != expectedVersion+1 {
 		return fmt.Errorf("policy: stored version must advance from %d to %d", expectedVersion, expectedVersion+1)
 	}
-	row, spec := policyToModels(p)
+	store, err := specStoreFor(p.Kind)
+	if err != nil {
+		return err
+	}
+	row := policyToModel(p)
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&PolicyModel{}).
 			Where("id = ? AND tenant_id = ? AND version = ? AND deleted_at IS NULL", row.ID, row.TenantID, expectedVersion).
@@ -78,21 +84,7 @@ func (r *PolicyRepository) Update(ctx context.Context, p *policy.Policy, expecte
 		if result.RowsAffected == 0 {
 			return r.conflictOrMissing(tx, row.TenantID, row.ID)
 		}
-		specResult := tx.Model(&SOCThresholdSpecModel{}).
-			Where("policy_id = ?", row.ID).
-			Updates(map[string]any{
-				"min_soc":            spec.MinSOC,
-				"max_soc":            spec.MaxSOC,
-				"charge_power_kw":    spec.ChargePowerKW,
-				"discharge_power_kw": spec.DischargePowerKW,
-			})
-		if specResult.Error != nil {
-			return specResult.Error
-		}
-		if specResult.RowsAffected == 0 {
-			return fmt.Errorf("policy %s is missing its soc spec", row.ID)
-		}
-		return nil
+		return store.update(tx, p.ID, p.Spec)
 	})
 	return err
 }
@@ -130,11 +122,11 @@ func (r *PolicyRepository) FindByID(ctx context.Context, tenantID, id string) (p
 	if err != nil {
 		return nil, err
 	}
-	var spec SOCThresholdSpecModel
-	err = r.db.WithContext(ctx).Where("policy_id = ?", row.ID).First(&spec).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("policy %s is missing its soc spec", id)
+	store, err := specStoreFor(policy.Kind(row.Kind))
+	if err != nil {
+		return nil, err
 	}
+	spec, err := store.load(ctx, r.db, row.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -156,8 +148,7 @@ func (r *PolicyRepository) List(ctx context.Context, filter policy.ListFilter) (
 	if err = query.Order("name ASC, id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out, err = r.policiesFromRows(ctx, rows)
-	return out, err
+	return r.policiesFromRows(ctx, rows)
 }
 
 func (r *PolicyRepository) ListEnabled(ctx context.Context) (out []*policy.Policy, err error) {
@@ -173,27 +164,35 @@ func (r *PolicyRepository) ListEnabled(ctx context.Context) (out []*policy.Polic
 	return r.policiesFromRows(ctx, rows)
 }
 
+// policiesFromRows batch-loads specs through each kind's store and assembles
+// policies in the same order as the envelope rows.
 func (r *PolicyRepository) policiesFromRows(ctx context.Context, rows []PolicyModel) ([]*policy.Policy, error) {
 	if len(rows) == 0 {
 		return []*policy.Policy{}, nil
 	}
-	ids := make([]string, len(rows))
-	for i := range rows {
-		ids[i] = rows[i].ID
+	specs := make(map[string]policy.Spec, len(rows))
+	idsByKind := map[policy.Kind][]string{}
+	for _, row := range rows {
+		idsByKind[policy.Kind(row.Kind)] = append(idsByKind[policy.Kind(row.Kind)], row.ID)
 	}
-	var specs []SOCThresholdSpecModel
-	if err := r.db.WithContext(ctx).Where("policy_id IN ?", ids).Find(&specs).Error; err != nil {
-		return nil, err
-	}
-	byID := make(map[string]SOCThresholdSpecModel, len(specs))
-	for _, spec := range specs {
-		byID[spec.PolicyID] = spec
+	for kind, ids := range idsByKind {
+		store, err := specStoreFor(kind)
+		if err != nil {
+			return nil, err
+		}
+		loaded, err := store.loadBatch(ctx, r.db, ids)
+		if err != nil {
+			return nil, err
+		}
+		for id, spec := range loaded {
+			specs[id] = spec
+		}
 	}
 	out := make([]*policy.Policy, 0, len(rows))
 	for _, row := range rows {
-		spec, ok := byID[row.ID]
+		spec, ok := specs[row.ID]
 		if !ok {
-			return nil, fmt.Errorf("policy %s is missing its soc spec", row.ID)
+			return nil, fmt.Errorf("policy %s is missing its %s spec", row.ID, row.Kind)
 		}
 		item, err := modelsToPolicy(row, spec)
 		if err != nil {
