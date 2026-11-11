@@ -67,7 +67,7 @@ func (p *ImmediatePlanner) Plan(ctx context.Context, obj objective.Objective, dc
 		PlannerID:        p.ID(),
 		PlannerVersion:   p.Version(),
 		Feasibility:      allocated.Feasibility,
-		UnmetPowerKW:     allocated.UnmetPowerKW,
+		UnmetValue:       allocated.UnmetValue,
 		Window:           power.Window,
 		GeneratedAt:      dc.CollectedAt,
 	}

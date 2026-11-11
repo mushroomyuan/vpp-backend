@@ -14,7 +14,7 @@ import (
 )
 
 // CooldownStore is the Postgres cooldown. TryTrigger competes; at most one
-// caller acquires a direction whose window has not expired.
+// caller acquires a trigger whose window has not expired.
 type CooldownStore struct {
 	db *gorm.DB
 }
@@ -37,7 +37,7 @@ func (s *CooldownStore) CoolingDown(ctx context.Context, key policy.CooldownKey,
 	}
 	var row CooldownModel
 	err := s.db.WithContext(ctx).
-		Where("tenant_id = ? AND policy_id = ? AND direction = ?", key.TenantID, key.PolicyID, string(key.Direction)).
+		Where("tenant_id = ? AND policy_id = ? AND trigger = ?", key.TenantID, key.PolicyID, string(key.Trigger)).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
@@ -79,6 +79,7 @@ func (s *CooldownStore) TryTrigger(ctx context.Context, key policy.CooldownKey, 
 func normalizeCooldownKey(key policy.CooldownKey) policy.CooldownKey {
 	key.TenantID = strings.TrimSpace(key.TenantID)
 	key.PolicyID = strings.TrimSpace(key.PolicyID)
+	key.Trigger = strings.TrimSpace(key.Trigger)
 	return key
 }
 
@@ -99,7 +100,7 @@ func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, ob
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		var row CooldownModel
-		err := tx.Where("tenant_id = ? AND policy_id = ? AND direction = ?", key.TenantID, key.PolicyID, string(key.Direction)).
+		err := tx.Where("tenant_id = ? AND policy_id = ? AND trigger = ?", key.TenantID, key.PolicyID, string(key.Trigger)).
 			Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			if err := tx.SavePoint("cooldown_claim").Error; err != nil {
@@ -108,7 +109,7 @@ func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, ob
 			created := CooldownModel{
 				TenantID:        key.TenantID,
 				PolicyID:        key.PolicyID,
-				Direction:       string(key.Direction),
+				Trigger:         key.Trigger,
 				CooldownUntil:   until.UTC(),
 				LastObjectiveID: nullableID(objectiveID),
 				LastPlanID:      nullableID(planID),
@@ -133,7 +134,7 @@ func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, ob
 			return false, nil
 		}
 		res := tx.Model(&CooldownModel{}).
-			Where("tenant_id = ? AND policy_id = ? AND direction = ? AND version = ?", key.TenantID, key.PolicyID, string(key.Direction), row.Version).
+			Where("tenant_id = ? AND policy_id = ? AND trigger = ? AND version = ?", key.TenantID, key.PolicyID, string(key.Trigger), row.Version).
 			Updates(map[string]any{
 				"cooldown_until":    until.UTC(),
 				"last_objective_id": nullableID(objectiveID),

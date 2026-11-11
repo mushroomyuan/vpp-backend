@@ -239,7 +239,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 		planned, err := h.submit.Handle(ctx, SubmitObjective{
 			Objective:     outcome.Objective,
 			DC:            dc,
-			Direction:     outcome.Direction,
+			Trigger:       outcome.Trigger,
 			Now:           now,
 			CooldownUntil: evaluation.CooldownUntil(current.policy, h.defaultCooldown, now),
 		})
@@ -261,10 +261,10 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			"component":   "DecisionLoop",
 			"tenant_id":   current.policy.TenantID,
 			"policy_id":   current.policy.ID,
-			"direction":   string(outcome.Direction),
+			"trigger":     outcome.Trigger,
 			"plan_id":     planned.ID,
 			"feasibility": string(planned.Feasibility),
-			"unmet_kw":    planned.UnmetPowerKW,
+			"unmet":       planned.UnmetValue,
 		}, "policy produced a plan")
 		plans = append(plans, planned)
 	}

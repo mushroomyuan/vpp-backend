@@ -62,7 +62,7 @@
 - 权重 = SOC 余量能量：放电 `usable×SOC%`，充电 `usable×(100−SOC)%`。
 - 上限 = min(方向额定功率, binding 安全包络 min/max)。
 - 水位法迭代分配（饱和者锁 cap，余量再分）；setpoint 再过 `clampSetpoint`（safety 夹取，夹到 0 的剔除）。
-- delivered=0 → infeasible（计划 rejected）；有缺口 → partially_feasible（仍执行，差额记 UnmetPowerKW）；命令按 CUCode 排序，记 BindingRevision+Safety 快照。
+- delivered=0 → infeasible（计划 rejected）；有缺口 → partially_feasible（仍执行，差额记 Plan.UnmetValue，单位由 planner 定义，功率 planner 为 kW）；命令按 CUCode 排序，记 BindingRevision+Safety 快照。
 
 ### 3.4 执行链（PlanExecutionLoop，1s 轮询，启动即跑一轮）
 
@@ -87,6 +87,16 @@
   - 决策循环遥测按 kind 分批采集（每 kind 一次 CollectBatch）。
   - 装配：`server.go` 建 `evaluators := evaluation.NewRegistry(soc)`，注入 application.Dependencies 与 CycleDependencies。
 - 新增一种策略的改动点：proto 枚举+oneof 成员、新 Spec 类型、新 Evaluator、新 specStore+子表迁移，共 4 处，均为新增而非散弹修改。
+
+### 3.8 目标层/规划层泛化重构（2026-11-11，审查报告 5 个耦合点全部解决）
+
+- 背景：`docs/decision/abstraction-coupling-audit.md`（同日产出）按三层抽象模型审查出 5 个耦合点。用户决策"先把框架做完，业务来了只加不改"，当日全部落地。
+- **#1 Outcome/SaveInput 持接口**：`evaluation.Outcome.Objective`、`command.SubmitObjective.Objective`、`plan.SaveInput.Objective` 全部改持 `objective.Objective` 接口（此前持 `*PowerObjective` 具体类型）。持久层信封提取用 `objective.EnvelopeOf(obj)`（按 kind type-switch，接口保持 Kind/Validate 最小集，不加 envelope getter）。
+- **#2 Allocator 定位澄清**：注释级——Allocator 是 power planner 的实现协作者而非框架扩展点；框架的规划扩展点是 `planning.Planner`（per-objective-kind）。
+- **#3/#5 cooldown Trigger 化**：`policy.CooldownKey.Direction`→`Trigger`（opaque string，框架不解释语义）；`Outcome.Direction`→`Trigger`（SOC 在触发时写 charge/discharge）；链路 `decision_cycle→SubmitObjective→SaveInput→writeCooldown→CooldownModel` 全部改名。`policy.Direction` 保留为 SOC 词汇。
+- **#4 Plan 信封去功率语义**：`Plan.UnmetPowerKW`→`UnmetValue`（单位由 planner 定义）；`validateCommand` 的 metric 校验从"必须可写 kW"放宽为"已注册且 Writable"（kW 专属校验留在 PowerObjective.Validate），Plan 可承载 bool/int/string 命令。
+- **DB**：migration `000003_generalize_plan_cooldown`（`unmet_power_kw→unmet_value`、`direction→trigger` + CHECK 替换），initdb/92 同步；`tests/integration/decision_chain_test.go` 的 init 脚本列表已加 000003。
+- 验证：decision 模块单测全绿 + tests/integration 全量通过（testcontainers 应用 000001-000003 真实 DDL）。⚠️ 集成测试首次出现过 1 次 postgres 包测试间歇失败（复跑通过，疑似 SQLite shared-cache flake），待观察。
 
 ### 3.7 遗留观察点（非结论，待后续专题）
 

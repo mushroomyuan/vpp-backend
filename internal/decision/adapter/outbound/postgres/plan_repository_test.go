@@ -46,7 +46,7 @@ func TestPlanRepository_SaveWritesOutboxAndRollsBackLostCooldown(t *testing.T) {
 
 	rejected := readyInput(t, now, planIDs("3"), "idem-rejected")
 	rejected.Plan = rejectedPlan(t, now, planIDs("3"), rejected.Objective)
-	rejected.Direction = ""
+	rejected.Trigger = ""
 	rejected.CooldownUntil = time.Time{}
 	if err := repo.Save(context.Background(), rejected); err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestCooldownStore_ConcurrentTriggerOneWinner(t *testing.T) {
 	store := NewCooldownStore(platformpostgres.NewPostgresWithDB(db))
 	now := planNow()
 	until := now.Add(time.Minute)
-	key := policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Direction: policy.DirectionCharge}
+	key := policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Trigger: "charge"}
 
 	ok, err := store.TryTrigger(context.Background(), key, now, until)
 	if err != nil || !ok {
@@ -395,19 +395,23 @@ func readyInput(t *testing.T, now time.Time, id planIdentity, idem string) plan.
 		t.Fatal(err)
 	}
 	return plan.SaveInput{
-		Objective: obj, Plan: saved, Direction: policy.DirectionCharge,
+		Objective: obj, Plan: saved, Trigger: "charge",
 		Now: now, CooldownUntil: now.Add(time.Minute),
 	}
 }
 
-func rejectedPlan(t *testing.T, now time.Time, id planIdentity, obj *objective.PowerObjective) *plan.Plan {
+func rejectedPlan(t *testing.T, now time.Time, id planIdentity, obj objective.Objective) *plan.Plan {
 	t.Helper()
+	env, err := objective.EnvelopeOf(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
 	saved, err := plan.NewPlan(plan.NewPlanParams{
-		ID: id.plan, ObjectiveID: obj.ID, TenantID: obj.TenantID,
-		PolicyID: obj.PolicyID, PolicyVersion: obj.PolicyVersion,
+		ID: id.plan, ObjectiveID: env.ID, TenantID: env.TenantID,
+		PolicyID: env.PolicyID, PolicyVersion: env.PolicyVersion,
 		ResourceRevision: "rev-1", PlannerID: "immediate", PlannerVersion: "v1",
-		Status: plan.StatusRejected, Feasibility: plan.FeasibilityInfeasible, UnmetPowerKW: 40,
-		Window: obj.Window, GeneratedAt: now,
+		Status: plan.StatusRejected, Feasibility: plan.FeasibilityInfeasible, UnmetValue: 40,
+		Window: env.Window, GeneratedAt: now,
 	})
 	if err != nil {
 		t.Fatal(err)

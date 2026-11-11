@@ -56,7 +56,8 @@ type PlanStep struct {
 }
 
 // Plan is one objective turned into steps and commands.
-// UnmetPowerKW is the absolute shortfall in canonical kW. It is zero when the plan is fully feasible.
+// UnmetValue is the unmet portion of the objective; its unit is defined by the
+// planner (kW for power planners). It is zero when the plan is fully feasible.
 type Plan struct {
 	ID               string
 	ObjectiveID      string
@@ -68,7 +69,7 @@ type Plan struct {
 	PlannerVersion   string
 	Status           Status
 	Feasibility      Feasibility
-	UnmetPowerKW     float64
+	UnmetValue       float64
 	Window           objective.TimeWindow
 	GeneratedAt      time.Time
 	Steps            []PlanStep
@@ -86,7 +87,7 @@ type NewPlanParams struct {
 	PlannerVersion   string
 	Status           Status
 	Feasibility      Feasibility
-	UnmetPowerKW     float64
+	UnmetValue       float64
 	Window           objective.TimeWindow
 	GeneratedAt      time.Time
 	Steps            []PlanStep
@@ -105,7 +106,7 @@ func NewPlan(params NewPlanParams) (*Plan, error) {
 		PlannerVersion:   strings.TrimSpace(params.PlannerVersion),
 		Status:           params.Status,
 		Feasibility:      params.Feasibility,
-		UnmetPowerKW:     params.UnmetPowerKW,
+		UnmetValue:       params.UnmetValue,
 		Window:           params.Window,
 		GeneratedAt:      params.GeneratedAt,
 		Steps:            cloneSteps(params.Steps),
@@ -145,10 +146,10 @@ func (p *Plan) Validate() error {
 	if p.GeneratedAt.IsZero() {
 		return fmt.Errorf("plan: generated_at is required")
 	}
-	if math.IsNaN(p.UnmetPowerKW) || math.IsInf(p.UnmetPowerKW, 0) || p.UnmetPowerKW < 0 {
-		return fmt.Errorf("plan: unmet_power_kw must be finite and non-negative")
+	if math.IsNaN(p.UnmetValue) || math.IsInf(p.UnmetValue, 0) || p.UnmetValue < 0 {
+		return fmt.Errorf("plan: unmet_value must be finite and non-negative")
 	}
-	if err := validateStatus(p.Status, p.Feasibility, p.UnmetPowerKW, len(p.Steps)); err != nil {
+	if err := validateStatus(p.Status, p.Feasibility, p.UnmetValue, len(p.Steps)); err != nil {
 		return err
 	}
 	return validateSteps(p.Status, p.Steps)
@@ -252,14 +253,14 @@ func validateCommand(cmd PlannedCommand, seenCmd, seenTarget map[string]struct{}
 		return fmt.Errorf("plan: command %q cu code is required", cmd.ID)
 	}
 	desc, ok := contracts.LookupMetric(cmd.MetricID)
-	if !ok || desc.ValueKind != contracts.ValueKindFloat64 || !desc.Writable || desc.CanonicalUnit != "kW" {
-		return fmt.Errorf("plan: command %q metric %q is not a writable kW setpoint", cmd.ID, cmd.MetricID)
+	if !ok || !desc.Writable {
+		return fmt.Errorf("plan: command %q metric %q is not a registered writable metric", cmd.ID, cmd.MetricID)
 	}
 	if err := cmd.Value.Validate(); err != nil {
 		return fmt.Errorf("plan: command %q: %w", cmd.ID, err)
 	}
-	if cmd.Value.FloatValue == nil || math.IsNaN(*cmd.Value.FloatValue) || math.IsInf(*cmd.Value.FloatValue, 0) {
-		return fmt.Errorf("plan: command %q value must be a finite float", cmd.ID)
+	if cmd.Value.FloatValue != nil && (math.IsNaN(*cmd.Value.FloatValue) || math.IsInf(*cmd.Value.FloatValue, 0)) {
+		return fmt.Errorf("plan: command %q value must be finite", cmd.ID)
 	}
 	target := cmd.CUCode + "\x00" + string(cmd.MetricID)
 	if _, dup := seenTarget[target]; dup {

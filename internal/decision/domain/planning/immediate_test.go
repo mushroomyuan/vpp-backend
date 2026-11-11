@@ -48,14 +48,14 @@ func TestImmediatePlanner_SingleStepAtCollectionTime(t *testing.T) {
 func TestImmediatePlanner_RejectedPlanHasNoSteps(t *testing.T) {
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	planner := NewImmediatePlanner(stubAllocator{result: allocation.Result{
-		Feasibility:  plan.FeasibilityInfeasible,
-		UnmetPowerKW: 40,
+		Feasibility: plan.FeasibilityInfeasible,
+		UnmetValue:  40,
 	}}, seq())
 	got, err := planner.Plan(context.Background(), mustObjective(t, -40, at), mustEmptyContext(t, at))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != plan.StatusRejected || len(got.Steps) != 0 || got.UnmetPowerKW != 40 {
+	if got.Status != plan.StatusRejected || len(got.Steps) != 0 || got.UnmetValue != 40 {
 		t.Fatalf("plan = %+v", got)
 	}
 }

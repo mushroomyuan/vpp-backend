@@ -2,6 +2,7 @@ package plan
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestNewPlan_Feasible(t *testing.T) {
 func TestNewPlan_PartialAndRejected(t *testing.T) {
 	partial := feasibleParams()
 	partial.Feasibility = FeasibilityPartiallyFeasible
-	partial.UnmetPowerKW = 20
+	partial.UnmetValue = 20
 	if _, err := NewPlan(partial); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestNewPlan_PartialAndRejected(t *testing.T) {
 	rejected := feasibleParams()
 	rejected.Status = StatusRejected
 	rejected.Feasibility = FeasibilityInfeasible
-	rejected.UnmetPowerKW = 100
+	rejected.UnmetValue = 100
 	rejected.Steps = nil
 	if _, err := NewPlan(rejected); err != nil {
 		t.Fatal(err)
@@ -71,20 +72,20 @@ func TestNewPlan_Rejects(t *testing.T) {
 		mutate func(*NewPlanParams)
 		want   string
 	}{
-		{name: "feasible with unmet", mutate: func(p *NewPlanParams) { p.UnmetPowerKW = 1 }, want: "unmet power"},
+		{name: "feasible with unmet", mutate: func(p *NewPlanParams) { p.UnmetValue = 1 }, want: "unmet power"},
 		{name: "partial without unmet", mutate: func(p *NewPlanParams) {
 			p.Feasibility = FeasibilityPartiallyFeasible
 		}, want: "unmet power"},
 		{name: "rejected with a step", mutate: func(p *NewPlanParams) {
 			p.Status = StatusRejected
 			p.Feasibility = FeasibilityInfeasible
-			p.UnmetPowerKW = 10
+			p.UnmetValue = 10
 		}, want: "no steps"},
 		{name: "ready without steps", mutate: func(p *NewPlanParams) { p.Steps = nil }, want: "at least one step"},
 		{name: "ordinal gap", mutate: func(p *NewPlanParams) { p.Steps[0].Ordinal = 2 }, want: "ordinals"},
-		{name: "non float value", mutate: func(p *NewPlanParams) {
-			p.Steps[0].Commands[0].Value = model.BoolCommandValue(true)
-		}, want: "finite float"},
+		{name: "non finite float value", mutate: func(p *NewPlanParams) {
+			p.Steps[0].Commands[0].Value = model.FloatCommandValue(math.NaN())
+		}, want: "must be finite"},
 		{name: "two value fields", mutate: func(p *NewPlanParams) {
 			v := model.FloatCommandValue(-40)
 			b := true
@@ -99,9 +100,9 @@ func TestNewPlan_Rejects(t *testing.T) {
 		{name: "zero binding revision", mutate: func(p *NewPlanParams) {
 			p.Steps[0].Commands[0].BindingRevision = 0
 		}, want: "binding_revision"},
-		{name: "soc metric", mutate: func(p *NewPlanParams) {
+		{name: "read only metric", mutate: func(p *NewPlanParams) {
 			p.Steps[0].Commands[0].MetricID = contracts.MetricEnergyStorageStateOfCharge
-		}, want: "writable kW"},
+		}, want: "writable metric"},
 		{name: "safety inverted", mutate: func(p *NewPlanParams) {
 			min, max := 10.0, 1.0
 			p.Steps[0].Commands[0].Safety = &port.SafetyConstraint{MinValue: &min, MaxValue: &max, Version: 1}

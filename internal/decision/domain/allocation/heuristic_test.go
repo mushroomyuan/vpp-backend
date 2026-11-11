@@ -21,7 +21,7 @@ func TestHeuristicAllocator_SplitsByPowerCapAndSOCMargin(t *testing.T) {
 		{id: "cu-b", soc: 80, energy: 100, charge: 100, discharge: 100},
 	}, at)
 	got := mustAllocate(t, -100, dc)
-	if got.Feasibility != plan.FeasibilityFeasible || got.UnmetPowerKW != 0 {
+	if got.Feasibility != plan.FeasibilityFeasible || got.UnmetValue != 0 {
 		t.Fatalf("result = %+v", got)
 	}
 	values := commandValues(t, got.Commands)
@@ -56,8 +56,8 @@ func TestHeuristicAllocator_PartialWhenFeasiblePowerIsShort(t *testing.T) {
 		{id: "cu-b", soc: 50, energy: 100, charge: 20, discharge: 20},
 	}, at)
 	got := mustAllocate(t, -100, dc)
-	if got.Feasibility != plan.FeasibilityPartiallyFeasible || !near(got.UnmetPowerKW, 50) {
-		t.Fatalf("result feasibility=%s unmet=%v", got.Feasibility, got.UnmetPowerKW)
+	if got.Feasibility != plan.FeasibilityPartiallyFeasible || !near(got.UnmetValue, 50) {
+		t.Fatalf("result feasibility=%s unmet=%v", got.Feasibility, got.UnmetValue)
 	}
 	values := commandValues(t, got.Commands)
 	if !near(values["cu-a"], -30) || !near(values["cu-b"], -20) {
@@ -75,7 +75,7 @@ func TestHeuristicAllocator_ZeroFeasiblePowerRejects(t *testing.T) {
 		}},
 	}, at)
 	got := mustAllocate(t, -100, dc)
-	if got.Feasibility != plan.FeasibilityInfeasible || len(got.Commands) != 0 || !near(got.UnmetPowerKW, 100) {
+	if got.Feasibility != plan.FeasibilityInfeasible || len(got.Commands) != 0 || !near(got.UnmetValue, 100) {
 		t.Fatalf("result = %+v commands %d", got.Feasibility, len(got.Commands))
 	}
 }
@@ -90,8 +90,8 @@ func TestHeuristicAllocator_ClampsDischargeToSafety(t *testing.T) {
 	}, at)
 	got := mustAllocate(t, 80, dc)
 	values := commandValues(t, got.Commands)
-	if !near(values["cu-a"], 40) || got.Feasibility != plan.FeasibilityPartiallyFeasible || !near(got.UnmetPowerKW, 40) {
-		t.Fatalf("shares = %+v unmet %v feasibility %s", values, got.UnmetPowerKW, got.Feasibility)
+	if !near(values["cu-a"], 40) || got.Feasibility != plan.FeasibilityPartiallyFeasible || !near(got.UnmetValue, 40) {
+		t.Fatalf("shares = %+v unmet %v feasibility %s", values, got.UnmetValue, got.Feasibility)
 	}
 	if got.Commands[0].BindingRevision != 3 || got.Commands[0].Safety == nil || *got.Commands[0].Safety.MaxValue != 40 {
 		t.Fatalf("command = %+v", got.Commands[0])

@@ -67,7 +67,7 @@ func (echoPlanner) Plan(_ context.Context, obj objective.Objective, dc dctx.Deci
 		PlannerVersion:   "v1",
 		Status:           plan.StatusRejected,
 		Feasibility:      plan.FeasibilityInfeasible,
-		UnmetPowerKW:     abs(power.TargetPowerKW),
+		UnmetValue:       abs(power.TargetPowerKW),
 		Window:           power.Window,
 		GeneratedAt:      dc.CollectedAt,
 	})

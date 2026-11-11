@@ -54,5 +54,6 @@ func (s *CooldownStore) MarkTriggered(_ context.Context, key policy.CooldownKey,
 func normalizeCooldown(key policy.CooldownKey) policy.CooldownKey {
 	key.TenantID = strings.TrimSpace(key.TenantID)
 	key.PolicyID = strings.TrimSpace(key.PolicyID)
+	key.Trigger = strings.TrimSpace(key.Trigger)
 	return key
 }

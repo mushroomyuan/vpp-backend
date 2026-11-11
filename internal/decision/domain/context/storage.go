@@ -30,8 +30,8 @@ func EnergyStorageSpec(cu port.ResolvedCU) (contracts.EnergyStorageSpec, bool) {
 	return contracts.EnergyStorageSpec{}, false
 }
 
-// SetpointBinding returns the enabled write binding for the active-power setpoint.
-func SetpointBinding(cu port.ResolvedCU) (port.ResolvedBinding, bool) {
+// ActivePowerSetpointBinding returns the enabled write binding for the active-power setpoint.
+func ActivePowerSetpointBinding(cu port.ResolvedCU) (port.ResolvedBinding, bool) {
 	for _, binding := range cu.Bindings {
 		if binding.MetricID != contracts.MetricElectricalActivePowerSetpoint || !binding.Enabled {
 			continue

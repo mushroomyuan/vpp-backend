@@ -103,13 +103,13 @@ func TestDirectionAndCooldownKey(t *testing.T) {
 	if err := Direction("idle").Validate(); err == nil {
 		t.Fatal("unknown direction should fail")
 	}
-	key := CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Direction: DirectionDischarge}
+	key := CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Trigger: string(DirectionDischarge)}
 	if err := key.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	key.PolicyID = ""
+	key.Trigger = ""
 	if err := key.Validate(); err == nil {
-		t.Fatal("missing policy id should fail")
+		t.Fatal("missing trigger should fail")
 	}
 }
 

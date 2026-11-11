@@ -97,6 +97,7 @@ func startDecisionChain(ctx context.Context, in decisionChainInput) (decisionCha
 	decisionDSN, decisionClose, err := startPostgres(ctx, "postgres:16-alpine", "decision",
 		"../../migrations/decision/000001_init.up.sql",
 		"../../migrations/decision/000002_plan_execution.up.sql",
+		"../../migrations/decision/000003_generalize_plan_cooldown.up.sql",
 	)
 	if err != nil {
 		return fail(fmt.Errorf("start decision postgres: %w", err))

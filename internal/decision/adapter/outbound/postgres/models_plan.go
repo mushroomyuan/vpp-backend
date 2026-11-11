@@ -55,7 +55,7 @@ type PlanModel struct {
 	PlannerVersion   string    `gorm:"column:planner_version;not null"`
 	Status           string    `gorm:"column:status;not null"`
 	Feasibility      string    `gorm:"column:feasibility;not null"`
-	UnmetPowerKW     float64   `gorm:"column:unmet_power_kw;not null"`
+	UnmetValue       float64   `gorm:"column:unmet_value;not null"`
 	WindowStart      time.Time `gorm:"column:window_start;not null"`
 	WindowEnd        time.Time `gorm:"column:window_end;not null"`
 	GeneratedAt      time.Time `gorm:"column:generated_at;not null"`
@@ -116,11 +116,12 @@ type ExecutionModel struct {
 
 func (ExecutionModel) TableName() string { return "decision_plan_executions" }
 
-// CooldownModel is the (tenant, policy, direction) trigger lock.
+// CooldownModel is the (tenant, policy, trigger) trigger lock.
+// Trigger is opaque to the framework; SOC policies use charge/discharge.
 type CooldownModel struct {
 	TenantID        string    `gorm:"column:tenant_id;primaryKey"`
 	PolicyID        string    `gorm:"column:policy_id;primaryKey;type:uuid"`
-	Direction       string    `gorm:"column:direction;primaryKey"`
+	Trigger         string    `gorm:"column:trigger;primaryKey"`
 	CooldownUntil   time.Time `gorm:"column:cooldown_until;not null"`
 	LastObjectiveID *string   `gorm:"column:last_objective_id;type:uuid"`
 	LastPlanID      *string   `gorm:"column:last_plan_id;type:uuid"`
@@ -149,30 +150,43 @@ type OutboxModel struct {
 
 func (OutboxModel) TableName() string { return "decision_outbox" }
 
-func objectiveModels(obj *objective.PowerObjective, at time.Time) (ObjectiveModel, PowerObjectiveModel) {
+// objectiveModels splits an objective into its envelope row and its typed body row.
+// The envelope is common to every objective kind; the body store is per kind,
+// mirroring the policy spec tables. Kinds add a case here.
+func objectiveModels(obj objective.Objective, at time.Time) (ObjectiveModel, PowerObjectiveModel, error) {
+	if obj == nil {
+		return ObjectiveModel{}, PowerObjectiveModel{}, fmt.Errorf("plan: objective is required")
+	}
+	power, ok := obj.(*objective.PowerObjective)
+	if !ok || power == nil {
+		return ObjectiveModel{}, PowerObjectiveModel{}, fmt.Errorf("plan: unsupported objective kind %q", obj.Kind())
+	}
+	if err := power.Validate(); err != nil {
+		return ObjectiveModel{}, PowerObjectiveModel{}, err
+	}
 	row := ObjectiveModel{
-		ID:             obj.ID,
-		TenantID:       obj.TenantID,
-		Kind:           string(obj.Kind()),
-		ScopeType:      string(obj.Scope.Type),
-		ScopeID:        obj.Scope.ID,
-		Priority:       obj.Priority,
-		SourceType:     string(obj.Source),
-		SourceID:       obj.SourceID,
-		IdempotencyKey: obj.IdempotencyKey,
-		PolicyID:       nullableID(obj.PolicyID),
-		PolicyVersion:  obj.PolicyVersion,
-		WindowStart:    obj.Window.Start.UTC(),
-		WindowEnd:      obj.Window.End.UTC(),
+		ID:             power.ID,
+		TenantID:       power.TenantID,
+		Kind:           string(power.Kind()),
+		ScopeType:      string(power.Scope.Type),
+		ScopeID:        power.Scope.ID,
+		Priority:       power.Priority,
+		SourceType:     string(power.Source),
+		SourceID:       power.SourceID,
+		IdempotencyKey: power.IdempotencyKey,
+		PolicyID:       nullableID(power.PolicyID),
+		PolicyVersion:  power.PolicyVersion,
+		WindowStart:    power.Window.Start.UTC(),
+		WindowEnd:      power.Window.End.UTC(),
 		Status:         objectiveStatusPlanned,
 		CreatedAt:      at.UTC(),
 	}
 	body := PowerObjectiveModel{
-		ObjectiveID:   obj.ID,
-		MetricID:      string(obj.MetricID),
-		TargetPowerKW: obj.TargetPowerKW,
+		ObjectiveID:   power.ID,
+		MetricID:      string(power.MetricID),
+		TargetPowerKW: power.TargetPowerKW,
 	}
-	return row, body
+	return row, body, nil
 }
 
 func planModel(p *plan.Plan, at time.Time) PlanModel {
@@ -187,7 +201,7 @@ func planModel(p *plan.Plan, at time.Time) PlanModel {
 		PlannerVersion:   p.PlannerVersion,
 		Status:           string(p.Status),
 		Feasibility:      string(p.Feasibility),
-		UnmetPowerKW:     p.UnmetPowerKW,
+		UnmetValue:       p.UnmetValue,
 		WindowStart:      p.Window.Start.UTC(),
 		WindowEnd:        p.Window.End.UTC(),
 		GeneratedAt:      p.GeneratedAt.UTC(),

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/mushroomyuan/vpp-backend/decision/domain/objective"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/plan"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
@@ -54,7 +56,10 @@ func (r *PlanRepository) Save(ctx context.Context, in plan.SaveInput) (err error
 		return err
 	}
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		objRow, powerRow := objectiveModels(in.Objective, in.Now)
+		objRow, powerRow, err := objectiveModels(in.Objective, in.Now)
+		if err != nil {
+			return err
+		}
 		if err := tx.Create(&objRow).Error; err != nil {
 			return err
 		}
@@ -84,10 +89,10 @@ func (r *PlanRepository) Save(ctx context.Context, in plan.SaveInput) (err error
 			return nil
 		}
 		ok, err := writeCooldown(tx, policy.CooldownKey{
-			TenantID:  in.Plan.TenantID,
-			PolicyID:  in.Plan.PolicyID,
-			Direction: in.Direction,
-		}, in.Now, in.CooldownUntil, in.Objective.ID, in.Plan.ID, true)
+			TenantID: in.Plan.TenantID,
+			PolicyID: in.Plan.PolicyID,
+			Trigger:  in.Trigger,
+		}, in.Now, in.CooldownUntil, objRow.ID, in.Plan.ID, true)
 		if err != nil {
 			return err
 		}
@@ -131,13 +136,17 @@ func validateSave(in plan.SaveInput) error {
 	if in.Now.IsZero() {
 		return fmt.Errorf("plan: now is required")
 	}
-	if in.Objective.ID != in.Plan.ObjectiveID || in.Objective.TenantID != in.Plan.TenantID {
+	env, err := objective.EnvelopeOf(in.Objective)
+	if err != nil {
+		return err
+	}
+	if env.ID != in.Plan.ObjectiveID || env.TenantID != in.Plan.TenantID {
 		return fmt.Errorf("plan: objective and plan identity differ")
 	}
-	if in.Objective.PolicyID != in.Plan.PolicyID || in.Objective.PolicyVersion != in.Plan.PolicyVersion {
+	if env.PolicyID != in.Plan.PolicyID || env.PolicyVersion != in.Plan.PolicyVersion {
 		return fmt.Errorf("plan: policy reference differs from the objective")
 	}
-	if !in.Objective.Window.Start.Equal(in.Plan.Window.Start) || !in.Objective.Window.End.Equal(in.Plan.Window.End) {
+	if !env.Window.Start.Equal(in.Plan.Window.Start) || !env.Window.End.Equal(in.Plan.Window.End) {
 		return fmt.Errorf("plan: window differs from the objective")
 	}
 	if in.Plan.Status == plan.StatusRejected {
@@ -146,8 +155,8 @@ func validateSave(in plan.SaveInput) error {
 	if in.Plan.PolicyID == "" {
 		return fmt.Errorf("plan: policy_id is required to claim cooldown")
 	}
-	if err := in.Direction.Validate(); err != nil {
-		return err
+	if strings.TrimSpace(in.Trigger) == "" {
+		return fmt.Errorf("plan: cooldown trigger is required")
 	}
 	if !in.CooldownUntil.After(in.Now) {
 		return fmt.Errorf("plan: cooldown until must be after now")

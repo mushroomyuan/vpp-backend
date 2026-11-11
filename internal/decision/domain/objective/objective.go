@@ -55,6 +55,39 @@ type Objective interface {
 	Validate() error
 }
 
+// Envelope is the identity every objective kind carries, independent of its body.
+// Layers that only need identity (repositories, cooldown claims) read the envelope
+// instead of type-asserting the body.
+type Envelope struct {
+	ID            string
+	TenantID      string
+	PolicyID      string
+	PolicyVersion int64
+	Window        TimeWindow
+}
+
+// EnvelopeOf extracts the envelope from any objective. It returns an error for
+// kinds with no registered body.
+func EnvelopeOf(obj Objective) (Envelope, error) {
+	switch o := obj.(type) {
+	case nil:
+		return Envelope{}, fmt.Errorf("objective: objective is nil")
+	case *PowerObjective:
+		if o == nil {
+			return Envelope{}, fmt.Errorf("objective: power objective is nil")
+		}
+		return Envelope{
+			ID:            o.ID,
+			TenantID:      o.TenantID,
+			PolicyID:      o.PolicyID,
+			PolicyVersion: o.PolicyVersion,
+			Window:        o.Window,
+		}, nil
+	default:
+		return Envelope{}, fmt.Errorf("objective: unsupported objective kind %q", obj.Kind())
+	}
+}
+
 // PowerObjective is a signed canonical power target for one scope.
 // TargetPowerKW uses the platform sign for electrical.active_power_setpoint.v1:
 // positive is discharge (export), the same sign the simulator applies to SOC.

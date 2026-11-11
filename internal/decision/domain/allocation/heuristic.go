@@ -18,13 +18,18 @@ const powerEPS = 1e-6
 
 // Result is a feasible, partial, or rejected split of one power objective.
 // Commands use electrical.active_power_setpoint.v1. IDs are left empty for the planner.
+// UnmetValue is in kW; Result is a power-domain type.
 type Result struct {
-	Feasibility  plan.Feasibility
-	UnmetPowerKW float64
-	Commands     []plan.PlannedCommand
+	Feasibility plan.Feasibility
+	UnmetValue  float64
+	Commands    []plan.PlannedCommand
 }
 
 // Allocator splits a scope power target across the CUs in a decision context.
+// It is not a framework extension point: Allocator is a collaborator of the
+// power planner (and future per-kind planners pick their own allocators).
+// The planning extension point at the framework level is planning.Planner,
+// which is keyed by objective kind.
 type Allocator interface {
 	Allocate(ctx context.Context, obj *objective.PowerObjective, dc dctx.DecisionContext) (Result, error)
 }
@@ -88,7 +93,7 @@ func (h *HeuristicAllocator) Allocate(_ context.Context, obj *objective.PowerObj
 		if !ok {
 			return Result{}, fmt.Errorf("heuristic: cu %s has no energy.storage.v1 spec", member.CUID)
 		}
-		binding, ok := dctx.SetpointBinding(member)
+		binding, ok := dctx.ActivePowerSetpointBinding(member)
 		if !ok {
 			return Result{}, fmt.Errorf("heuristic: cu %s has no active power setpoint binding", member.CUID)
 		}
@@ -149,15 +154,15 @@ func (h *HeuristicAllocator) Allocate(_ context.Context, obj *objective.PowerObj
 	}
 	if delivered <= powerEPS {
 		return Result{
-			Feasibility:  plan.FeasibilityInfeasible,
-			UnmetPowerKW: target,
+			Feasibility: plan.FeasibilityInfeasible,
+			UnmetValue:  target,
 		}, nil
 	}
 	if unmet > 0 {
 		return Result{
-			Feasibility:  plan.FeasibilityPartiallyFeasible,
-			UnmetPowerKW: unmet,
-			Commands:     commands,
+			Feasibility: plan.FeasibilityPartiallyFeasible,
+			UnmetValue:  unmet,
+			Commands:    commands,
 		}, nil
 	}
 	return Result{

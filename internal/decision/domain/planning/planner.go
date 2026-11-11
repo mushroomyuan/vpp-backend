@@ -11,7 +11,8 @@ import (
 )
 
 // Planner chooses an allocator or a solver and returns one plan.
-// ID and Version are copied onto that plan. ImmediatePlanner is the SOC implementation.
+// ID and Version are copied onto that plan. The framework registers one Planner
+// per objective kind; ImmediatePlanner is the power-objective implementation.
 type Planner interface {
 	ID() string
 	Version() string

@@ -95,7 +95,7 @@ func TestSubmitObjectiveHandler_StoresReadyPlanWithoutApproval(t *testing.T) {
 	store := &memoryPlans{}
 	handler := NewSubmitObjectiveHandler(fixedPlanner{planned: ready}, store, approval, nopMetrics{})
 	saved, err := handler.Handle(context.Background(), SubmitObjective{
-		Objective: obj, Direction: policy.DirectionCharge, Now: now, CooldownUntil: now.Add(time.Minute),
+		Objective: obj, Trigger: "charge", Now: now, CooldownUntil: now.Add(time.Minute),
 	})
 	if err != nil || saved.Status != plan.StatusReady || store.saved == nil || approval.calls != 0 {
 		t.Fatalf("saved=%v err=%v calls=%d", saved, err, approval.calls)

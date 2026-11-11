@@ -9,6 +9,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	"github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/memory"
 	dctx "github.com/mushroomyuan/vpp-backend/decision/domain/context"
+	"github.com/mushroomyuan/vpp-backend/decision/domain/objective"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 )
@@ -40,7 +41,11 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fired.Objective == nil || fired.Objective.TargetPowerKW != -50 || fired.Direction != policy.DirectionCharge {
+	if fired.Objective == nil || fired.Reason != ReasonFired {
+		t.Fatalf("cu charge = %+v", fired.Objective)
+	}
+	firedPower, ok := powerOf(fired.Objective)
+	if !ok || firedPower.TargetPowerKW != -50 || fired.Trigger != string(policy.DirectionCharge) {
 		t.Fatalf("cu charge = %+v", fired.Objective)
 	}
 
@@ -55,7 +60,8 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fired.Objective == nil || fired.Objective.TargetPowerKW != 80 || fired.Objective.Scope != asset.Scope {
+	firedPower, ok = powerOf(fired.Objective)
+	if !ok || firedPower.TargetPowerKW != 80 || firedPower.Scope != asset.Scope {
 		t.Fatalf("asset discharge = %+v", fired.Objective)
 	}
 }
@@ -69,18 +75,24 @@ func TestSOCEvaluator_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 	specOf(p).DischargePowerKW = 40
 	low := mustContext(t, p.Scope, []cuFixture{{id: "cu-1", soc: 5, energy: 200}}, at)
 	first, err := eval.Evaluate(context.Background(), Input{Policy: p, DC: low, Now: at, Window: time.Minute})
-	if err != nil || first.Reason != ReasonFired || first.Objective.TargetPowerKW != -50 {
+	if err != nil || first.Reason != ReasonFired {
+		t.Fatalf("charge = %+v err %v", first, err)
+	}
+	if firstPower, ok := powerOf(first.Objective); !ok || firstPower.TargetPowerKW != -50 {
 		t.Fatalf("charge = %+v err %v", first, err)
 	}
 	if err := store.MarkTriggered(context.Background(), policy.CooldownKey{
-		TenantID: p.TenantID, PolicyID: p.ID, Direction: policy.DirectionCharge,
+		TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(policy.DirectionCharge),
 	}, at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
 	high := mustContext(t, p.Scope, []cuFixture{{id: "cu-1", soc: 95, energy: 200}}, at)
 	second, err := eval.Evaluate(context.Background(), Input{Policy: p, DC: high, Now: at.Add(10 * time.Second), Window: time.Minute})
-	if err != nil || second.Reason != ReasonFired || second.Objective.TargetPowerKW != 40 {
+	if err != nil || second.Reason != ReasonFired {
+		t.Fatalf("discharge = %+v err %v", second, err)
+	}
+	if secondPower, ok := powerOf(second.Objective); !ok || secondPower.TargetPowerKW != 40 {
 		t.Fatalf("discharge = %+v err %v", second, err)
 	}
 
@@ -121,6 +133,12 @@ func specOf(p *policy.Policy) *policy.SOCThresholdSpec {
 		panic(fmt.Sprintf("policy %s spec = %T, want *SOCThresholdSpec", p.ID, p.Spec))
 	}
 	return spec
+}
+
+// powerOf extracts the concrete power objective for assertions.
+func powerOf(obj objective.Objective) (*objective.PowerObjective, bool) {
+	p, ok := obj.(*objective.PowerObjective)
+	return p, ok
 }
 
 type cuFixture struct {

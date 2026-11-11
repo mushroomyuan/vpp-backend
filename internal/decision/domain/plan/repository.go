@@ -5,16 +5,15 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/decision/domain/objective"
-	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 )
 
 // SaveInput is written in one transaction.
 // A rejected plan is stored for audit. It does not take the cooldown or an outbox row.
 // A ready plan claims the cooldown inside that transaction; a lost claim rolls the plan back.
 type SaveInput struct {
-	Objective     *objective.PowerObjective
+	Objective     objective.Objective
 	Plan          *Plan
-	Direction     policy.Direction
+	Trigger       string
 	Now           time.Time
 	CooldownUntil time.Time
 }

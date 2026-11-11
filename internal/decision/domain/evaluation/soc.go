@@ -23,10 +23,13 @@ const (
 )
 
 // Outcome is the evaluator result. Objective is set only when Reason is fired.
+// The concrete type is selected by the policy's objective kind; power objectives
+// carry a canonical kW setpoint target. Trigger is the cooldown sub-key the
+// policy kind defines; the framework stores it without interpreting it.
 // CoolingDown is checked here. The plan repository claims the cooldown when it saves a ready plan.
 type Outcome struct {
-	Objective *objective.PowerObjective
-	Direction policy.Direction
+	Objective objective.Objective
+	Trigger   string
 	Reason    string
 }
 
@@ -139,13 +142,13 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 		return Outcome{Reason: ReasonInBand}, nil
 	}
 
-	key := policy.CooldownKey{TenantID: p.TenantID, PolicyID: p.ID, Direction: direction}
+	key := policy.CooldownKey{TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(direction)}
 	cooling, err := e.cooldown.CoolingDown(ctx, key, in.Now)
 	if err != nil {
 		return Outcome{}, err
 	}
 	if cooling {
-		return Outcome{Direction: direction, Reason: ReasonCooldown}, nil
+		return Outcome{Trigger: string(direction), Reason: ReasonCooldown}, nil
 	}
 
 	target := magnitude
@@ -171,7 +174,7 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 	if err != nil {
 		return Outcome{}, err
 	}
-	return Outcome{Objective: obj, Direction: direction, Reason: ReasonFired}, nil
+	return Outcome{Objective: obj, Trigger: string(direction), Reason: ReasonFired}, nil
 }
 
 // CooldownUntil is the exclusive end of the window for a policy that just fired.
