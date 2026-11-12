@@ -37,7 +37,7 @@ func (s *CooldownStore) CoolingDown(ctx context.Context, key policy.CooldownKey,
 	}
 	var row CooldownModel
 	err := s.db.WithContext(ctx).
-		Where("tenant_id = ? AND policy_id = ? AND trigger = ?", key.TenantID, key.PolicyID, string(key.Trigger)).
+		Where("tenant_id = ? AND policy_id = ? AND slot = ?", key.TenantID, key.PolicyID, string(key.Slot)).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
@@ -79,7 +79,7 @@ func (s *CooldownStore) TryTrigger(ctx context.Context, key policy.CooldownKey, 
 func normalizeCooldownKey(key policy.CooldownKey) policy.CooldownKey {
 	key.TenantID = strings.TrimSpace(key.TenantID)
 	key.PolicyID = strings.TrimSpace(key.PolicyID)
-	key.Trigger = strings.TrimSpace(key.Trigger)
+	key.Slot = policy.CooldownSlot(strings.TrimSpace(string(key.Slot)))
 	return key
 }
 
@@ -100,7 +100,7 @@ func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, ob
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		var row CooldownModel
-		err := tx.Where("tenant_id = ? AND policy_id = ? AND trigger = ?", key.TenantID, key.PolicyID, string(key.Trigger)).
+		err := tx.Where("tenant_id = ? AND policy_id = ? AND slot = ?", key.TenantID, key.PolicyID, string(key.Slot)).
 			Take(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			if err := tx.SavePoint("cooldown_claim").Error; err != nil {
@@ -109,7 +109,7 @@ func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, ob
 			created := CooldownModel{
 				TenantID:        key.TenantID,
 				PolicyID:        key.PolicyID,
-				Trigger:         key.Trigger,
+				Slot:            string(key.Slot),
 				CooldownUntil:   until.UTC(),
 				LastObjectiveID: nullableID(objectiveID),
 				LastPlanID:      nullableID(planID),
@@ -134,7 +134,7 @@ func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, ob
 			return false, nil
 		}
 		res := tx.Model(&CooldownModel{}).
-			Where("tenant_id = ? AND policy_id = ? AND trigger = ? AND version = ?", key.TenantID, key.PolicyID, string(key.Trigger), row.Version).
+			Where("tenant_id = ? AND policy_id = ? AND slot = ? AND version = ?", key.TenantID, key.PolicyID, string(key.Slot), row.Version).
 			Updates(map[string]any{
 				"cooldown_until":    until.UTC(),
 				"last_objective_id": nullableID(objectiveID),

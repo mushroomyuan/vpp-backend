@@ -173,7 +173,7 @@ func TestCooldownStore_ConcurrentTriggerOneWinner(t *testing.T) {
 	store := NewCooldownStore(platformpostgres.NewPostgresWithDB(db))
 	now := planNow()
 	until := now.Add(time.Minute)
-	key := policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Trigger: "charge"}
+	key := policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Slot: "charge"}
 
 	ok, err := store.TryTrigger(context.Background(), key, now, until)
 	if err != nil || !ok {
@@ -396,7 +396,7 @@ func readyInput(t *testing.T, now time.Time, id planIdentity, idem string) plan.
 	}
 	return plan.SaveInput{
 		Objective: obj, Plan: saved,
-		Claim: &policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Trigger: "charge"},
+		Claim: &policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Slot: "charge"},
 		Now:   now, CooldownUntil: now.Add(time.Minute),
 	}
 }

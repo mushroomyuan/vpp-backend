@@ -11,8 +11,8 @@ import (
 func TestCooldownStore_DirectionIsIndependent(t *testing.T) {
 	store := NewCooldownStore()
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	charge := policy.CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Trigger: "charge"}
-	discharge := policy.CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Trigger: "discharge"}
+	charge := policy.CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Slot: "charge"}
+	discharge := policy.CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Slot: "discharge"}
 
 	cooling, err := store.CoolingDown(context.Background(), charge, now)
 	if err != nil || cooling {

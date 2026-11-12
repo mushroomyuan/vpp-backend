@@ -93,7 +93,7 @@
 - 背景：`docs/decision/abstraction-coupling-audit.md`（同日产出）按三层抽象模型审查出 5 个耦合点。用户决策"先把框架做完，业务来了只加不改"，当日全部落地。
 - **#1 Outcome/SaveInput 持接口**：`evaluation.Outcome.Objective`、`command.SubmitObjective.Objective`、`plan.SaveInput.Objective` 全部改持 `objective.Objective` 接口（此前持 `*PowerObjective` 具体类型）。持久层信封提取用 `objective.EnvelopeOf(obj)`（按 kind type-switch，接口保持 Kind/Validate 最小集，不加 envelope getter）。
 - **#2 Allocator 定位澄清**：注释级——Allocator 是 power planner 的实现协作者而非框架扩展点；框架的规划扩展点是 `planning.Planner`（per-objective-kind）。
-- **#3/#5 cooldown Trigger 化**：`policy.CooldownKey.Direction`→`Trigger`（opaque string，框架不解释语义）；`Outcome.Direction`→`Trigger`（SOC 在触发时写 charge/discharge）；链路 `decision_cycle→SubmitObjective→SaveInput→writeCooldown→CooldownModel` 全部改名。`policy.Direction` 保留为 SOC 词汇。
+- **#3/#5 cooldown Slot 化**：`policy.CooldownKey.Direction`→`Slot CooldownSlot`（opaque 命名类型，框架不解释语义；`DefaultCooldownSlot` 供无子槽 kind 使用）；链路 `decision_cycle→SubmitObjective→SaveInput→writeCooldown→CooldownModel` 全部改名。`policy.Direction` 保留为 SOC 词汇。槽位选择逻辑在 SOC 插件内（soc.go Evaluate），框架无 kind switch——这是注册制的预期形态，勿在中央加 switch。
 - **#4 Plan 信封去功率语义**：`Plan.UnmetPowerKW`→`UnmetValue`（单位由 planner 定义）；`validateCommand` 的 metric 校验从"必须可写 kW"放宽为"已注册且 Writable"（kW 专属校验留在 PowerObjective.Validate），Plan 可承载 bool/int/string 命令。
 - **DB**：migration `000003_generalize_plan_cooldown`（`unmet_power_kw→unmet_value`、`direction→trigger` + CHECK 替换），initdb/92 同步；`tests/integration/decision_chain_test.go` 的 init 脚本列表已加 000003。
 - 验证：decision 模块单测全绿 + tests/integration 全量通过（testcontainers 应用 000001-000003 真实 DDL）。⚠️ 集成测试首次出现过 1 次 postgres 包测试间歇失败（复跑通过，疑似 SQLite shared-cache flake），待观察。

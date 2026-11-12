@@ -97,11 +97,11 @@ func TestSOCScopeQueryFor(t *testing.T) {
 }
 
 func TestCooldownKey(t *testing.T) {
-	key := CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Trigger: "discharge"}
+	key := CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Slot: "discharge"}
 	if err := key.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	key.Trigger = ""
+	key.Slot = ""
 	if err := key.Validate(); err == nil {
 		t.Fatal("missing trigger should fail")
 	}

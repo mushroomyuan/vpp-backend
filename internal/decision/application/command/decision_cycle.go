@@ -272,7 +272,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			"unmet":       planned.UnmetValue,
 		}
 		if submit.Claim != nil {
-			logFields["trigger"] = submit.Claim.Trigger
+			logFields["slot"] = string(submit.Claim.Slot)
 		}
 		logging.Infof(ctx, logFields, "policy produced a plan")
 		plans = append(plans, planned)

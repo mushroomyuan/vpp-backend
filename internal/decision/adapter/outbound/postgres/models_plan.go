@@ -116,12 +116,12 @@ type ExecutionModel struct {
 
 func (ExecutionModel) TableName() string { return "decision_plan_executions" }
 
-// CooldownModel is the (tenant, policy, trigger) trigger lock.
-// Trigger is opaque to the framework; SOC policies use charge/discharge.
+// CooldownModel is the (tenant, policy, slot) trigger lock.
+// Slot is opaque to the framework; SOC policies use charge/discharge.
 type CooldownModel struct {
 	TenantID        string    `gorm:"column:tenant_id;primaryKey"`
 	PolicyID        string    `gorm:"column:policy_id;primaryKey;type:uuid"`
-	Trigger         string    `gorm:"column:trigger;primaryKey"`
+	Slot            string    `gorm:"column:slot;primaryKey"`
 	CooldownUntil   time.Time `gorm:"column:cooldown_until;not null"`
 	LastObjectiveID *string   `gorm:"column:last_objective_id;type:uuid"`
 	LastPlanID      *string   `gorm:"column:last_plan_id;type:uuid"`

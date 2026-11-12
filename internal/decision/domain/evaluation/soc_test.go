@@ -50,7 +50,7 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	if !ok || firedPower.TargetPowerKW != -50 {
 		t.Fatalf("cu charge = %+v", cuFired.Objective)
 	}
-	if cuFired.Claim == nil || cuFired.Claim.Trigger != string(DirectionCharge) {
+	if cuFired.Claim == nil || cuFired.Claim.Slot != policy.CooldownSlot(DirectionCharge) {
 		t.Fatalf("cu charge claim = %+v", cuFired.Claim)
 	}
 
@@ -70,7 +70,7 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	if !ok || firedPower.TargetPowerKW != 80 || firedPower.Scope != asset.Scope {
 		t.Fatalf("asset discharge = %+v", assetFired.Objective)
 	}
-	if assetFired.Claim == nil || assetFired.Claim.Trigger != string(DirectionDischarge) {
+	if assetFired.Claim == nil || assetFired.Claim.Slot != policy.CooldownSlot(DirectionDischarge) {
 		t.Fatalf("asset discharge claim = %+v", assetFired.Claim)
 	}
 }
@@ -95,7 +95,7 @@ func TestSOCEvaluator_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 		t.Fatalf("charge = %+v", firstRes.Objective)
 	}
 	if err := store.MarkTriggered(context.Background(), policy.CooldownKey{
-		TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(DirectionCharge),
+		TenantID: p.TenantID, PolicyID: p.ID, Slot: "charge",
 	}, at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}

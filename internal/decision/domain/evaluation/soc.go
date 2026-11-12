@@ -138,7 +138,7 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Result, error) {
 		return SOCOutcome{Outcome: Outcome{Reason: ReasonInBand}}, nil
 	}
 
-	key := policy.CooldownKey{TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(direction)}
+	key := policy.CooldownKey{TenantID: p.TenantID, PolicyID: p.ID, Slot: policy.CooldownSlot(direction)}
 	cooling, err := e.cooldown.CoolingDown(ctx, key, in.Now)
 	if err != nil {
 		return nil, err

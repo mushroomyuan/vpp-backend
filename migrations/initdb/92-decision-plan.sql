@@ -132,15 +132,15 @@ CREATE TABLE IF NOT EXISTS decision_plan_executions (
 CREATE TABLE IF NOT EXISTS decision_policy_cooldowns (
     tenant_id         TEXT        NOT NULL,
     policy_id         UUID        NOT NULL REFERENCES decision_policies (id),
-    trigger           TEXT        NOT NULL, -- opaque sub-key; SOC uses charge/discharge
+    slot              TEXT        NOT NULL, -- opaque sub-key; SOC uses charge/discharge
     cooldown_until    TIMESTAMPTZ NOT NULL,
     last_objective_id UUID        NULL,
     last_plan_id      UUID        NULL,
     version           BIGINT      NOT NULL DEFAULT 1,
     updated_at        TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (tenant_id, policy_id, trigger),
-    CONSTRAINT chk_decision_policy_cooldowns_trigger
-        CHECK (btrim(trigger) <> ''),
+    PRIMARY KEY (tenant_id, policy_id, slot),
+    CONSTRAINT chk_decision_policy_cooldowns_slot
+        CHECK (btrim(slot) <> ''),
     CONSTRAINT chk_decision_policy_cooldowns_version CHECK (version > 0)
 );
 
