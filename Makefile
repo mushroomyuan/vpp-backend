@@ -110,6 +110,24 @@ run-decision:
 run-forecast:
 	cd internal/forecast && go run ./cmd/main.go -c ../../config/forecast.yaml
 
+# ── database migrations ──────────────────────────────────────────────────────
+# Incremental migrations for existing databases; fresh containers get their
+# schema from migrations/initdb instead. Requires golang-migrate (installed
+# on first use into GOPATH/bin).
+
+MIGRATE          := $(shell go env GOPATH)/bin/migrate
+MIGRATE_VERSION  := v4.18.1
+DECISION_DSN     := postgres://postgres:postgres123@127.0.0.1:5432/decision?sslmode=disable
+
+.PHONY: migrate-decision migrate-decision-down
+migrate-decision: ## Apply decision migrations up to the latest version
+	@test -x $(MIGRATE) || go install -tags "postgres" github.com/golang-migrate/migrate/v4/cmd/migrate@$(MIGRATE_VERSION)
+	$(MIGRATE) -path migrations/decision -database "$(DECISION_DSN)" up
+
+migrate-decision-down: ## Revert the last applied decision migration
+	@test -x $(MIGRATE) || go install -tags "postgres" github.com/golang-migrate/migrate/v4/cmd/migrate@$(MIGRATE_VERSION)
+	$(MIGRATE) -path migrations/decision -database "$(DECISION_DSN)" down 1
+
 # ── infra ─────────────────────────────────────────────────────────────────────
 
 .PHONY: infra-up infra-down grafana-fix-perms
