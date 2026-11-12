@@ -39,8 +39,14 @@ func TestRegistry_DispatchesByKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Reason != ReasonFired || outcome.Objective == nil {
-		t.Fatalf("outcome = %+v", outcome)
+	base := outcome.Base()
+	if base.Reason != ReasonFired || base.Objective == nil {
+		t.Fatalf("outcome = %+v", base)
+	}
+	// The concrete result carries the SOC claim; the framework reads it via Claimant.
+	claimant, ok := outcome.(Claimant)
+	if !ok || claimant.CooldownClaimKey() == nil {
+		t.Fatalf("result %T does not expose a cooldown claim", outcome)
 	}
 }
 
@@ -55,9 +61,9 @@ func TestRegistry_UnknownKindIsAnError(t *testing.T) {
 	if _, err := registry.Metrics("market"); err == nil || !strings.Contains(err.Error(), "no evaluator") {
 		t.Fatalf("Metrics err = %v", err)
 	}
-	outcome, err := registry.Evaluate(context.Background(), Input{Policy: other, Now: atTime(), Window: time.Minute})
+	res, err := registry.Evaluate(context.Background(), Input{Policy: other, Now: atTime(), Window: time.Minute})
 	if err == nil || !strings.Contains(err.Error(), "no evaluator") {
-		t.Fatalf("Evaluate = %+v, err %v", outcome, err)
+		t.Fatalf("Evaluate = %+v, err %v", res, err)
 	}
 }
 

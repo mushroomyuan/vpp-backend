@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -88,11 +87,7 @@ func (r *PlanRepository) Save(ctx context.Context, in plan.SaveInput) (err error
 		if in.Plan.Status == plan.StatusRejected {
 			return nil
 		}
-		ok, err := writeCooldown(tx, policy.CooldownKey{
-			TenantID: in.Plan.TenantID,
-			PolicyID: in.Plan.PolicyID,
-			Trigger:  in.Trigger,
-		}, in.Now, in.CooldownUntil, objRow.ID, in.Plan.ID, true)
+		ok, err := writeCooldown(tx, *in.Claim, in.Now, in.CooldownUntil, objRow.ID, in.Plan.ID, true)
 		if err != nil {
 			return err
 		}
@@ -155,8 +150,11 @@ func validateSave(in plan.SaveInput) error {
 	if in.Plan.PolicyID == "" {
 		return fmt.Errorf("plan: policy_id is required to claim cooldown")
 	}
-	if strings.TrimSpace(in.Trigger) == "" {
-		return fmt.Errorf("plan: cooldown trigger is required")
+	if in.Claim == nil {
+		return fmt.Errorf("plan: ready plan requires a cooldown claim")
+	}
+	if err := in.Claim.Validate(); err != nil {
+		return err
 	}
 	if !in.CooldownUntil.After(in.Now) {
 		return fmt.Errorf("plan: cooldown until must be after now")

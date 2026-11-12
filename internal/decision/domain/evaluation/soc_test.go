@@ -25,8 +25,9 @@ func TestSOCEvaluator_NoTriggerWithinBand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Objective != nil || outcome.Reason != ReasonInBand {
-		t.Fatalf("outcome = %+v, weighted SOC 50 must stay inside 20..90", outcome)
+	base := outcome.Base()
+	if base.Objective != nil || base.Reason != ReasonInBand {
+		t.Fatalf("outcome = %+v, weighted SOC 50 must stay inside 20..90", base)
 	}
 }
 
@@ -41,12 +42,16 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fired.Objective == nil || fired.Reason != ReasonFired {
-		t.Fatalf("cu charge = %+v", fired.Objective)
+	cuFired := socOutcome(t, fired)
+	if cuFired.Objective == nil || cuFired.Reason != ReasonFired {
+		t.Fatalf("cu charge = %+v", cuFired.Objective)
 	}
-	firedPower, ok := powerOf(fired.Objective)
-	if !ok || firedPower.TargetPowerKW != -50 || fired.Trigger != string(DirectionCharge) {
-		t.Fatalf("cu charge = %+v", fired.Objective)
+	firedPower, ok := powerOf(cuFired.Objective)
+	if !ok || firedPower.TargetPowerKW != -50 {
+		t.Fatalf("cu charge = %+v", cuFired.Objective)
+	}
+	if cuFired.Claim == nil || cuFired.Claim.Trigger != string(DirectionCharge) {
+		t.Fatalf("cu charge claim = %+v", cuFired.Claim)
 	}
 
 	asset := socPolicy(policy.TargetScope{Type: port.ScopeAsset, ID: "asset-1"}, time.Minute)
@@ -60,9 +65,13 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firedPower, ok = powerOf(fired.Objective)
+	assetFired := socOutcome(t, fired)
+	firedPower, ok = powerOf(assetFired.Objective)
 	if !ok || firedPower.TargetPowerKW != 80 || firedPower.Scope != asset.Scope {
-		t.Fatalf("asset discharge = %+v", fired.Objective)
+		t.Fatalf("asset discharge = %+v", assetFired.Objective)
+	}
+	if assetFired.Claim == nil || assetFired.Claim.Trigger != string(DirectionDischarge) {
+		t.Fatalf("asset discharge claim = %+v", assetFired.Claim)
 	}
 }
 
@@ -75,11 +84,15 @@ func TestSOCEvaluator_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 	specOf(p).DischargePowerKW = 40
 	low := mustContext(t, p.Scope, []cuFixture{{id: "cu-1", soc: 5, energy: 200}}, at)
 	first, err := eval.Evaluate(context.Background(), Input{Policy: p, DC: low, Now: at, Window: time.Minute})
-	if err != nil || first.Reason != ReasonFired {
-		t.Fatalf("charge = %+v err %v", first, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if firstPower, ok := powerOf(first.Objective); !ok || firstPower.TargetPowerKW != -50 {
-		t.Fatalf("charge = %+v err %v", first, err)
+	firstRes := socOutcome(t, first)
+	if firstRes.Reason != ReasonFired {
+		t.Fatalf("charge = %+v", firstRes)
+	}
+	if firstPower, ok := powerOf(firstRes.Objective); !ok || firstPower.TargetPowerKW != -50 {
+		t.Fatalf("charge = %+v", firstRes.Objective)
 	}
 	if err := store.MarkTriggered(context.Background(), policy.CooldownKey{
 		TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(DirectionCharge),
@@ -89,16 +102,24 @@ func TestSOCEvaluator_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 
 	high := mustContext(t, p.Scope, []cuFixture{{id: "cu-1", soc: 95, energy: 200}}, at)
 	second, err := eval.Evaluate(context.Background(), Input{Policy: p, DC: high, Now: at.Add(10 * time.Second), Window: time.Minute})
-	if err != nil || second.Reason != ReasonFired {
-		t.Fatalf("discharge = %+v err %v", second, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if secondPower, ok := powerOf(second.Objective); !ok || secondPower.TargetPowerKW != 40 {
-		t.Fatalf("discharge = %+v err %v", second, err)
+	secondRes := socOutcome(t, second)
+	if secondRes.Reason != ReasonFired {
+		t.Fatalf("discharge = %+v", secondRes)
+	}
+	if secondPower, ok := powerOf(secondRes.Objective); !ok || secondPower.TargetPowerKW != 40 {
+		t.Fatalf("discharge = %+v", secondRes.Objective)
 	}
 
 	third, err := eval.Evaluate(context.Background(), Input{Policy: p, DC: low, Now: at.Add(15 * time.Second), Window: time.Minute})
-	if err != nil || third.Reason != ReasonCooldown || third.Objective != nil {
-		t.Fatalf("charge still cooling = %+v err %v", third, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdRes := socOutcome(t, third)
+	if thirdRes.Reason != ReasonCooldown || thirdRes.Objective != nil || thirdRes.Claim != nil {
+		t.Fatalf("charge still cooling = %+v", thirdRes)
 	}
 }
 
@@ -139,6 +160,16 @@ func specOf(p *policy.Policy) *policy.SOCThresholdSpec {
 func powerOf(obj objective.Objective) (*objective.PowerObjective, bool) {
 	p, ok := obj.(*objective.PowerObjective)
 	return p, ok
+}
+
+// socOutcome extracts the concrete SOC result for assertions.
+func socOutcome(t *testing.T, r Result) SOCOutcome {
+	t.Helper()
+	so, ok := r.(SOCOutcome)
+	if !ok {
+		t.Fatalf("result = %T, want SOCOutcome", r)
+	}
+	return so
 }
 
 func TestDirection_Validate(t *testing.T) {

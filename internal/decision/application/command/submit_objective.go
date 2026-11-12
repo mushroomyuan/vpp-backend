@@ -9,14 +9,16 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/objective"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/plan"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/planning"
+	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 )
 
-// SubmitObjective is one objective plus the cooldown window claimed with its plan.
+// SubmitObjective is one objective plus the cooldown claim to compete for
+// with its plan. Claim is nil for kinds without cooldown semantics.
 type SubmitObjective struct {
 	Objective     objective.Objective
 	DC            dctx.DecisionContext
-	Trigger       string
+	Claim         *policy.CooldownKey
 	Now           time.Time
 	CooldownUntil time.Time
 }
@@ -60,7 +62,7 @@ func (h submitObjectiveHandler) Handle(ctx context.Context, cmd SubmitObjective)
 	if err := h.plans.Save(ctx, plan.SaveInput{
 		Objective:     cmd.Objective,
 		Plan:          planned,
-		Trigger:       cmd.Trigger,
+		Claim:         cmd.Claim,
 		Now:           cmd.Now,
 		CooldownUntil: cmd.CooldownUntil,
 	}); err != nil {

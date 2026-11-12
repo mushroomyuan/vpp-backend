@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/decision/domain/objective"
+	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 )
 
 // SaveInput is written in one transaction.
@@ -13,7 +14,7 @@ import (
 type SaveInput struct {
 	Objective     objective.Objective
 	Plan          *Plan
-	Trigger       string
+	Claim         *policy.CooldownKey
 	Now           time.Time
 	CooldownUntil time.Time
 }

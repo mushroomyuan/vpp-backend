@@ -46,7 +46,7 @@ func TestPlanRepository_SaveWritesOutboxAndRollsBackLostCooldown(t *testing.T) {
 
 	rejected := readyInput(t, now, planIDs("3"), "idem-rejected")
 	rejected.Plan = rejectedPlan(t, now, planIDs("3"), rejected.Objective)
-	rejected.Trigger = ""
+	rejected.Claim = nil
 	rejected.CooldownUntil = time.Time{}
 	if err := repo.Save(context.Background(), rejected); err != nil {
 		t.Fatal(err)
@@ -395,8 +395,9 @@ func readyInput(t *testing.T, now time.Time, id planIdentity, idem string) plan.
 		t.Fatal(err)
 	}
 	return plan.SaveInput{
-		Objective: obj, Plan: saved, Trigger: "charge",
-		Now: now, CooldownUntil: now.Add(time.Minute),
+		Objective: obj, Plan: saved,
+		Claim: &policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Trigger: "charge"},
+		Now:   now, CooldownUntil: now.Add(time.Minute),
 	}
 }
 

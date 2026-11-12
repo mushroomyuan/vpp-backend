@@ -216,7 +216,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			errs = append(errs, fmt.Errorf("policy %s: %w", current.policy.ID, err))
 			continue
 		}
-		outcome, err := h.evaluators.Evaluate(ctx, evaluation.Input{
+		res, err := h.evaluators.Evaluate(ctx, evaluation.Input{
 			Policy: current.policy,
 			DC:     dc,
 			Now:    now,
@@ -227,6 +227,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			errs = append(errs, fmt.Errorf("policy %s: %w", current.policy.ID, err))
 			continue
 		}
+		outcome := res.Base()
 		if outcome.Reason != evaluation.ReasonFired || outcome.Objective == nil {
 			reason := outcome.Reason
 			if reason == "" {
@@ -236,13 +237,18 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			h.logSkip(ctx, current.policy, reason)
 			continue
 		}
-		planned, err := h.submit.Handle(ctx, SubmitObjective{
+		submit := SubmitObjective{
 			Objective:     outcome.Objective,
 			DC:            dc,
-			Trigger:       outcome.Trigger,
 			Now:           now,
 			CooldownUntil: evaluation.CooldownUntil(current.policy, h.defaultCooldown, now),
-		})
+		}
+		// Only results that implement Claimant ask for a cooldown slot; kinds
+		// without cooldown semantics carry no claim at all.
+		if claimant, ok := res.(evaluation.Claimant); ok {
+			submit.Claim = claimant.CooldownClaimKey()
+		}
+		planned, err := h.submit.Handle(ctx, submit)
 		if errors.Is(err, plan.ErrCooldownHeld) {
 			h.observePolicy(evaluation.ReasonCooldown)
 			h.logSkip(ctx, current.policy, evaluation.ReasonCooldown)
@@ -257,15 +263,18 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 		if h.observer != nil {
 			h.observer.ObservePlan(string(planned.Feasibility))
 		}
-		logging.Infof(ctx, logrus.Fields{
+		logFields := logrus.Fields{
 			"component":   "DecisionLoop",
 			"tenant_id":   current.policy.TenantID,
 			"policy_id":   current.policy.ID,
-			"trigger":     outcome.Trigger,
 			"plan_id":     planned.ID,
 			"feasibility": string(planned.Feasibility),
 			"unmet":       planned.UnmetValue,
-		}, "policy produced a plan")
+		}
+		if submit.Claim != nil {
+			logFields["trigger"] = submit.Claim.Trigger
+		}
+		logging.Infof(ctx, logFields, "policy produced a plan")
 		plans = append(plans, planned)
 	}
 	return plans, errors.Join(errs...)

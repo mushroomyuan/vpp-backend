@@ -22,8 +22,9 @@ type Evaluator interface {
 	ScopeQuery(p *policy.Policy) (port.ScopeQuery, error)
 	// Metrics lists the telemetry metrics CollectBatch must fetch for this kind.
 	Metrics() []contracts.MetricID
-	// Evaluate returns an outcome for one enabled policy and its context.
-	Evaluate(ctx context.Context, in Input) (Outcome, error)
+	// Evaluate returns one enabled policy's result: the generic Outcome plus
+	// any kind-specific firing metadata the result type carries.
+	Evaluate(ctx context.Context, in Input) (Result, error)
 }
 
 // Registry dispatches evaluation by policy kind. Kinds without a registered
@@ -52,16 +53,16 @@ func NewRegistry(evaluators ...Evaluator) *Registry {
 }
 
 // Evaluate dispatches to the evaluator registered for the policy kind.
-func (r *Registry) Evaluate(ctx context.Context, in Input) (Outcome, error) {
+func (r *Registry) Evaluate(ctx context.Context, in Input) (Result, error) {
 	if r == nil {
-		return Outcome{}, fmt.Errorf("evaluation: registry is nil")
+		return nil, fmt.Errorf("evaluation: registry is nil")
 	}
 	if in.Policy == nil {
-		return Outcome{}, fmt.Errorf("evaluation: policy is required")
+		return nil, fmt.Errorf("evaluation: policy is required")
 	}
 	e, ok := r.evaluators[in.Policy.Kind]
 	if !ok {
-		return Outcome{}, fmt.Errorf("evaluation: no evaluator registered for kind %q", in.Policy.Kind)
+		return nil, fmt.Errorf("evaluation: no evaluator registered for kind %q", in.Policy.Kind)
 	}
 	return e.Evaluate(ctx, in)
 }

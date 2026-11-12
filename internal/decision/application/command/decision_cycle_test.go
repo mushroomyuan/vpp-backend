@@ -267,11 +267,10 @@ func (s *savingPlans) Save(ctx context.Context, in plan.SaveInput) error {
 	if in.Plan == nil || in.Plan.Status == plan.StatusRejected {
 		return nil
 	}
-	return s.cooldown.MarkTriggered(ctx, policy.CooldownKey{
-		TenantID: in.Plan.TenantID,
-		PolicyID: in.Plan.PolicyID,
-		Trigger:  in.Trigger,
-	}, in.CooldownUntil)
+	if in.Claim == nil {
+		return nil
+	}
+	return s.cooldown.MarkTriggered(ctx, *in.Claim, in.CooldownUntil)
 }
 
 func (s *savingPlans) ClaimDue(context.Context, string, time.Time, time.Duration) (plan.Claim, error) {
