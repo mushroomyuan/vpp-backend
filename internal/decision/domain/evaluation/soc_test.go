@@ -45,7 +45,7 @@ func TestSOCEvaluator_CUUsesItsOwnSOCAndAssetUsesEnergyWeights(t *testing.T) {
 		t.Fatalf("cu charge = %+v", fired.Objective)
 	}
 	firedPower, ok := powerOf(fired.Objective)
-	if !ok || firedPower.TargetPowerKW != -50 || fired.Trigger != string(policy.DirectionCharge) {
+	if !ok || firedPower.TargetPowerKW != -50 || fired.Trigger != string(DirectionCharge) {
 		t.Fatalf("cu charge = %+v", fired.Objective)
 	}
 
@@ -82,7 +82,7 @@ func TestSOCEvaluator_CooldownDoesNotSuppressOppositeDirection(t *testing.T) {
 		t.Fatalf("charge = %+v err %v", first, err)
 	}
 	if err := store.MarkTriggered(context.Background(), policy.CooldownKey{
-		TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(policy.DirectionCharge),
+		TenantID: p.TenantID, PolicyID: p.ID, Trigger: string(DirectionCharge),
 	}, at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +139,15 @@ func specOf(p *policy.Policy) *policy.SOCThresholdSpec {
 func powerOf(obj objective.Objective) (*objective.PowerObjective, bool) {
 	p, ok := obj.(*objective.PowerObjective)
 	return p, ok
+}
+
+func TestDirection_Validate(t *testing.T) {
+	if err := DirectionCharge.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Direction("idle").Validate(); err == nil {
+		t.Fatal("unknown direction should fail")
+	}
 }
 
 type cuFixture struct {

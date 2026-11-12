@@ -96,20 +96,18 @@ func TestSOCScopeQueryFor(t *testing.T) {
 	}
 }
 
-func TestDirectionAndCooldownKey(t *testing.T) {
-	if err := DirectionCharge.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if err := Direction("idle").Validate(); err == nil {
-		t.Fatal("unknown direction should fail")
-	}
-	key := CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Trigger: string(DirectionDischarge)}
+func TestCooldownKey(t *testing.T) {
+	key := CooldownKey{TenantID: "tenant-1", PolicyID: "policy-1", Trigger: "discharge"}
 	if err := key.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	key.Trigger = ""
 	if err := key.Validate(); err == nil {
 		t.Fatal("missing trigger should fail")
+	}
+	key.PolicyID = ""
+	if err := key.Validate(); err == nil {
+		t.Fatal("missing policy id should fail")
 	}
 }
 

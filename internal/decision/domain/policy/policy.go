@@ -18,15 +18,6 @@ const (
 	KindSOCThreshold Kind = "soc_threshold"
 )
 
-// Direction is one side of a threshold policy.
-// Cooldown is tracked per direction so a charge does not suppress a later discharge.
-type Direction string
-
-const (
-	DirectionCharge    Direction = "charge"
-	DirectionDischarge Direction = "discharge"
-)
-
 // TargetScope is the site, asset, or CU a policy or objective applies to.
 // Point is not a scope: the metric contract decides which binding is written.
 type TargetScope struct {
@@ -144,14 +135,4 @@ func (s TargetScope) Validate() error {
 		return fmt.Errorf("policy: scope id is required")
 	}
 	return nil
-}
-
-// Validate accepts charge and discharge only.
-func (d Direction) Validate() error {
-	switch d {
-	case DirectionCharge, DirectionDischarge:
-		return nil
-	default:
-		return fmt.Errorf("policy: unknown direction %q", d)
-	}
 }

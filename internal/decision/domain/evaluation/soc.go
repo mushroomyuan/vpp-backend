@@ -128,15 +128,15 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 	}
 
 	var (
-		direction policy.Direction
+		direction Direction
 		magnitude float64
 	)
 	switch {
 	case soc <= spec.MinSOC:
-		direction = policy.DirectionCharge
+		direction = DirectionCharge
 		magnitude = spec.ChargePowerKW
 	case soc >= spec.MaxSOC:
-		direction = policy.DirectionDischarge
+		direction = DirectionDischarge
 		magnitude = spec.DischargePowerKW
 	default:
 		return Outcome{Reason: ReasonInBand}, nil
@@ -152,7 +152,7 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) 
 	}
 
 	target := magnitude
-	if direction == policy.DirectionCharge {
+	if direction == DirectionCharge {
 		target = -magnitude
 	}
 	obj, err := objective.NewPowerObjective(objective.NewPowerObjectiveParams{
