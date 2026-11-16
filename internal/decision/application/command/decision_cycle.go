@@ -216,7 +216,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			errs = append(errs, fmt.Errorf("policy %s: %w", current.policy.ID, err))
 			continue
 		}
-		res, err := h.evaluators.Evaluate(ctx, evaluation.Input{
+		outcome, err := h.evaluators.Evaluate(ctx, evaluation.Input{
 			Policy: current.policy,
 			DC:     dc,
 			Now:    now,
@@ -227,7 +227,6 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			errs = append(errs, fmt.Errorf("policy %s: %w", current.policy.ID, err))
 			continue
 		}
-		outcome := res.Base()
 		if outcome.Reason != evaluation.ReasonFired || outcome.Objective == nil {
 			reason := outcome.Reason
 			if reason == "" {
@@ -240,13 +239,9 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 		submit := SubmitObjective{
 			Objective:     outcome.Objective,
 			DC:            dc,
+			Claim:         &outcome.Claim,
 			Now:           now,
 			CooldownUntil: evaluation.CooldownUntil(current.policy, h.defaultCooldown, now),
-		}
-		// Only results that implement Claimant ask for a cooldown slot; kinds
-		// without cooldown semantics carry no claim at all.
-		if claimant, ok := res.(evaluation.Claimant); ok {
-			submit.Claim = claimant.CooldownClaimKey()
 		}
 		planned, err := h.submit.Handle(ctx, submit)
 		if errors.Is(err, plan.ErrCooldownHeld) {

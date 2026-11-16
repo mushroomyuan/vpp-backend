@@ -12,23 +12,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 )
 
-// SOCOutcome is the SOC evaluator's concrete result: the generic Outcome plus
-// the cooldown slot to claim when the outcome fired. The framework reads the
-// embedded Outcome and discovers the claim through the Claimant interface;
-// nothing SOC-specific appears in the generic layer.
-type SOCOutcome struct {
-	Outcome
-	// Claim is the cooldown key checked during evaluation and claimed
-	// atomically with the plan. It is set only when Reason is fired.
-	Claim *policy.CooldownKey
-}
-
-// Base returns the kind-agnostic part of the result.
-func (r SOCOutcome) Base() Outcome { return r.Outcome }
-
-// CooldownClaimKey returns the cooldown slot this firing claims.
-func (r SOCOutcome) CooldownClaimKey() *policy.CooldownKey { return r.Claim }
-
 // SOCEvaluator compares state of charge with a policy threshold.
 // A CU scope uses that CU. An asset or site uses the energy-weighted average.
 type SOCEvaluator struct {
@@ -78,49 +61,50 @@ type Input struct {
 	Window time.Duration
 }
 
-// Evaluate returns a SOCOutcome: the generic Outcome plus the cooldown slot
-// when fired. The power sign follows electrical.active_power_setpoint.v1:
+// Evaluate returns the outcome of one SOC policy: the power objective and
+// the cooldown key to claim when a threshold is crossed and that slot is not
+// cooling down. The power sign follows electrical.active_power_setpoint.v1:
 // positive discharges, negative charges.
-func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Result, error) {
+func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Outcome, error) {
 	if e == nil {
-		return nil, fmt.Errorf("evaluation: evaluator is nil")
+		return Outcome{}, fmt.Errorf("evaluation: evaluator is nil")
 	}
 	p := in.Policy
 	if p == nil || p.Kind != policy.KindSOCThreshold {
-		return nil, fmt.Errorf("evaluation: soc policy is required")
+		return Outcome{}, fmt.Errorf("evaluation: soc policy is required")
 	}
 	spec, ok := p.Spec.(*policy.SOCThresholdSpec)
 	if !ok {
-		return nil, fmt.Errorf("evaluation: policy %s has no SOC threshold spec", p.ID)
+		return Outcome{}, fmt.Errorf("evaluation: policy %s has no SOC threshold spec", p.ID)
 	}
 	if err := p.Validate(); err != nil {
-		return nil, err
+		return Outcome{}, err
 	}
 	if in.DC.TenantID != p.TenantID || in.DC.Scope != p.Scope {
-		return nil, fmt.Errorf("evaluation: context scope does not match the policy")
+		return Outcome{}, fmt.Errorf("evaluation: context scope does not match the policy")
 	}
 	if in.Now.IsZero() || in.Window <= 0 {
-		return nil, fmt.Errorf("evaluation: now and a positive window are required")
+		return Outcome{}, fmt.Errorf("evaluation: now and a positive window are required")
 	}
 
 	if len(in.DC.Resolved.Members) == 0 {
-		return SOCOutcome{Outcome: Outcome{Reason: ReasonEmpty}}, nil
+		return Outcome{Reason: ReasonEmpty}, nil
 	}
 	if p.Scope.Type == port.ScopeCU && len(in.DC.Resolved.Members) != 1 {
-		return SOCOutcome{Outcome: Outcome{Reason: ReasonInvalidScope}}, nil
+		return Outcome{Reason: ReasonInvalidScope}, nil
 	}
 	for _, member := range in.DC.Resolved.Members {
 		if _, ok := dctx.EnergyStorageSpec(member); !ok {
-			return SOCOutcome{Outcome: Outcome{Reason: ReasonInvalidCapability}}, nil
+			return Outcome{Reason: ReasonInvalidCapability}, nil
 		}
 		if _, ok := dctx.ActivePowerSetpointBinding(member); !ok {
-			return SOCOutcome{Outcome: Outcome{Reason: ReasonInvalidCapability}}, nil
+			return Outcome{Reason: ReasonInvalidCapability}, nil
 		}
 	}
 
 	soc, ok := aggregateSOC(p.Scope.Type, in.DC)
 	if !ok {
-		return SOCOutcome{Outcome: Outcome{Reason: ReasonUnusableState}}, nil
+		return Outcome{Reason: ReasonUnusableState}, nil
 	}
 
 	var (
@@ -135,16 +119,16 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Result, error) {
 		direction = DirectionDischarge
 		magnitude = spec.DischargePowerKW
 	default:
-		return SOCOutcome{Outcome: Outcome{Reason: ReasonInBand}}, nil
+		return Outcome{Reason: ReasonInBand}, nil
 	}
 
 	key := policy.CooldownKey{TenantID: p.TenantID, PolicyID: p.ID, Slot: policy.CooldownSlot(direction)}
 	cooling, err := e.cooldown.CoolingDown(ctx, key, in.Now)
 	if err != nil {
-		return nil, err
+		return Outcome{}, err
 	}
 	if cooling {
-		return SOCOutcome{Outcome: Outcome{Reason: ReasonCooldown}}, nil
+		return Outcome{Reason: ReasonCooldown}, nil
 	}
 
 	target := magnitude
@@ -168,12 +152,9 @@ func (e *SOCEvaluator) Evaluate(ctx context.Context, in Input) (Result, error) {
 		PolicyVersion:  p.Version,
 	})
 	if err != nil {
-		return nil, err
+		return Outcome{}, err
 	}
-	return SOCOutcome{
-		Outcome: Outcome{Objective: obj, Reason: ReasonFired},
-		Claim:   &key,
-	}, nil
+	return Outcome{Objective: obj, Reason: ReasonFired, Claim: key}, nil
 }
 
 // CooldownUntil is the exclusive end of the window for a policy that just fired.

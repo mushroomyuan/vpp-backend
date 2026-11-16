@@ -39,14 +39,11 @@ func TestRegistry_DispatchesByKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := outcome.Base()
-	if base.Reason != ReasonFired || base.Objective == nil {
-		t.Fatalf("outcome = %+v", base)
+	if outcome.Reason != ReasonFired || outcome.Objective == nil {
+		t.Fatalf("outcome = %+v", outcome)
 	}
-	// The concrete result carries the SOC claim; the framework reads it via Claimant.
-	claimant, ok := outcome.(Claimant)
-	if !ok || claimant.CooldownClaimKey() == nil {
-		t.Fatalf("result %T does not expose a cooldown claim", outcome)
+	if outcome.Claim.Slot != policy.CooldownSlot(DirectionCharge) {
+		t.Fatalf("claim = %+v", outcome.Claim)
 	}
 }
 

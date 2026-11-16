@@ -15,25 +15,17 @@ const (
 	ReasonInvalidScope      = "invalid_scope"
 )
 
-// Outcome is the kind-agnostic product of one evaluation.
-// Objective is set only when Reason is fired.
+// Outcome is the product of one evaluation. Objective and Claim are set only
+// when Reason is fired: Objective is the regulation target, and Claim is the
+// cooldown key to compete for inside the plan transaction.
+//
+// Cooldown is a framework mechanism every policy gets; the per-kind part is
+// only the Slot value inside the key, which each evaluator chooses for
+// itself (SOC uses charge/discharge, other kinds use DefaultCooldownSlot).
+// Keeping Claim here — typed as the framework's CooldownKey — avoids carrying
+// any kind vocabulary in the generic result while staying a plain struct.
 type Outcome struct {
 	Objective objective.Objective
 	Reason    string
-}
-
-// Result is what an Evaluator returns. Each kind defines its own concrete
-// result type carrying kind-specific firing metadata; the framework reads the
-// embedded Outcome and probes optional behaviors through interfaces, so the
-// generic layer never carries per-kind fields.
-type Result interface {
-	Base() Outcome
-}
-
-// Claimant is implemented by results whose firing must compete for a cooldown
-// slot inside the plan transaction. The framework claims the returned key
-// atomically with the plan; a lost claim rolls the plan back. Kinds without
-// cooldown semantics simply do not implement it.
-type Claimant interface {
-	CooldownClaimKey() *policy.CooldownKey
+	Claim     policy.CooldownKey
 }
