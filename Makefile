@@ -113,20 +113,27 @@ run-forecast:
 # ── database migrations ──────────────────────────────────────────────────────
 # Incremental migrations for existing databases; fresh containers get their
 # schema from migrations/initdb instead. Requires golang-migrate (installed
-# on first use into GOPATH/bin).
+# on first use into GOPATH/bin). Telemetry manages its schema in code
+# (ApplySchema on TimescaleDB) and casdoor manages its own database, so
+# neither is listed here.
 
-MIGRATE          := $(shell go env GOPATH)/bin/migrate
-MIGRATE_VERSION  := v4.18.1
-DECISION_DSN     := postgres://postgres:postgres123@127.0.0.1:5432/decision?sslmode=disable
+MIGRATE         := $(shell go env GOPATH)/bin/migrate
+MIGRATE_VERSION := v4.18.1
+PG_DSN          = postgres://postgres:postgres123@127.0.0.1:5432/$(1)?sslmode=disable
+DB_SERVICES     := resource gateway dispatch alarm forecast decision
 
-.PHONY: migrate-decision migrate-decision-down
-migrate-decision: ## Apply decision migrations up to the latest version
+.PHONY: migrate migrate-down
+migrate: ## Apply migrations for all DB_SERVICES (or one: make migrate SVC=decision)
 	@test -x $(MIGRATE) || go install -tags "postgres" github.com/golang-migrate/migrate/v4/cmd/migrate@$(MIGRATE_VERSION)
-	$(MIGRATE) -path migrations/decision -database "$(DECISION_DSN)" up
+	@for svc in $(or $(SVC),$(DB_SERVICES)); do \
+		echo "== migrating $$svc"; \
+		$(MIGRATE) -path migrations/$$svc -database "$(call PG_DSN,$$svc)" up || exit 1; \
+	done
 
-migrate-decision-down: ## Revert the last applied decision migration
+migrate-down: ## Revert one version; requires SVC (make migrate-down SVC=decision)
+	@test -n "$(SVC)" || { echo "usage: make migrate-down SVC=<service>"; exit 1; }
 	@test -x $(MIGRATE) || go install -tags "postgres" github.com/golang-migrate/migrate/v4/cmd/migrate@$(MIGRATE_VERSION)
-	$(MIGRATE) -path migrations/decision -database "$(DECISION_DSN)" down 1
+	$(MIGRATE) -path migrations/$(SVC) -database "$(call PG_DSN,$(SVC))" down 1
 
 # ── infra ─────────────────────────────────────────────────────────────────────
 
