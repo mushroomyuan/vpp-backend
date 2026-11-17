@@ -401,6 +401,8 @@ func readyInput(t *testing.T, now time.Time, id planIdentity, idem string) plan.
 	}
 }
 
+func ptrTo(v float64) *float64 { return &v }
+
 func rejectedPlan(t *testing.T, now time.Time, id planIdentity, obj objective.Objective) *plan.Plan {
 	t.Helper()
 	env, err := objective.EnvelopeOf(obj)
@@ -411,7 +413,7 @@ func rejectedPlan(t *testing.T, now time.Time, id planIdentity, obj objective.Ob
 		ID: id.plan, ObjectiveID: env.ID, TenantID: env.TenantID,
 		PolicyID: env.PolicyID, PolicyVersion: env.PolicyVersion,
 		ResourceRevision: "rev-1", PlannerID: "immediate", PlannerVersion: "v1",
-		Status: plan.StatusRejected, Feasibility: plan.FeasibilityInfeasible, UnmetValue: 40,
+		Status: plan.StatusRejected, Feasibility: plan.FeasibilityInfeasible, UnmetValue: ptrTo(40),
 		Window: env.Window, GeneratedAt: now,
 	})
 	if err != nil {

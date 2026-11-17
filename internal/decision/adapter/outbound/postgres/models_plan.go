@@ -55,7 +55,7 @@ type PlanModel struct {
 	PlannerVersion   string    `gorm:"column:planner_version;not null"`
 	Status           string    `gorm:"column:status;not null"`
 	Feasibility      string    `gorm:"column:feasibility;not null"`
-	UnmetValue       float64   `gorm:"column:unmet_value;not null"`
+	UnmetValue       *float64  `gorm:"column:unmet_value"`
 	WindowStart      time.Time `gorm:"column:window_start;not null"`
 	WindowEnd        time.Time `gorm:"column:window_end;not null"`
 	GeneratedAt      time.Time `gorm:"column:generated_at;not null"`

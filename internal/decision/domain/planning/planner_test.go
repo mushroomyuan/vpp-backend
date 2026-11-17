@@ -67,11 +67,13 @@ func (echoPlanner) Plan(_ context.Context, obj objective.Objective, dc dctx.Deci
 		PlannerVersion:   "v1",
 		Status:           plan.StatusRejected,
 		Feasibility:      plan.FeasibilityInfeasible,
-		UnmetValue:       abs(power.TargetPowerKW),
+		UnmetValue:       float64Ptr(abs(power.TargetPowerKW)),
 		Window:           power.Window,
 		GeneratedAt:      dc.CollectedAt,
 	})
 }
+
+func float64Ptr(v float64) *float64 { return &v }
 
 func abs(v float64) float64 {
 	if v < 0 {

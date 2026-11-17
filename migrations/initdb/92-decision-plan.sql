@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS decision_plans (
     planner_version   TEXT             NOT NULL,
     status            TEXT             NOT NULL,
     feasibility       TEXT             NOT NULL,
-    unmet_value       DOUBLE PRECISION NOT NULL, -- unit is planner-defined (kW for power planners)
+    unmet_value       DOUBLE PRECISION,         -- NULL when the planner kind does not quantify a residual; otherwise planner-defined unit (kW for power planners)
     window_start      TIMESTAMPTZ      NOT NULL,
     window_end        TIMESTAMPTZ      NOT NULL,
     generated_at      TIMESTAMPTZ      NOT NULL,

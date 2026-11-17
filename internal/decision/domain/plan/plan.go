@@ -56,8 +56,10 @@ type PlanStep struct {
 }
 
 // Plan is one objective turned into steps and commands.
-// UnmetValue is the unmet portion of the objective; its unit is defined by the
-// planner (kW for power planners). It is zero when the plan is fully feasible.
+// UnmetValue is the optional unmet portion of the objective as a scalar
+// summary; its unit is defined by the planner (kW for power planners).
+// Kinds without a quantitative residual leave it nil; Feasibility is
+// authoritative either way.
 type Plan struct {
 	ID               string
 	ObjectiveID      string
@@ -69,7 +71,7 @@ type Plan struct {
 	PlannerVersion   string
 	Status           Status
 	Feasibility      Feasibility
-	UnmetValue       float64
+	UnmetValue       *float64
 	Window           objective.TimeWindow
 	GeneratedAt      time.Time
 	Steps            []PlanStep
@@ -87,7 +89,7 @@ type NewPlanParams struct {
 	PlannerVersion   string
 	Status           Status
 	Feasibility      Feasibility
-	UnmetValue       float64
+	UnmetValue       *float64
 	Window           objective.TimeWindow
 	GeneratedAt      time.Time
 	Steps            []PlanStep
@@ -106,7 +108,7 @@ func NewPlan(params NewPlanParams) (*Plan, error) {
 		PlannerVersion:   strings.TrimSpace(params.PlannerVersion),
 		Status:           params.Status,
 		Feasibility:      params.Feasibility,
-		UnmetValue:       params.UnmetValue,
+		UnmetValue:       cloneFloat(params.UnmetValue),
 		Window:           params.Window,
 		GeneratedAt:      params.GeneratedAt,
 		Steps:            cloneSteps(params.Steps),
@@ -146,8 +148,10 @@ func (p *Plan) Validate() error {
 	if p.GeneratedAt.IsZero() {
 		return fmt.Errorf("plan: generated_at is required")
 	}
-	if math.IsNaN(p.UnmetValue) || math.IsInf(p.UnmetValue, 0) || p.UnmetValue < 0 {
-		return fmt.Errorf("plan: unmet_value must be finite and non-negative")
+	if p.UnmetValue != nil {
+		if math.IsNaN(*p.UnmetValue) || math.IsInf(*p.UnmetValue, 0) || *p.UnmetValue < 0 {
+			return fmt.Errorf("plan: unmet_value must be finite and non-negative")
+		}
 	}
 	if err := validateStatus(p.Status, p.Feasibility, p.UnmetValue, len(p.Steps)); err != nil {
 		return err
@@ -168,7 +172,7 @@ func validatePolicyRef(policyID string, version int64) error {
 	return nil
 }
 
-func validateStatus(status Status, feasibility Feasibility, unmet float64, steps int) error {
+func validateStatus(status Status, feasibility Feasibility, unmet *float64, steps int) error {
 	switch status {
 	case StatusReady, StatusStale, StatusSubmitted:
 		if feasibility != FeasibilityFeasible && feasibility != FeasibilityPartiallyFeasible {
@@ -189,12 +193,12 @@ func validateStatus(status Status, feasibility Feasibility, unmet float64, steps
 	}
 	switch feasibility {
 	case FeasibilityFeasible:
-		if unmet != 0 {
-			return fmt.Errorf("plan: feasible allocation has unmet power")
+		if unmet != nil && *unmet != 0 {
+			return fmt.Errorf("plan: feasible allocation has unmet value")
 		}
 	case FeasibilityPartiallyFeasible, FeasibilityInfeasible:
-		if unmet <= 0 {
-			return fmt.Errorf("plan: %s allocation requires unmet power", feasibility)
+		if unmet != nil && *unmet <= 0 {
+			return fmt.Errorf("plan: %s allocation requires unmet value", feasibility)
 		}
 	default:
 		return fmt.Errorf("plan: unknown feasibility %q", feasibility)

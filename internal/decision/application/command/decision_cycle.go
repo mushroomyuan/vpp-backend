@@ -264,7 +264,7 @@ func (h *RunDecisionCycle) runTenant(ctx context.Context, policies []*policy.Pol
 			"policy_id":   current.policy.ID,
 			"plan_id":     planned.ID,
 			"feasibility": string(planned.Feasibility),
-			"unmet":       planned.UnmetValue,
+			"unmet":       unmetLogValue(planned.UnmetValue),
 		}
 		if submit.Claim != nil {
 			logFields["slot"] = string(submit.Claim.Slot)
@@ -292,6 +292,15 @@ func (h *RunDecisionCycle) observePolicy(result string) {
 	if h.observer != nil {
 		h.observer.ObservePolicy(result)
 	}
+}
+
+// unmetLogValue logs the residual as a number, or nil when the planner kind
+// does not quantify one.
+func unmetLogValue(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
 }
 
 // groupByTenant collects one slice per tenant for a single telemetry batch.

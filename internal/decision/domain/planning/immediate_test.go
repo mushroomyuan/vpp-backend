@@ -55,7 +55,7 @@ func TestImmediatePlanner_RejectedPlanHasNoSteps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != plan.StatusRejected || len(got.Steps) != 0 || got.UnmetValue != 40 {
+	if got.Status != plan.StatusRejected || len(got.Steps) != 0 || got.UnmetValue == nil || *got.UnmetValue != 40 {
 		t.Fatalf("plan = %+v", got)
 	}
 }

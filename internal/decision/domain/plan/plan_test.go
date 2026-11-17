@@ -37,15 +37,23 @@ func TestNewPlan_Feasible(t *testing.T) {
 func TestNewPlan_PartialAndRejected(t *testing.T) {
 	partial := feasibleParams()
 	partial.Feasibility = FeasibilityPartiallyFeasible
-	partial.UnmetValue = 20
+	partial.UnmetValue = floatPtr(20)
 	if _, err := NewPlan(partial); err != nil {
+		t.Fatal(err)
+	}
+
+	// Kinds without a quantitative residual leave unmet nil; feasibility
+	// alone carries the coverage verdict.
+	partialNoResidual := feasibleParams()
+	partialNoResidual.Feasibility = FeasibilityPartiallyFeasible
+	if _, err := NewPlan(partialNoResidual); err != nil {
 		t.Fatal(err)
 	}
 
 	rejected := feasibleParams()
 	rejected.Status = StatusRejected
 	rejected.Feasibility = FeasibilityInfeasible
-	rejected.UnmetValue = 100
+	rejected.UnmetValue = floatPtr(100)
 	rejected.Steps = nil
 	if _, err := NewPlan(rejected); err != nil {
 		t.Fatal(err)
@@ -72,14 +80,16 @@ func TestNewPlan_Rejects(t *testing.T) {
 		mutate func(*NewPlanParams)
 		want   string
 	}{
-		{name: "feasible with unmet", mutate: func(p *NewPlanParams) { p.UnmetValue = 1 }, want: "unmet power"},
-		{name: "partial without unmet", mutate: func(p *NewPlanParams) {
+		{name: "feasible with unmet", mutate: func(p *NewPlanParams) { p.UnmetValue = floatPtr(1) }, want: "unmet value"},
+		{name: "partial with zero unmet", mutate: func(p *NewPlanParams) {
 			p.Feasibility = FeasibilityPartiallyFeasible
-		}, want: "unmet power"},
+			p.UnmetValue = floatPtr(0)
+		}, want: "unmet value"},
+		{name: "negative unmet", mutate: func(p *NewPlanParams) { p.UnmetValue = floatPtr(-1) }, want: "non-negative"},
 		{name: "rejected with a step", mutate: func(p *NewPlanParams) {
 			p.Status = StatusRejected
 			p.Feasibility = FeasibilityInfeasible
-			p.UnmetValue = 10
+			p.UnmetValue = floatPtr(10)
 		}, want: "no steps"},
 		{name: "ready without steps", mutate: func(p *NewPlanParams) { p.Steps = nil }, want: "at least one step"},
 		{name: "ordinal gap", mutate: func(p *NewPlanParams) { p.Steps[0].Ordinal = 2 }, want: "ordinals"},
@@ -131,6 +141,8 @@ func (fakeApproval) Decide(context.Context, Plan) (ApprovalDecision, error) {
 }
 
 var _ ApprovalPolicy = fakeApproval{}
+
+func floatPtr(v float64) *float64 { return &v }
 
 func feasibleParams() NewPlanParams {
 	start := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)

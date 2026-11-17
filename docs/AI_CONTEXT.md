@@ -99,6 +99,7 @@
 - 验证：decision 模块单测全绿 + tests/integration 全量通过（testcontainers 应用 000001-000003 真实 DDL）。⚠️ 集成测试首次出现过 1 次 postgres 包测试间歇失败（复跑通过，疑似 SQLite shared-cache flake），待观察。
 
 - **2026-11-16 Outcome 塌缩为单层**（复审后精化）：冷却被确认为框架普遍机制（所有 ready plan 必须 claim，cooldown=0 只用默认值）、per-kind 的只有 Slot 取值——据此 `Result` 接口 / `SOCOutcome` / `Claimant` 探测全部移除（为不存在的形状预付的抽象，Claimant 的可选性在现实中恒真）。最终形态：`Evaluate` 返回具体 `Outcome{Objective, Reason, Claim policy.CooldownKey}`，Claim 字段类型是框架词汇（evaluator 返回其检查过的原键，框架原样抢占），SOC 词汇只在 Slot 值里。若未来出现"框架必须理解的新元数据"，在 Evaluate 返回类型处重新引入接口即可。教训：审查批评应区分"类型错误"（Direction 进框架结构，真缺陷）与"字段该不该存在"（冷却字段属普遍机制，该存在），勿连坐过度抽象。
+- **2026-11-16 `unmet_value` 可空化**（用户复审发现 4 的残留）：`NOT NULL` + "feasible 必 0 / partial 必 >0" 仍强制所有 kind 量化残差，开关型目标无法合法表达。改 `*float64`：NULL = 该 kind 不量化残差，`Feasibility` 始终是覆盖判定权威；`allocation.Result.UnmetValue` 保持 float64（功率域内部类型，签名自白）。migration `000004_plan_unmet_nullable`（本地 decision 库已应用到 v4），initdb/92 同步，integration init 脚本列表已加 000004。用户看库时若见 `unmet_power_kw` 是 000002 历史建表语句，000003 已改名。同理 `allocation.Allocator`/`Result` 不算泄露：接口签名收 `*PowerObjective` 且注释声明"非框架扩展点"，框架扩展点是 per-objective-kind 的 `planning.Planner`。
 
 ### 3.7 遗留观察点（非结论，待后续专题）
 

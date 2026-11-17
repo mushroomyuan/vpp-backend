@@ -152,7 +152,7 @@ func TestDecisionCycle_ZeroFeasiblePowerRejects(t *testing.T) {
 		t.Fatalf("plans=%d err=%v", len(result.Plans), err)
 	}
 	got := result.Plans[0]
-	if got.Status != plan.StatusRejected || got.Feasibility != plan.FeasibilityInfeasible || len(got.Steps) != 0 || !near(got.UnmetValue, 100) {
+	if got.Status != plan.StatusRejected || got.Feasibility != plan.FeasibilityInfeasible || len(got.Steps) != 0 || got.UnmetValue == nil || !near(*got.UnmetValue, 100) {
 		t.Fatalf("plan status=%s feasibility=%s unmet=%v steps=%d", got.Status, got.Feasibility, got.UnmetValue, len(got.Steps))
 	}
 }
