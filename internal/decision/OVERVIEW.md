@@ -1,84 +1,41 @@
 # vpp-decision
 
-> 能力与架构简介。策略 API、决策循环和执行循环的装配见 `server.go` 与 [`config/decision.yaml`](../../config/decision.yaml)。
+> 能力与架构简介。策略 API、决策循环和执行循环的装配见 `server.go` 与 [`config/decision.yaml`](../../config/decision.yaml)。内部流程图见同目录 `decision-2025-08-28-1517.excalidraw`（含同名 PNG 导出）。
 
 ## 服务定位
 
-Decision 负责“为了目标应如何控制”。Resource 回答有哪些资源、能力和约束；Telemetry 是运行值的权威源；Dispatch 执行具体命令，不理解 Site、Asset 或策略。
+Decision 是自动决策引擎：周期性评估启用的策略，结合资源目录与遥测状态判断是否触发；触发后把调节目标规划成可执行计划（Plan），经持久化、冷却管理与下发前复验，交给 Dispatch 执行。
 
-一条自动策略必须经过 Policy → Objective → Plan → PlanExecutionLoop。SOC 评估不直接生成 Dispatch 命令。人工即时命令仍直连 Dispatch。
+它决定"为了目标应如何控制"，不直接下发命令。一条自动策略必须经过 Policy → Objective → Plan → 执行循环；评估不直接产出 Dispatch 命令，人工即时命令也不经本服务。
 
-gRPC `:5008` 提供 Policy CRUD、Enable、Disable。HTTP `:8088` 提供 `/healthz` 和同一套 RPC 的 grpc-gateway。不经 APISIX。metrics `:9108`。
+gRPC `:5008` 提供 Policy CRUD、Enable、Disable。HTTP `:8088` 是同一套 RPC 的 grpc-gateway 与 `/healthz`。不经 APISIX。metrics `:9108`。
 
-## 功能特点
+## 功能亮点
 
-### 1. 范围来自 Resource，不拼目录
+### 1. 三层抽象按 kind 判别，全部插件化
 
-`ScopeResolver` 调用 `ResolveScope`。CU 返回自身，Asset 返回其 CU，Site 按 node path 展开嵌套 CU。SOC 策略只选择带 `energy.storage.v1` 的 CU；光伏等其它设备记为排除，不参与控制。启用时缺 spec、SOC 读绑定或有功设定写绑定，预检失败。
+策略层（`policy.Spec`）、评估层（`evaluation.Evaluator`）、规划层（`planning.Planner`）各自定义接口 + 注册表，新增策略类型只加实现不动框架：proto `oneof Spec` 加成员、`policy.Spec` 新实现、`evaluation.NewRegistry` 注册 evaluator、`postgres.specStore` 注册子表存取。未注册 kind 的策略在周期里报错跳过，不静默丢弃。Objective 层同构：接口 + `EnvelopeOf` 信封提取。当前注册了 `soc_threshold` 一种策略、immediate 一种 planner。
 
-成功结果有短 TTL 缓存。Resource 暂时失败时，未超过最大年龄的副本可以沿用；过期则跳过该策略。执行命令前再次调用 Resource，不使用这份缓存授权下发。
+### 2. 通用信封承载，业务语义内聚
 
-### 2. 状态按批采集，质量不合格则整条跳过
+跨类型的共享结构（Policy 信封、Outcome、Plan）只持有框架词汇；业务私有语义收进对应实现——SOC 的充放电方向是 `CooldownKey.Slot` 的取值（cooldown 键为 `(tenant_id, policy_id, slot)`，无子槽的类型用 `default`），功率缺口是可选的 `Plan.UnmetValue`（单位由 planner 定义，无量化残差的目标置空），kW 校验留在 `PowerObjective.Validate`。
 
-`StateCollector` 对一个租户里参与聚合的 CU 调用一次 `GetSnapshots`。任一关键 metric 缺失、陈旧或质量不是 GOOD，整条 Policy 跳过，不做部分猜测。Asset 和 Site 的 SOC 按 `usable_energy_kwh` 加权，不用 Asset 的额定功率代替能量容量。
+### 3. 范围解析带 last-known-good 缓存
 
-### 3. Objective、Plan、一次 Task 多条命令
+`ScopeResolver` 调 `ResolveScope`：CU 返回自身，Asset 返回其 CU，Site 按 node path 展开嵌套 CU；SOC 策略只选带 `energy.storage.v1` 的 CU，其余设备记为排除。成功结果按 TTL 缓存（时间戳记于数据到手时刻）；Resource 故障时在 MaxAge 内沿用旧副本，过期则跳过该策略。执行下发不复用这份缓存——授权以实时目录为准。
 
-命中阈值产生 scope 级 `PowerObjective`。`ImmediatePlanner` 只生成 `execute_at=now` 的一步，分配器把功率夹在能力与安全边界内，命令 metric 为 `electrical.active_power_setpoint.v1`。可行功率不足时计划为 `PARTIALLY_FEASIBLE`；可行功率为 0 则拒绝计划。
+### 4. 状态批采集，质量不合格整条跳过
 
-Objective、Plan、Step、Command 和 outbox 在同一事务写入。未落库的计划不能执行。`PlanExecutionLoop` 用数据库 claim/lease 领取到期步骤，复校 `resource_revision`，再向 Dispatch 提交一个包含 N 条并行命令的 Task。幂等键是 plan step。结果不确定时用同一键重试。
+每个租户按 kind 分批采集遥测：任一关键 metric 缺失、陈旧或质量非 GOOD，整条策略跳过，不做部分猜测。Asset/Site 的 SOC 按 `usable_energy_kwh` 加权聚合。
 
-冷却键是 `(tenant_id, policy_id, direction)`，存在 Postgres。内存实现只留给单测。当前部署 `replicas: 1`，没有 leader election。
+### 5. Plan → Step → Command 三级计划模型
 
-`ForecastProvider`、`Solver`、`ApprovalPolicy` 保留为端口。当前 SOC 路径不调用它们。
+Step 间有序（Ordinal 1..n）、Step 内命令并行，存储、序约束、outbox、幂等键全是 per-step 的——多步时序计划（削峰→填谷、调度曲线）的骨架已就位，将来由新 planner 产出，执行循环不用动。当前 ImmediatePlanner 只产单步；不可行时产出 `rejected` 计划：留档、不占冷却、不写 outbox，执行循环结构性领不到。
 
-### 4. 策略类型按 kind 注册扩展
+### 6. 事务化落库 + outbox 执行，崩溃安全
 
-Policy 信封（`decision_policies`）与类型化 spec 分离。每种策略 kind 有三处同构的注册点，新增 kind 不需要改动信封代码：
+Objective、Plan、Step、Command、冷却抢占、outbox 在同一事务写入；冷却抢占失败整单回滚（`ErrCooldownHeld`）。执行循环用 CAS 乐观锁（`lease_token`）认领到期行，租约过期自动回收，worker 崩溃/僵死后的迟到写入被三件套（OutboxID+WorkerID+LeaseToken）校验拒绝。下发前复验资源修订与绑定——不一致记 `stale` 作废。结果分四态审计（submitted/uncertain/failed/stale），结果不确定的重试用同一幂等键（`plan-step:<stepID>`），Dispatch 不会建重复任务。
 
-- proto：`PolicyKind` 枚举加值，`Policy`/`CreatePolicyRequest`/`UpdatePolicyRequest` 的 `oneof Spec` 加成员。
-- 领域层：`policy.Spec` 接口（`Kind/Validate/Clone`）的新实现；`policy.Validate` 校验 spec 类型与 kind 一致。
-- 适配层：`evaluation.Evaluator` 接口（`ScopeQuery/Metrics/Evaluate`）的新实现，经 `evaluation.NewRegistry` 注册；`postgres.specStore` 新实现，在 `init` 里 `registerSpecStore`，对应一张 `decision_<kind>_specs` 子表。
+### 7. 预留端口就位，不预付实现
 
-决策循环、启用预检、仓储都按 kind 分发：未注册 kind 的策略在周期里报 error 并跳过，不静默丢弃。当前只注册了 `soc_threshold`。
-
-## 架构概览
-
-```mermaid
-flowchart TB
-    subgraph Dec["vpp-decision"]
-        API["gRPC :5008 / HTTP :8088<br/>Policy CRUD"]
-        Loop["DecisionLoop"]
-        Exec["PlanExecutionLoop"]
-        PG[("Postgres decision")]
-    end
-
-    Res["resource :5002<br/>ResolveScope"]
-    Tel["telemetry :5003<br/>GetSnapshots"]
-    Dis["dispatch :5006<br/>SubmitTask"]
-
-    API --> PG
-    Loop --> Res
-    Loop --> Tel
-    Loop --> PG
-    Exec --> Res
-    Exec --> PG
-    Exec --> Dis
-```
-
-## 与其它服务的关系
-
-| 服务 | 关系 |
-|------|------|
-| **Resource** | 只调用 `ResolveScope`。不读 Resource 库，不调用 `GetAsset` |
-| **Telemetry** | 批量 `GetSnapshots`。不使用 Resource Runtime 缓存 |
-| **Dispatch** | 一个到期步骤一个 Task，`TriggerType=automatic`，带租户幂等键 |
-| **Gateway** | 不直连。上行在 Gateway 内把设备地址换成 canonical MetricID；本服务只读 Telemetry 里的 canonical 值 |
-| **Forecast** | 独立服务。`ForecastProvider` 本轮不接 |
-| **Alarm** | 不直连。自动任务失败仍经 Dispatch `task.failed` 进入告警属性 |
-
-Gateway 外部地址翻译和 Alarm canonical 规则记在 [`docs/DECISION_FOLLOWUPS.md`](../../docs/DECISION_FOLLOWUPS.md)。
-
-## 当前阶段
-
-本机 `make run-decision`。kind 为 ClusterIP（`replicas: 1`）。策略写在 `decision` 库，不写在 YAML。
+`ForecastProvider`（planner 的前瞻输入协作者）、`Solver`（分配的数学优化候选）、`ApprovalPolicy`（plan 落库前的放行闸门）均已定义接口并装配到接线位，当前 SOC 路径不调用。形状等第一个真实消费者立项时定。
