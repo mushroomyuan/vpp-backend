@@ -90,6 +90,8 @@ var _ ScopeResolver = (*CachingScopeResolver)(nil)
 // A Resource error reuses a copy that is still inside MaxAge.
 // An older copy is dropped and ErrScopeUnavailable is returned.
 // A fresh precheck failure is returned as-is and is not cached.
+// storedAt is stamped after the Resource call returns, so TTL and MaxAge
+// count from data arrival, not from request start.
 func (r *CachingScopeResolver) Resolve(ctx stdctx.Context, query port.ScopeQuery) (port.ResolvedScope, error) {
 	key := cacheKey(query)
 	now := r.now()
@@ -99,6 +101,7 @@ func (r *CachingScopeResolver) Resolve(ctx stdctx.Context, query port.ScopeQuery
 	}
 
 	resolved, err := r.resource.ResolveScope(ctx, query)
+	now = r.now()
 	if err != nil {
 		if scope, ok := r.lookup(key, now, r.maxAge); ok {
 			r.observe(ResolveFallback)

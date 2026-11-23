@@ -107,6 +107,7 @@
 2. HTTP :8088 绑 127.0.0.1（仅本机），gRPC :5008 绑全网卡——kind ClusterIP 下可接受。
 3. DecisionLoop 首轮要等一个 tick（60s）才跑；ExecutionLoop 启动即跑。
 4. 旧疑点 4/5 已解决：SOC 阈值逻辑与 OVERVIEW 文档一致，文档无显著漂移。
+5. Scope 缓存（`CachingScopeResolver`）的 RWMutex 升级与 singleflight 防击穿已评审确认合理但暂缓——前提是该缓存当前单调用方串行使用；cycle 并行化/多副本时复评。详见 `docs/DEFERRED_OPTIMIZATIONS.md`（D-1/D-2）。
 
 ## 4. 文档地图
 
