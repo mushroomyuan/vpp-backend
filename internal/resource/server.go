@@ -98,6 +98,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	scopeInfra := postgres.NewScopeRepository(pg)
 	jobInfra := postgres.NewJobRepository(pg)
 	nodeInfra := postgres.NewNodeRepository(pg)
+	outboxInfra := postgres.NewOutboxRepository(pg)
 
 	// ── adapter (port.XxxRepository implementations) ─────────────────────────
 	siteRepo := adapter.NewSiteRepositoryPostgres(siteInfra, nodeInfra)
@@ -108,6 +109,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	scopeRepo := adapter.NewScopeRepositoryPostgres(scopeInfra)
 	jobRepo := adapter.NewJobRepositoryPostgres(jobInfra)
 	nodeRepo := adapter.NewNodeRepositoryPostgres(nodeInfra)
+	outboxRepo := adapter.NewOutboxRepositoryPostgres(outboxInfra)
 
 	// ── event publisher (Kafka; no-op when brokers empty) ─────────────────────
 	eventPublisher := kafka.NewEventPublisher(kafka.Config{
@@ -115,7 +117,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 		Topic:   cfg.Kafka.Topic,
 	})
 
-	// ── application layer (all CQRS handlers + background worker) ─────────────
+	// ── application layer (all CQRS handlers + background workers) ────────────
 	app := application.NewApplication(application.Dependencies{
 		SiteRepo:           siteRepo,
 		AssetRepo:          assetRepo,
@@ -127,7 +129,9 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 		NodeRepo:           nodeRepo,
 		Metrics:            metricsClient,
 		ImportWorkerConfig: cfg.WorkerConfig,
+		OutboxRelayConfig:  cfg.OutboxRelayConfig,
 		EventPublisher:     eventPublisher,
+		OutboxRepo:         outboxRepo,
 	})
 
 	// ── gRPC service implementation ───────────────────────────────────────────
@@ -327,8 +331,12 @@ func (s *preparedServer) Run() error {
 		}
 	})
 
-	// ── Import worker (not in errgroup — it manages its own stop via context) ─
+	// ── Background workers (not in errgroup — they manage their own stop via
+	// context): import worker + transactional-outbox relay ───────────────────
 	go s.app.Workers.ImportWorker.Start(workerCtx)
+	if s.app.Workers.OutboxRelay != nil {
+		go s.app.Workers.OutboxRelay.Start(workerCtx)
+	}
 
 	// ── Authz catalog register (C9) + policy syncer (B1 pull; optional) ────────
 	if s.authzSyncer != nil || (s.authzRegisterCatalog && s.authzAdmin != nil) {

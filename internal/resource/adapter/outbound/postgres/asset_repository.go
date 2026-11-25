@@ -11,7 +11,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres"
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres/builder"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type AssetRepositoryPostgres struct {
@@ -28,8 +27,12 @@ func NewAssetRepositoryPostgres(repo *postgres.AssetRepository, nodeRepo *postgr
 
 var _ port.AssetRepository = (*AssetRepositoryPostgres)(nil)
 
-func (r *AssetRepositoryPostgres) Create(ctx context.Context, a *model.Asset) (*model.Asset, error) {
-	err := r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+func (r *AssetRepositoryPostgres) Create(ctx context.Context, a *model.Asset, events ...port.ResourceEvent) (*model.Asset, error) {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
 		if err := prepareNodePathDepthForInsert(ctx, tx, r.nodeRepo, &a.Node); err != nil {
 			return err
 		}
@@ -37,14 +40,17 @@ func (r *AssetRepositoryPostgres) Create(ctx context.Context, a *model.Asset) (*
 		if err != nil {
 			return err
 		}
-		if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(nm).Error; err != nil {
+		if err := r.nodeRepo.CreateNodeTx(ctx, tx, nm); err != nil {
 			return err
 		}
 		arow, err := AssetDomainToDB(a)
 		if err != nil {
 			return err
 		}
-		return tx.WithContext(ctx).Clauses(clause.Returning{}).Create(arow).Error
+		if err := r.repo.CreateAssetTx(ctx, tx, arow); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 	})
 	if err != nil {
 		return nil, err
@@ -62,14 +68,14 @@ func (r *AssetRepositoryPostgres) BatchCreate(ctx context.Context, assets []*mod
 			if err != nil {
 				return err
 			}
-			if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(nm).Error; err != nil {
+			if err := r.nodeRepo.CreateNodeTx(ctx, tx, nm); err != nil {
 				return err
 			}
 			arow, err := AssetDomainToDB(a)
 			if err != nil {
 				return err
 			}
-			if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(arow).Error; err != nil {
+			if err := r.repo.CreateAssetTx(ctx, tx, arow); err != nil {
 				return err
 			}
 		}
@@ -77,39 +83,43 @@ func (r *AssetRepositoryPostgres) BatchCreate(ctx context.Context, assets []*mod
 	})
 }
 
-func (r *AssetRepositoryPostgres) Update(ctx context.Context, a *model.Asset) error {
+func (r *AssetRepositoryPostgres) Update(ctx context.Context, a *model.Asset, events ...port.ResourceEvent) error {
 	row, err := AssetDomainToDB(a)
 	if err != nil {
 		return err
 	}
-	if err := r.repo.UpdateAsset(ctx, row); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.ErrResourceNotFound
-		}
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
 		return err
 	}
-	nodeUpdates := map[string]any{
-		"display_name": a.DisplayName,
-		"version":      gorm.Expr("version + 1"),
-		"updated_at":   gorm.Expr("NOW()"),
-	}
-	if a.Description != nil {
-		nodeUpdates["description"] = a.Description
-	} else {
-		nodeUpdates["description"] = nil
-	}
-	if a.SubType != nil {
-		nodeUpdates["sub_type"] = a.SubType
-	} else {
-		nodeUpdates["sub_type"] = nil
-	}
-	if err := r.nodeRepo.UpdateNodeFields(ctx, a.TenantID, a.ID, nodeUpdates); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.ErrResourceNotFound
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.UpdateAssetTx(ctx, tx, row); err != nil {
+			return err
 		}
-		return err
+		nodeUpdates := map[string]any{
+			"display_name": a.DisplayName,
+			"version":      gorm.Expr("version + 1"),
+			"updated_at":   gorm.Expr("NOW()"),
+		}
+		if a.Description != nil {
+			nodeUpdates["description"] = a.Description
+		} else {
+			nodeUpdates["description"] = nil
+		}
+		if a.SubType != nil {
+			nodeUpdates["sub_type"] = a.SubType
+		} else {
+			nodeUpdates["sub_type"] = nil
+		}
+		if err := r.nodeRepo.UpdateNodeFieldsTx(ctx, tx, a.TenantID, a.ID, nodeUpdates); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.ErrResourceNotFound
 	}
-	return nil
+	return err
 }
 
 // BatchDelete soft-deletes asset nodes and hard-deletes assets extension rows
@@ -119,14 +129,10 @@ func (r *AssetRepositoryPostgres) BatchDelete(ctx context.Context, tenantID stri
 		return nil
 	}
 	return r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
-		if err := tx.WithContext(ctx).
-			Where("tenant_id = ? AND id IN ?", tenantID, ids).
-			Delete(&postgres.NodeModel{}).Error; err != nil {
+		if err := r.nodeRepo.BatchSoftDeleteNodesTx(ctx, tx, tenantID, ids); err != nil {
 			return err
 		}
-		return tx.WithContext(ctx).
-			Where("tenant_id = ? AND node_id IN ?", tenantID, ids).
-			Delete(&postgres.AssetModel{}).Error
+		return r.repo.BatchDeleteAssetTx(ctx, tx, tenantID, ids)
 	})
 }
 

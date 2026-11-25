@@ -6,7 +6,9 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	platEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
+	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
 
@@ -107,7 +109,13 @@ func (w *ImportWorker) processNext(ctx context.Context) {
 	}
 
 	job.Complete(job.Total, job.Succeeded, job.FailedCount, resultJSON)
-	if err := w.jobRepo.Save(ctx, job); err != nil {
+	// The import.completed event rides the same transaction as the job's
+	// success state (transactional outbox); the OutboxRelay delivers it.
+	var events []port.ResourceEvent
+	if job.OperationType == model.JobOperationImport {
+		events = append(events, importCompletedEvent(job))
+	}
+	if err := w.jobRepo.Save(ctx, job, events...); err != nil {
 		fields["error"] = err.Error()
 		logging.Errorf(ctx, fields, "import worker: failed to mark job complete")
 		return
@@ -115,4 +123,23 @@ func (w *ImportWorker) processNext(ctx context.Context) {
 
 	delete(fields, "error")
 	logging.Infof(ctx, fields, "import worker: job completed")
+}
+
+// importCompletedEvent builds the resource.import.completed event for a
+// successfully finished import job.
+func importCompletedEvent(job *model.Job) port.ResourceEvent {
+	return port.ResourceEvent{
+		EventType:  platEvent.TypeImportCompleted,
+		TenantID:   job.TenantID,
+		ResourceID: job.ID,
+		Payload: platEvent.ImportCompletedPayload{
+			JobID:      job.ID,
+			TenantID:   job.TenantID,
+			Operation:  string(job.OperationType),
+			TargetType: string(job.TargetType),
+			Total:      job.Total,
+			Succeeded:  job.Succeeded,
+			Failed:     job.FailedCount,
+		},
+	}
 }

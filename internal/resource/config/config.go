@@ -22,6 +22,7 @@ type Config struct {
 	ServiceName       string
 	ConsulAddr        string
 	WorkerConfig      worker.ImportWorkerConfig
+	OutboxRelayConfig worker.OutboxRelayConfig
 	Kafka             KafkaConfig
 	// TrustProxyHeaders enables Resource HTTP auth (X-Userinfo + tenant + RBAC).
 	TrustProxyHeaders bool
@@ -76,6 +77,10 @@ func CreateFromOptions(opts *options.Options) *Config {
 		ConsulAddr:        opts.Resource.ConsulAddr,
 		WorkerConfig: worker.ImportWorkerConfig{
 			PollInterval: opts.Resource.PollInterval,
+		},
+		OutboxRelayConfig: worker.OutboxRelayConfig{
+			PollInterval: opts.Resource.OutboxPollInterval,
+			BatchSize:    opts.Resource.OutboxBatchSize,
 		},
 		Kafka: KafkaConfig{
 			Brokers: opts.Kafka.Brokers,

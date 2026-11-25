@@ -24,5 +24,5 @@ type JobRepository interface {
 	// Save persists the current state of a job. Callers mutate the aggregate
 	// via its own methods (UpdateProgress, Complete, Fail, ResetForRetry) and
 	// then call Save once — keeping all state-transition logic inside the domain.
-	Save(ctx context.Context, job *model.Job) error
+	Save(ctx context.Context, job *model.Job, events ...ResourceEvent) error
 }

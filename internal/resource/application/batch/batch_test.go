@@ -58,10 +58,12 @@ type stubCURepo struct {
 	deleteErr   error
 }
 
-func (r *stubCURepo) Create(context.Context, *model.CU) (*model.CU, error) {
+func (r *stubCURepo) Create(context.Context, *model.CU, ...port.ResourceEvent) (*model.CU, error) {
 	return nil, errors.New("not implemented")
 }
-func (r *stubCURepo) Update(context.Context, *model.CU) error { return errors.New("not implemented") }
+func (r *stubCURepo) Update(context.Context, *model.CU, ...port.ResourceEvent) error {
+	return errors.New("not implemented")
+}
 func (r *stubCURepo) FindByID(context.Context, string, string) (*model.CU, error) {
 	return nil, errors.New("not implemented")
 }
@@ -175,13 +177,13 @@ type stubPointRepo struct {
 	calls     int
 }
 
-func (r *stubPointRepo) Create(context.Context, *model.Point) (*model.Point, error) {
+func (r *stubPointRepo) Create(context.Context, *model.Point, ...port.ResourceEvent) (*model.Point, error) {
 	return nil, errors.New("not implemented")
 }
 func (r *stubPointRepo) BatchCreate(context.Context, []*model.Point) error {
 	return errors.New("not implemented")
 }
-func (r *stubPointRepo) Update(context.Context, *model.Point) error {
+func (r *stubPointRepo) Update(context.Context, *model.Point, ...port.ResourceEvent) error {
 	return errors.New("not implemented")
 }
 func (r *stubPointRepo) FindByID(context.Context, string, string) (*model.Point, error) {
@@ -190,7 +192,7 @@ func (r *stubPointRepo) FindByID(context.Context, string, string) (*model.Point,
 func (r *stubPointRepo) List(context.Context, port.PointFilter) (*port.PageResult[*model.Point], error) {
 	return nil, errors.New("not implemented")
 }
-func (r *stubPointRepo) SoftDelete(context.Context, string, string) error {
+func (r *stubPointRepo) SoftDelete(context.Context, string, string, ...port.ResourceEvent) error {
 	return errors.New("not implemented")
 }
 

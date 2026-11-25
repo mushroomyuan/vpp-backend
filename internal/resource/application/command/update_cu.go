@@ -5,11 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
-	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
@@ -30,16 +27,14 @@ type UpdateCU struct {
 type UpdateCUHandler decorator.CommandHandler[UpdateCU, struct{}]
 
 type updateCUHandler struct {
-	cuRepo    port.CURepository
-	nodes     port.NodeRepository
-	publisher port.ResourceEventPublisher
+	cuRepo port.CURepository
+	nodes  port.NodeRepository
 }
 
 func NewUpdateCUHandler(
 	cuRepo port.CURepository,
 	nodes port.NodeRepository,
 	metricClient decorator.MetricsClient,
-	publisher port.ResourceEventPublisher,
 ) UpdateCUHandler {
 	if cuRepo == nil {
 		panic("NewUpdateCUHandler parameter cuRepo is nil")
@@ -48,7 +43,7 @@ func NewUpdateCUHandler(
 		panic("NewUpdateCUHandler parameter nodes is nil")
 	}
 	return decorator.ApplyCommandDecorators[UpdateCU, struct{}](
-		updateCUHandler{cuRepo: cuRepo, nodes: nodes, publisher: publisher},
+		updateCUHandler{cuRepo: cuRepo, nodes: nodes},
 		metricClient,
 	)
 }
@@ -113,30 +108,22 @@ func (h updateCUHandler) Handle(ctx context.Context, cmd UpdateCU) (struct{}, er
 		}
 	}
 
-	if err := h.cuRepo.Update(ctx, cu); err != nil {
-		return struct{}{}, err
-	}
-
-	if h.publisher != nil {
-		if pubErr := h.publisher.Publish(ctx, port.ResourceEvent{
-			EventType:  platEvent.TypeCUUpdated,
+	// The event row is inserted in the same transaction as the CU write;
+	// the OutboxRelay publishes it to Kafka asynchronously.
+	if err := h.cuRepo.Update(ctx, cu, port.ResourceEvent{
+		EventType:  platEvent.TypeCUUpdated,
+		TenantID:   tenantID,
+		ResourceID: cmd.ID,
+		Payload: platEvent.CUUpdatedPayload{
+			CUID:       cmd.ID,
 			TenantID:   tenantID,
-			ResourceID: cmd.ID,
-			Payload: platEvent.CUUpdatedPayload{
-				CUID:       cmd.ID,
-				TenantID:   tenantID,
-				Name:       cmd.Name,
-				Provider:   cu.Provider,
-				ExternalID: cu.ExternalID,
-				Protocol:   cu.Protocol,
-			},
-		}); pubErr != nil {
-			logging.Warnf(ctx, logrus.Fields{
-				"tenant_id":   tenantID,
-				"resource_id": cmd.ID,
-				"error":       pubErr.Error(),
-			}, "failed to publish CU updated event")
-		}
+			Name:       cmd.Name,
+			Provider:   cu.Provider,
+			ExternalID: cu.ExternalID,
+			Protocol:   cu.Protocol,
+		},
+	}); err != nil {
+		return struct{}{}, err
 	}
 
 	return struct{}{}, nil

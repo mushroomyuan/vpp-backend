@@ -20,12 +20,12 @@ func NewNodeRepository(pg *Postgres) *NodeRepository {
 	return &NodeRepository{pg: pg}
 }
 
-// CreateNode inserts a new node row and back-fills auto-generated columns via
-// RETURNING *.
-func (r *NodeRepository) CreateNode(ctx context.Context, m *NodeModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "NodeRepository.CreateNode", m)
+// CreateNodeTx inserts a new node row and back-fills auto-generated columns
+// via RETURNING *; pass a nil tx to run against the pool DB directly.
+func (r *NodeRepository) CreateNodeTx(ctx context.Context, tx *gorm.DB, m *NodeModel) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "NodeRepository.CreateNodeTx", m)
 	defer func() { deferLog(m, &err) }()
-	return r.pg.DB().WithContext(ctx).Clauses(clause.Returning{}).Create(m).Error
+	return r.pg.UseTransaction(tx).WithContext(ctx).Clauses(clause.Returning{}).Create(m).Error
 }
 
 // FindNodeByID returns the node matching tenantID + id.
@@ -238,7 +238,13 @@ func (r *NodeRepository) GetAncestorChain(ctx context.Context, tenantID, id stri
 func (r *NodeRepository) SoftDeleteNode(ctx context.Context, tenantID, id string) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "NodeRepository.SoftDeleteNode", id)
 	defer func() { deferLog(nil, &err) }()
-	result := r.pg.DB().WithContext(ctx).
+	return r.SoftDeleteNodeTx(ctx, nil, tenantID, id)
+}
+
+// SoftDeleteNodeTx is the transactional variant of SoftDeleteNode; pass a nil
+// tx to run against the pool DB directly.
+func (r *NodeRepository) SoftDeleteNodeTx(ctx context.Context, tx *gorm.DB, tenantID, id string) error {
+	result := r.pg.UseTransaction(tx).WithContext(ctx).
 		Where("id = ? AND tenant_id = ?", id, tenantID).
 		Delete(&NodeModel{})
 	if result.Error != nil {
@@ -255,9 +261,29 @@ func (r *NodeRepository) SoftDeleteNode(ctx context.Context, tenantID, id string
 func (r *NodeRepository) SoftDeleteSubtree(ctx context.Context, tenantID, id, pathPrefix string) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "NodeRepository.SoftDeleteSubtree", id)
 	defer func() { deferLog(nil, &err) }()
-	return r.pg.DB().WithContext(ctx).
+	return r.SoftDeleteSubtreeTx(ctx, nil, tenantID, id, pathPrefix)
+}
+
+// SoftDeleteSubtreeTx is the transactional variant of SoftDeleteSubtree; pass
+// a nil tx to run against the pool DB directly.
+func (r *NodeRepository) SoftDeleteSubtreeTx(ctx context.Context, tx *gorm.DB, tenantID, id, pathPrefix string) error {
+	return r.pg.UseTransaction(tx).WithContext(ctx).
 		Where("tenant_id = ?", tenantID).
 		Where("id = ? OR path LIKE ?", id, pathPrefix+"/%").
+		Delete(&NodeModel{}).Error
+}
+
+// BatchSoftDeleteNodesTx sets deleted_at on the nodes identified by
+// tenantID + ids in a single statement; pass a nil tx to run against the pool
+// DB directly. Missing rows are not treated as an error.
+func (r *NodeRepository) BatchSoftDeleteNodesTx(ctx context.Context, tx *gorm.DB, tenantID string, ids []string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "NodeRepository.BatchSoftDeleteNodesTx", ids)
+	defer func() { deferLog(nil, &err) }()
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.pg.UseTransaction(tx).WithContext(ctx).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Delete(&NodeModel{}).Error
 }
 

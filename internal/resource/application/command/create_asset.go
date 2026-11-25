@@ -4,12 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
 	"github.com/mushroomyuan/vpp-backend/platform/idgen"
-	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
@@ -37,19 +34,17 @@ type CreateAssetHandler decorator.CommandHandler[CreateAsset, *CreateAssetResult
 
 type createAssetHandler struct {
 	assetRepo port.AssetRepository
-	publisher port.ResourceEventPublisher
 }
 
 func NewCreateAssetHandler(
 	assetRepo port.AssetRepository,
 	metricClient decorator.MetricsClient,
-	publisher port.ResourceEventPublisher,
 ) CreateAssetHandler {
 	if assetRepo == nil {
 		panic("NewCreateAssetHandler parameter assetRepo is nil")
 	}
 	return decorator.ApplyCommandDecorators[CreateAsset, *CreateAssetResult](
-		createAssetHandler{assetRepo: assetRepo, publisher: publisher},
+		createAssetHandler{assetRepo: assetRepo},
 		metricClient,
 	)
 }
@@ -92,28 +87,20 @@ func (h createAssetHandler) Handle(ctx context.Context, cmd CreateAsset) (*Creat
 		}
 	}
 
-	if _, err := h.assetRepo.Create(ctx, asset); err != nil {
+	// The event row is inserted in the same transaction as the asset write;
+	// the OutboxRelay publishes it to Kafka asynchronously.
+	if _, err := h.assetRepo.Create(ctx, asset, port.ResourceEvent{
+		EventType:  platEvent.TypeAssetCreated,
+		TenantID:   cmd.TenantID,
+		ResourceID: id,
+		Payload: platEvent.AssetCreatedPayload{
+			AssetID:  id,
+			TenantID: cmd.TenantID,
+			SiteID:   siteID,
+			Name:     strings.TrimSpace(cmd.Name),
+		},
+	}); err != nil {
 		return nil, err
-	}
-
-	if h.publisher != nil {
-		if pubErr := h.publisher.Publish(ctx, port.ResourceEvent{
-			EventType:  platEvent.TypeAssetCreated,
-			TenantID:   cmd.TenantID,
-			ResourceID: id,
-			Payload: platEvent.AssetCreatedPayload{
-				AssetID:  id,
-				TenantID: cmd.TenantID,
-				SiteID:   siteID,
-				Name:     strings.TrimSpace(cmd.Name),
-			},
-		}); pubErr != nil {
-			logging.Warnf(ctx, logrus.Fields{
-				"tenant_id":   cmd.TenantID,
-				"resource_id": id,
-				"error":       pubErr.Error(),
-			}, "failed to publish asset created event")
-		}
 	}
 
 	return &CreateAssetResult{AssetID: id}, nil

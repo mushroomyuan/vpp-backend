@@ -17,7 +17,7 @@ func NewPointRepository(pg *Postgres) *PointRepository {
 	return &PointRepository{pg: pg}
 }
 
-func (r *PointRepository) CreatePoint(ctx context.Context, m *PointModel) (err error) {
+func (r *PointRepository) CreatePoint(ctx context.Context, m *PointModel, events ...OutboxEventModel) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "PointRepository.CreatePoint", m)
 	defer func() { deferLog(m, &err) }()
 	return r.pg.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -28,9 +28,11 @@ func (r *PointRepository) CreatePoint(ctx context.Context, m *PointModel) (err e
 		}
 		m.SafetyConstraint = constraint
 		if constraint != nil {
-			return tx.Create(constraint).Error
+			if err := tx.Create(constraint).Error; err != nil {
+				return err
+			}
 		}
-		return nil
+		return InsertOutboxEventsTx(ctx, tx, events)
 	})
 }
 
@@ -64,7 +66,7 @@ func (r *PointRepository) BatchCreatePoint(ctx context.Context, ms []*PointModel
 	})
 }
 
-func (r *PointRepository) UpdatePoint(ctx context.Context, m *PointModel) (err error) {
+func (r *PointRepository) UpdatePoint(ctx context.Context, m *PointModel, events ...OutboxEventModel) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "PointRepository.UpdatePoint", m)
 	defer func() { deferLog(nil, &err) }()
 	return r.pg.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -100,12 +102,18 @@ func (r *PointRepository) UpdatePoint(ctx context.Context, m *PointModel) (err e
 			return ErrOptimisticLock
 		}
 		if m.SafetyConstraint == nil {
-			return tx.Where("point_id = ?", m.ID).Delete(&PointSafetyConstraintModel{}).Error
+			if err := tx.Where("point_id = ?", m.ID).Delete(&PointSafetyConstraintModel{}).Error; err != nil {
+				return err
+			}
+			return InsertOutboxEventsTx(ctx, tx, events)
 		}
-		return tx.Clauses(clause.OnConflict{
+		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "point_id"}},
 			UpdateAll: true,
-		}).Create(m.SafetyConstraint).Error
+		}).Create(m.SafetyConstraint).Error; err != nil {
+			return err
+		}
+		return InsertOutboxEventsTx(ctx, tx, events)
 	})
 }
 
@@ -137,17 +145,19 @@ func (r *PointRepository) ListPoints(ctx context.Context, query *builder.Point) 
 	return
 }
 
-func (r *PointRepository) SoftDeletePoint(ctx context.Context, query *builder.Point) (err error) {
+func (r *PointRepository) SoftDeletePoint(ctx context.Context, query *builder.Point, events ...OutboxEventModel) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "PointRepository.SoftDeletePoint", query)
 	defer func() { deferLog(nil, &err) }()
-	result := query.Fill(r.pg.DB().WithContext(ctx)).Delete(&PointModel{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return r.pg.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := query.Fill(tx).Delete(&PointModel{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return InsertOutboxEventsTx(ctx, tx, events)
+	})
 }
 
 // BatchDeletePoint deletes points scoped by tenant.

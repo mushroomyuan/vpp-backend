@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 )
 
@@ -100,30 +102,36 @@ func (r *JobRepository) ClaimPendingJob(ctx context.Context) (result *JobModel, 
 }
 
 // SaveJob persists the full current row for an existing import_jobs row. Callers
-// are expected to mutate a domain Job and map it to JobModel first.
-func (r *JobRepository) SaveJob(ctx context.Context, m *JobModel) (err error) {
+// are expected to mutate a domain Job and map it to JobModel first. Outbox
+// events passed in are appended in the same transaction as the job update.
+func (r *JobRepository) SaveJob(ctx context.Context, m *JobModel, events ...OutboxEventModel) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "JobRepository.SaveJob", m.ID)
 	defer func() { deferLog(nil, &err) }()
 	now := time.Now()
-	return r.pg.DB().WithContext(ctx).
-		Model(&JobModel{}).
-		Where("id = ?", m.ID).
-		Updates(map[string]any{
-			"tenant_id":      m.TenantID,
-			"operation_type": m.OperationType,
-			"target_type":    m.TargetType,
-			"status":         m.Status,
-			"payload":        m.Payload,
-			"total":          m.Total,
-			"succeeded":      m.Succeeded,
-			"failed_count":   m.FailedCount,
-			"error_msg":      m.ErrorMsg,
-			"result_json":    m.ResultJSON,
-			"attempts":       m.Attempts,
-			"max_attempts":   m.MaxAttempts,
-			"started_at":     m.StartedAt,
-			"finished_at":    m.FinishedAt,
-			"next_retry_at":  m.NextRetryAt,
-			"updated_at":     now,
-		}).Error
+	return r.pg.StartTransaction(func(tx *gorm.DB) error {
+		if err := tx.WithContext(ctx).
+			Model(&JobModel{}).
+			Where("id = ?", m.ID).
+			Updates(map[string]any{
+				"tenant_id":      m.TenantID,
+				"operation_type": m.OperationType,
+				"target_type":    m.TargetType,
+				"status":         m.Status,
+				"payload":        m.Payload,
+				"total":          m.Total,
+				"succeeded":      m.Succeeded,
+				"failed_count":   m.FailedCount,
+				"error_msg":      m.ErrorMsg,
+				"result_json":    m.ResultJSON,
+				"attempts":       m.Attempts,
+				"max_attempts":   m.MaxAttempts,
+				"started_at":     m.StartedAt,
+				"finished_at":    m.FinishedAt,
+				"next_retry_at":  m.NextRetryAt,
+				"updated_at":     now,
+			}).Error; err != nil {
+			return err
+		}
+		return InsertOutboxEventsTx(ctx, tx, events)
+	})
 }

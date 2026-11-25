@@ -9,6 +9,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	"github.com/mushroomyuan/vpp-backend/resource/application/types"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
+	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
 
 type stubJobRepo struct {
@@ -44,7 +45,7 @@ func (r *stubJobRepo) ClaimPending(context.Context) (*model.Job, error) {
 	return nil, errors.New("not implemented")
 }
 
-func (r *stubJobRepo) Save(_ context.Context, job *model.Job) error {
+func (r *stubJobRepo) Save(_ context.Context, job *model.Job, _ ...port.ResourceEvent) error {
 	if r.saveErr != nil {
 		return r.saveErr
 	}

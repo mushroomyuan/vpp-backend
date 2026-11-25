@@ -10,7 +10,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres"
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres/builder"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type CURepositoryPostgres struct {
@@ -27,8 +26,12 @@ func NewCURepositoryPostgres(repo *postgres.CURepository, nodeRepo *postgres.Nod
 
 var _ port.CURepository = (*CURepositoryPostgres)(nil)
 
-func (r *CURepositoryPostgres) Create(ctx context.Context, cu *model.CU) (*model.CU, error) {
-	err := r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+func (r *CURepositoryPostgres) Create(ctx context.Context, cu *model.CU, events ...port.ResourceEvent) (*model.CU, error) {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
 		if err := prepareNodePathDepthForInsert(ctx, tx, r.nodeRepo, &cu.Node); err != nil {
 			return err
 		}
@@ -36,14 +39,17 @@ func (r *CURepositoryPostgres) Create(ctx context.Context, cu *model.CU) (*model
 		if err != nil {
 			return err
 		}
-		if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(nm).Error; err != nil {
+		if err := r.nodeRepo.CreateNodeTx(ctx, tx, nm); err != nil {
 			return err
 		}
 		crow, err := CUDomainToDB(cu)
 		if err != nil {
 			return err
 		}
-		return tx.WithContext(ctx).Clauses(clause.Returning{}).Create(crow).Error
+		if err := r.repo.CreateCUTx(ctx, tx, crow); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 	})
 	if err != nil {
 		return nil, err
@@ -61,14 +67,14 @@ func (r *CURepositoryPostgres) BatchCreate(ctx context.Context, cus []*model.CU)
 			if err != nil {
 				return err
 			}
-			if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(nm).Error; err != nil {
+			if err := r.nodeRepo.CreateNodeTx(ctx, tx, nm); err != nil {
 				return err
 			}
 			crow, err := CUDomainToDB(cu)
 			if err != nil {
 				return err
 			}
-			if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(crow).Error; err != nil {
+			if err := r.repo.CreateCUTx(ctx, tx, crow); err != nil {
 				return err
 			}
 		}
@@ -76,39 +82,43 @@ func (r *CURepositoryPostgres) BatchCreate(ctx context.Context, cus []*model.CU)
 	})
 }
 
-func (r *CURepositoryPostgres) Update(ctx context.Context, cu *model.CU) error {
+func (r *CURepositoryPostgres) Update(ctx context.Context, cu *model.CU, events ...port.ResourceEvent) error {
 	row, err := CUDomainToDB(cu)
 	if err != nil {
 		return err
 	}
-	if err := r.repo.UpdateCU(ctx, row); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.ErrCUNotFound
-		}
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
 		return err
 	}
-	nodeUpdates := map[string]any{
-		"display_name": cu.DisplayName,
-		"version":      gorm.Expr("version + 1"),
-		"updated_at":   gorm.Expr("NOW()"),
-	}
-	if cu.Description != nil {
-		nodeUpdates["description"] = cu.Description
-	} else {
-		nodeUpdates["description"] = nil
-	}
-	if cu.SubType != nil {
-		nodeUpdates["sub_type"] = cu.SubType
-	} else {
-		nodeUpdates["sub_type"] = nil
-	}
-	if err := r.nodeRepo.UpdateNodeFields(ctx, cu.TenantID, cu.ID, nodeUpdates); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.ErrCUNotFound
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.UpdateCUTx(ctx, tx, row); err != nil {
+			return err
 		}
-		return err
+		nodeUpdates := map[string]any{
+			"display_name": cu.DisplayName,
+			"version":      gorm.Expr("version + 1"),
+			"updated_at":   gorm.Expr("NOW()"),
+		}
+		if cu.Description != nil {
+			nodeUpdates["description"] = cu.Description
+		} else {
+			nodeUpdates["description"] = nil
+		}
+		if cu.SubType != nil {
+			nodeUpdates["sub_type"] = cu.SubType
+		} else {
+			nodeUpdates["sub_type"] = nil
+		}
+		if err := r.nodeRepo.UpdateNodeFieldsTx(ctx, tx, cu.TenantID, cu.ID, nodeUpdates); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.ErrCUNotFound
 	}
-	return nil
+	return err
 }
 
 // BatchDelete soft-deletes CU nodes and hard-deletes cus extension rows in one
@@ -118,14 +128,10 @@ func (r *CURepositoryPostgres) BatchDelete(ctx context.Context, tenantID string,
 		return nil
 	}
 	return r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
-		if err := tx.WithContext(ctx).
-			Where("tenant_id = ? AND id IN ?", tenantID, ids).
-			Delete(&postgres.NodeModel{}).Error; err != nil {
+		if err := r.nodeRepo.BatchSoftDeleteNodesTx(ctx, tx, tenantID, ids); err != nil {
 			return err
 		}
-		return tx.WithContext(ctx).
-			Where("tenant_id = ? AND node_id IN ?", tenantID, ids).
-			Delete(&postgres.CUModel{}).Error
+		return r.repo.BatchDeleteCUTx(ctx, tx, tenantID, ids)
 	})
 }
 

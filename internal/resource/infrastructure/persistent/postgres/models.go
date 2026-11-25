@@ -154,3 +154,23 @@ type JobModel struct {
 }
 
 func (JobModel) TableName() string { return "import_jobs" }
+
+// OutboxEventModel is the GORM representation of the resource_event_outbox
+// table. Rows are inserted in the same transaction as the business write and
+// later published to Kafka by the OutboxRelay (transactional outbox pattern).
+type OutboxEventModel struct {
+	ID            string     `gorm:"column:id;primaryKey;type:uuid"`
+	TenantID      string     `gorm:"column:tenant_id;not null"`
+	EventType     string     `gorm:"column:event_type;not null"`
+	ResourceID    string     `gorm:"column:resource_id;not null;default:''"`
+	Payload       []byte     `gorm:"column:payload;type:jsonb;not null"`
+	Status        string     `gorm:"column:status;not null;default:'pending'"`
+	Attempts      int        `gorm:"column:attempts;not null;default:0"`
+	NextAttemptAt time.Time  `gorm:"column:next_attempt_at;not null"`
+	LastError     string     `gorm:"column:last_error;not null;default:''"`
+	ClaimedAt     *time.Time `gorm:"column:claimed_at"`
+	CreatedAt     time.Time  `gorm:"column:created_at;autoCreateTime"`
+	PublishedAt   *time.Time `gorm:"column:published_at"`
+}
+
+func (OutboxEventModel) TableName() string { return "resource_event_outbox" }

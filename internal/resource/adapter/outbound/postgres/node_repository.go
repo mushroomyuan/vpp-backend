@@ -203,15 +203,24 @@ func nodeListPageResult(nodes []*model.Node) *port.PageResult[*model.Node] {
 	}
 }
 
-func (r *NodeRepositoryPostgres) UpdateDisplayName(ctx context.Context, tenantID, id string, newName string) error {
+func (r *NodeRepositoryPostgres) UpdateDisplayName(ctx context.Context, tenantID, id string, newName string, events ...port.ResourceEvent) error {
 	newName = strings.TrimSpace(newName)
 	if newName == "" {
 		return errors.New("display name cannot be empty")
 	}
-	err := r.repo.UpdateNodeFields(ctx, tenantID, id, map[string]any{
-		"display_name": newName,
-		"version":      gorm.Expr("version + 1"),
-		"updated_at":   gorm.Expr("NOW()"),
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	err = r.repo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.UpdateNodeFieldsTx(ctx, tx, tenantID, id, map[string]any{
+			"display_name": newName,
+			"version":      gorm.Expr("version + 1"),
+			"updated_at":   gorm.Expr("NOW()"),
+		}); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.ErrNodeNotFound
@@ -219,11 +228,20 @@ func (r *NodeRepositoryPostgres) UpdateDisplayName(ctx context.Context, tenantID
 	return err
 }
 
-func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus) error {
-	err := r.repo.UpdateNodeFields(ctx, tenantID, id, map[string]any{
-		"lifecycle_status": string(status),
-		"version":          gorm.Expr("version + 1"),
-		"updated_at":       gorm.Expr("NOW()"),
+func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, events ...port.ResourceEvent) error {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	err = r.repo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.UpdateNodeFieldsTx(ctx, tx, tenantID, id, map[string]any{
+			"lifecycle_status": string(status),
+			"version":          gorm.Expr("version + 1"),
+			"updated_at":       gorm.Expr("NOW()"),
+		}); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.ErrNodeNotFound
@@ -231,15 +249,24 @@ func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id 
 	return err
 }
 
-func (r *NodeRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string) error {
-	err := r.repo.SoftDeleteNode(ctx, tenantID, id)
+func (r *NodeRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string, events ...port.ResourceEvent) error {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	err = r.repo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.SoftDeleteNodeTx(ctx, tx, tenantID, id); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
+	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.ErrNodeNotFound
 	}
 	return err
 }
 
-func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID, rootID string) error {
+func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID, rootID string, events ...port.ResourceEvent) error {
 	root, err := r.getNodeRow(ctx, tenantID, rootID)
 	if err != nil {
 		return err
@@ -248,7 +275,16 @@ func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID
 	if basePath == "" {
 		basePath = root.ID
 	}
-	return r.repo.SoftDeleteSubtree(ctx, tenantID, rootID, basePath)
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	return r.repo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.SoftDeleteSubtreeTx(ctx, tx, tenantID, rootID, basePath); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
+	})
 }
 
 func (r *NodeRepositoryPostgres) getNodeRow(ctx context.Context, tenantID, id string) (*postgres.NodeModel, error) {

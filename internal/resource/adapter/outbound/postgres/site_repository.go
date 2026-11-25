@@ -11,7 +11,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres"
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres/builder"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type SiteRepositoryPostgres struct {
@@ -28,8 +27,12 @@ func NewSiteRepositoryPostgres(siteRepo *postgres.SiteRepository, nodeRepo *post
 
 var _ port.SiteRepository = (*SiteRepositoryPostgres)(nil)
 
-func (r *SiteRepositoryPostgres) Create(ctx context.Context, s *model.Site) (*model.Site, error) {
-	err := r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+func (r *SiteRepositoryPostgres) Create(ctx context.Context, s *model.Site, events ...port.ResourceEvent) (*model.Site, error) {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
 		if err := prepareNodePathDepthForInsert(ctx, tx, r.nodeRepo, &s.Node); err != nil {
 			return err
 		}
@@ -37,14 +40,17 @@ func (r *SiteRepositoryPostgres) Create(ctx context.Context, s *model.Site) (*mo
 		if err != nil {
 			return err
 		}
-		if err := tx.WithContext(ctx).Clauses(clause.Returning{}).Create(nm).Error; err != nil {
+		if err := r.nodeRepo.CreateNodeTx(ctx, tx, nm); err != nil {
 			return err
 		}
 		srow, err := SiteDomainToDB(s)
 		if err != nil {
 			return err
 		}
-		return tx.WithContext(ctx).Clauses(clause.Returning{}).Create(srow).Error
+		if err := r.siteRepo.CreateSiteTx(ctx, tx, srow); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 	})
 	if err != nil {
 		return nil, err
@@ -52,34 +58,38 @@ func (r *SiteRepositoryPostgres) Create(ctx context.Context, s *model.Site) (*mo
 	return r.FindByID(ctx, s.TenantID, s.ID)
 }
 
-func (r *SiteRepositoryPostgres) Update(ctx context.Context, s *model.Site) error {
+func (r *SiteRepositoryPostgres) Update(ctx context.Context, s *model.Site, events ...port.ResourceEvent) error {
 	row, err := SiteDomainToDB(s)
 	if err != nil {
 		return err
 	}
-	if err := r.siteRepo.UpdateSite(ctx, row); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.ErrSiteNotFound
-		}
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
 		return err
 	}
-	nodeUpdates := map[string]any{
-		"display_name": s.DisplayName,
-		"version":      gorm.Expr("version + 1"),
-		"updated_at":   gorm.Expr("NOW()"),
-	}
-	if s.Description != nil {
-		nodeUpdates["description"] = s.Description
-	} else {
-		nodeUpdates["description"] = nil
-	}
-	if err := r.nodeRepo.UpdateNodeFields(ctx, s.TenantID, s.ID, nodeUpdates); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.ErrSiteNotFound
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.siteRepo.UpdateSiteTx(ctx, tx, row); err != nil {
+			return err
 		}
-		return err
+		nodeUpdates := map[string]any{
+			"display_name": s.DisplayName,
+			"version":      gorm.Expr("version + 1"),
+			"updated_at":   gorm.Expr("NOW()"),
+		}
+		if s.Description != nil {
+			nodeUpdates["description"] = s.Description
+		} else {
+			nodeUpdates["description"] = nil
+		}
+		if err := r.nodeRepo.UpdateNodeFieldsTx(ctx, tx, s.TenantID, s.ID, nodeUpdates); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.ErrSiteNotFound
 	}
-	return nil
+	return err
 }
 
 func (r *SiteRepositoryPostgres) FindByID(ctx context.Context, tenantID, id string) (*model.Site, error) {

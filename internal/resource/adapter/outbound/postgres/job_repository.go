@@ -47,6 +47,10 @@ func (r *JobRepositoryPostgres) ClaimPending(ctx context.Context) (*model.Job, e
 	return jobDBToDomain(row), nil
 }
 
-func (r *JobRepositoryPostgres) Save(ctx context.Context, job *model.Job) error {
-	return r.repo.SaveJob(ctx, jobDomainToDB(job))
+func (r *JobRepositoryPostgres) Save(ctx context.Context, job *model.Job, events ...port.ResourceEvent) error {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	return r.repo.SaveJob(ctx, jobDomainToDB(job), outboxRows...)
 }

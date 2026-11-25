@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
+	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
 
 type stubJobRepo struct {
@@ -35,7 +36,7 @@ func (r *stubJobRepo) ClaimPending(context.Context) (*model.Job, error) {
 	return r.claimJob, nil
 }
 
-func (r *stubJobRepo) Save(_ context.Context, job *model.Job) error {
+func (r *stubJobRepo) Save(_ context.Context, job *model.Job, _ ...port.ResourceEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.saveErr != nil {

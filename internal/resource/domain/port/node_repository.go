@@ -32,13 +32,14 @@ type NodeRepository interface {
 	GetAncestors(ctx context.Context, tenantID, id string) (*PageResult[*model.Node], error)
 
 	// === 4. 通用元数据修改 (不涉及子表的操作) ===
-	UpdateDisplayName(ctx context.Context, tenantID, id string, newName string) error
-	UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus) error
+	// 携带的 outbox 事件与业务写入在同一事务中落库
+	UpdateDisplayName(ctx context.Context, tenantID, id string, newName string, events ...ResourceEvent) error
+	UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, events ...ResourceEvent) error
 
 	// === 5. 物理层面的原子删除 ===
 	// 软删除单个节点
-	SoftDelete(ctx context.Context, tenantID, id string) error
+	SoftDelete(ctx context.Context, tenantID, id string, events ...ResourceEvent) error
 
 	// 递归软删除整棵子树 (这是 NodeRepo 的威力所在)
-	SoftDeleteSubtree(ctx context.Context, tenantID, rootID string) error
+	SoftDeleteSubtree(ctx context.Context, tenantID, rootID string, events ...ResourceEvent) error
 }

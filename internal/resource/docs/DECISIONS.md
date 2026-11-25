@@ -112,7 +112,6 @@ RETURNING *
 ---
 
 ## ADR-006 · SoftDelete 不级联（待最终决策）
-
 **状态：** ⚠️ 待定
 
 **背景：** 当 `SoftDelete` 一个 Site 时，其下的 Resource、CU、Point 应如何处理？
@@ -125,6 +124,25 @@ RETURNING *
 - C. 保持现状，由上层（调度服务）决定级联删除顺序
 
 **影响文件：** `application/command/delete_site.go`，需在此决策后补充逻辑。
+
+---
+
+## ADR-007 · Adapter 写路径必须经由 Infrastructure 的 Tx 变体方法
+
+**状态：** 已采纳（2026-11-25）
+
+**背景：** 审查发现 infra 层 14 个写路径方法（`CreateCU`、`CreateAsset`、`CreateSite`、`CreateNode` 等）从未被调用——adapter 的 `Create`/`BatchDelete` 需要跨表事务（node 行 + 扩展行 + outbox），而这些方法不接受外部 `tx`，作者遂在 `RunInTx` 回调里写裸 GORM，导致分层被绕过、死代码误导读者。
+
+**决策：** 保留 adapter → infrastructure 两层结构，约定：
+- infra 写方法一律为 Tx 变体形式 `XxxTx(ctx, tx, ...)`（`tx == nil` 直连连接池）；
+- adapter 负责事务编排（`RunInTx`），事务内禁止裸 GORM，只能调用 infra 方法。
+
+**取舍：**
+- ✅ 分层恢复完整，SQL 知识单点化，写路径日志（`WhenDB`）真正生效
+- ✅ 消除 14 个死方法
+- ❌ infra 方法签名统一带 `tx` 参数，略微啰嗦
+
+**详细记录：** 见 `../ADAPTER_INFRA_BOUNDARY.md`
 
 ---
 

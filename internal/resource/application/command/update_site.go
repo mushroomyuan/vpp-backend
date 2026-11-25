@@ -3,11 +3,8 @@ package command
 import (
 	"context"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
-	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
@@ -23,20 +20,18 @@ type UpdateSite struct {
 type UpdateSiteHandler decorator.CommandHandler[UpdateSite, struct{}]
 
 type updateSiteHandler struct {
-	siteRepo  port.SiteRepository
-	publisher port.ResourceEventPublisher
+	siteRepo port.SiteRepository
 }
 
 func NewUpdateSiteHandler(
 	siteRepo port.SiteRepository,
 	metricClient decorator.MetricsClient,
-	publisher port.ResourceEventPublisher,
 ) UpdateSiteHandler {
 	if siteRepo == nil {
 		panic("NewUpdateSiteHandler parameter siteRepo is nil")
 	}
 	return decorator.ApplyCommandDecorators[UpdateSite, struct{}](
-		updateSiteHandler{siteRepo: siteRepo, publisher: publisher},
+		updateSiteHandler{siteRepo: siteRepo},
 		metricClient,
 	)
 }
@@ -59,27 +54,19 @@ func (h updateSiteHandler) Handle(ctx context.Context, cmd UpdateSite) (struct{}
 	}
 	site.SetLocation(loc)
 
-	if err = h.siteRepo.Update(ctx, site); err != nil {
+	// The event row is inserted in the same transaction as the site write;
+	// the OutboxRelay publishes it to Kafka asynchronously.
+	if err = h.siteRepo.Update(ctx, site, port.ResourceEvent{
+		EventType:  platEvent.TypeSiteUpdated,
+		TenantID:   cmd.TenantID,
+		ResourceID: cmd.ID,
+		Payload: platEvent.SiteUpdatedPayload{
+			SiteID:   cmd.ID,
+			TenantID: cmd.TenantID,
+			Name:     cmd.Name,
+		},
+	}); err != nil {
 		return struct{}{}, err
-	}
-
-	if h.publisher != nil {
-		if pubErr := h.publisher.Publish(ctx, port.ResourceEvent{
-			EventType:  platEvent.TypeSiteUpdated,
-			TenantID:   cmd.TenantID,
-			ResourceID: cmd.ID,
-			Payload: platEvent.SiteUpdatedPayload{
-				SiteID:   cmd.ID,
-				TenantID: cmd.TenantID,
-				Name:     cmd.Name,
-			},
-		}); pubErr != nil {
-			logging.Warnf(ctx, logrus.Fields{
-				"tenant_id":   cmd.TenantID,
-				"resource_id": cmd.ID,
-				"error":       pubErr.Error(),
-			}, "failed to publish site updated event")
-		}
 	}
 
 	return struct{}{}, nil

@@ -7,8 +7,10 @@ import (
 )
 
 type SiteRepository interface {
-	Create(ctx context.Context, s *model.Site) (*model.Site, error)
-	Update(ctx context.Context, s *model.Site) error
+	// Create persists the site; any outbox events passed in are appended in
+	// the same transaction as the business write.
+	Create(ctx context.Context, s *model.Site, events ...ResourceEvent) (*model.Site, error)
+	Update(ctx context.Context, s *model.Site, events ...ResourceEvent) error
 
 	FindByID(ctx context.Context, tenantID, id string) (*model.Site, error)
 	List(ctx context.Context, filter SiteFilter) (*PageResult[*model.Site], error)

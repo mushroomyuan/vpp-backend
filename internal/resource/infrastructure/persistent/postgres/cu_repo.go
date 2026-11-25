@@ -17,22 +17,18 @@ func NewCURepository(pg *Postgres) *CURepository {
 	return &CURepository{pg: pg}
 }
 
-func (r *CURepository) CreateCU(ctx context.Context, m *CUModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "CURepository.CreateCU", m)
+// CreateCUTx inserts a CU extension row; pass a nil tx to run against the
+// pool DB directly.
+func (r *CURepository) CreateCUTx(ctx context.Context, tx *gorm.DB, m *CUModel) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "CURepository.CreateCUTx", m)
 	defer func() { deferLog(m, &err) }()
-	return r.pg.DB().WithContext(ctx).Clauses(clause.Returning{}).Create(m).Error
+	return r.pg.UseTransaction(tx).WithContext(ctx).Clauses(clause.Returning{}).Create(m).Error
 }
 
-func (r *CURepository) BatchCreateCU(ctx context.Context, ms []*CUModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "CURepository.BatchCreateCU", ms)
-	defer func() { deferLog(nil, &err) }()
-	return r.pg.DB().WithContext(ctx).CreateInBatches(ms, 500).Error
-}
-
-func (r *CURepository) UpdateCU(ctx context.Context, m *CUModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "CURepository.UpdateCU", m)
-	defer func() { deferLog(nil, &err) }()
-	result := r.pg.DB().WithContext(ctx).
+// UpdateCUTx is the transactional variant of UpdateCU; pass a nil tx to run
+// against the pool DB directly.
+func (r *CURepository) UpdateCUTx(ctx context.Context, tx *gorm.DB, m *CUModel) error {
+	result := r.pg.UseTransaction(tx).WithContext(ctx).
 		Model(&CUModel{}).
 		Where("node_id = ? AND tenant_id = ?", m.NodeID, m.TenantID).
 		Updates(map[string]any{
@@ -79,28 +75,15 @@ func (r *CURepository) ListCUs(ctx context.Context, query *builder.CU) (results 
 	return
 }
 
-func (r *CURepository) SoftDeleteCU(ctx context.Context, query *builder.CU) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "CURepository.SoftDeleteCU", query)
-	defer func() { deferLog(nil, &err) }()
-	result := query.Fill(r.pg.DB().WithContext(ctx), false).Delete(&CUModel{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-// BatchDeleteCU deletes extension rows for the given CU node ids scoped by tenant.
-func (r *CURepository) BatchDeleteCU(ctx context.Context, tenantID string, nodeIDs []string) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "CURepository.BatchDeleteCU", nodeIDs)
+// BatchDeleteCUTx deletes extension rows for the given CU node ids scoped by
+// tenant; pass a nil tx to run against the pool DB directly.
+func (r *CURepository) BatchDeleteCUTx(ctx context.Context, tx *gorm.DB, tenantID string, nodeIDs []string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "CURepository.BatchDeleteCUTx", nodeIDs)
 	defer func() { deferLog(nil, &err) }()
 	if len(nodeIDs) == 0 {
 		return nil
 	}
-	return r.pg.DB().WithContext(ctx).
-		Model(&CUModel{}).
+	return r.pg.UseTransaction(tx).WithContext(ctx).
 		Where("node_id IN ? AND tenant_id = ?", nodeIDs, tenantID).
 		Delete(&CUModel{}).Error
 }

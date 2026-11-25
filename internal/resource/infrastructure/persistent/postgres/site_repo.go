@@ -17,16 +17,18 @@ func NewSiteRepository(pg *Postgres) *SiteRepository {
 	return &SiteRepository{pg: pg}
 }
 
-func (r *SiteRepository) CreateSite(ctx context.Context, s *SiteModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "SiteRepository.CreateSite", s)
+// CreateSiteTx inserts a site extension row; pass a nil tx to run against the
+// pool DB directly.
+func (r *SiteRepository) CreateSiteTx(ctx context.Context, tx *gorm.DB, s *SiteModel) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "SiteRepository.CreateSiteTx", s)
 	defer func() { deferLog(s, &err) }()
-	return r.pg.DB().WithContext(ctx).Clauses(clause.Returning{}).Create(s).Error
+	return r.pg.UseTransaction(tx).WithContext(ctx).Clauses(clause.Returning{}).Create(s).Error
 }
 
-func (r *SiteRepository) UpdateSite(ctx context.Context, s *SiteModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "SiteRepository.UpdateSite", s)
-	defer func() { deferLog(nil, &err) }()
-	result := r.pg.DB().WithContext(ctx).
+// UpdateSiteTx is the transactional variant of UpdateSite; pass a nil tx to
+// run against the pool DB directly.
+func (r *SiteRepository) UpdateSiteTx(ctx context.Context, tx *gorm.DB, s *SiteModel) error {
+	result := r.pg.UseTransaction(tx).WithContext(ctx).
 		Model(&SiteModel{}).
 		Where("node_id = ? AND tenant_id = ?", s.NodeID, s.TenantID).
 		Updates(map[string]any{

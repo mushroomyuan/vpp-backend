@@ -22,7 +22,10 @@ type ResourceOptions struct {
 	ServiceName  string        `mapstructure:"service-name"`
 	ConsulAddr   string        `mapstructure:"consul-addr"`
 	PollInterval time.Duration `mapstructure:"worker-poll-interval"`
-	Auth         AuthOptions   `mapstructure:"auth"`
+	// OutboxPollInterval / OutboxBatchSize tune the transactional-outbox relay.
+	OutboxPollInterval time.Duration `mapstructure:"outbox-poll-interval"`
+	OutboxBatchSize    int           `mapstructure:"outbox-batch-size"`
+	Auth               AuthOptions   `mapstructure:"auth"`
 }
 
 // AuthOptions configures HTTP identity middleware (APISIX X-Userinfo / Casdoor).
@@ -98,11 +101,13 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Resource: ResourceOptions{
-			GRPCAddr:     ":9090",
-			HTTPAddr:     ":8080",
-			MetricsAddr:  ":9091",
-			ServiceName:  "vpp-resource",
-			PollInterval: 5 * time.Second,
+			GRPCAddr:           ":9090",
+			HTTPAddr:           ":8080",
+			MetricsAddr:        ":9091",
+			ServiceName:        "vpp-resource",
+			PollInterval:       5 * time.Second,
+			OutboxPollInterval: 1 * time.Second,
+			OutboxBatchSize:    100,
 		},
 		Database: DatabaseOptions{
 			Driver:                 "postgres",

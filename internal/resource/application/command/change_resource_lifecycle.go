@@ -4,11 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
-	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
@@ -22,20 +19,18 @@ type ChangeResourceLifecycle struct {
 type ChangeResourceLifecycleHandler decorator.CommandHandler[ChangeResourceLifecycle, struct{}]
 
 type changeResourceLifecycleHandler struct {
-	nodes     port.NodeRepository
-	publisher port.ResourceEventPublisher
+	nodes port.NodeRepository
 }
 
 func NewChangeResourceLifecycleHandler(
 	nodes port.NodeRepository,
 	metricClient decorator.MetricsClient,
-	publisher port.ResourceEventPublisher,
 ) ChangeResourceLifecycleHandler {
 	if nodes == nil {
 		panic("NewChangeResourceLifecycleHandler parameter nodes is nil")
 	}
 	return decorator.ApplyCommandDecorators[ChangeResourceLifecycle, struct{}](
-		changeResourceLifecycleHandler{nodes: nodes, publisher: publisher},
+		changeResourceLifecycleHandler{nodes: nodes},
 		metricClient,
 	)
 }
@@ -44,27 +39,19 @@ func (h changeResourceLifecycleHandler) Handle(ctx context.Context, cmd ChangeRe
 	tenantID := strings.TrimSpace(cmd.TenantID)
 	resourceID := strings.TrimSpace(cmd.ResourceID)
 
-	if err := h.nodes.UpdateStatus(ctx, tenantID, resourceID, cmd.Status); err != nil {
-		return struct{}{}, err
-	}
-
-	if h.publisher != nil {
-		if pubErr := h.publisher.Publish(ctx, port.ResourceEvent{
-			EventType:  platEvent.TypeLifecycleChanged,
-			TenantID:   tenantID,
+	// The event row is inserted in the same transaction as the status change;
+	// the OutboxRelay publishes it to Kafka asynchronously.
+	if err := h.nodes.UpdateStatus(ctx, tenantID, resourceID, cmd.Status, port.ResourceEvent{
+		EventType:  platEvent.TypeLifecycleChanged,
+		TenantID:   tenantID,
+		ResourceID: resourceID,
+		Payload: platEvent.LifecycleChangedPayload{
 			ResourceID: resourceID,
-			Payload: platEvent.LifecycleChangedPayload{
-				ResourceID: resourceID,
-				TenantID:   tenantID,
-				Status:     string(cmd.Status),
-			},
-		}); pubErr != nil {
-			logging.Warnf(ctx, logrus.Fields{
-				"tenant_id":   tenantID,
-				"resource_id": resourceID,
-				"error":       pubErr.Error(),
-			}, "failed to publish lifecycle changed event")
-		}
+			TenantID:   tenantID,
+			Status:     string(cmd.Status),
+		},
+	}); err != nil {
+		return struct{}{}, err
 	}
 
 	return struct{}{}, nil

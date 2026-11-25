@@ -81,6 +81,8 @@ type Queries struct {
 type Workers struct {
 	ImportWorker *worker.ImportWorker
 	Executors    worker.ExecutorRegistry
+	// OutboxRelay is nil when Dependencies.OutboxRepo is not wired (tests).
+	OutboxRelay *worker.OutboxRelay
 }
 
 type Dependencies struct {
@@ -97,11 +99,19 @@ type Dependencies struct {
 	// Cross-cutting
 	Metrics decorator.MetricsClient
 
-	// Worker
+	// Workers
 	ImportWorkerConfig worker.ImportWorkerConfig
+	OutboxRelayConfig  worker.OutboxRelayConfig
 
-	// Event bus — nil-safe: when not set, all Publish calls are no-ops inside handlers.
+	// Event bus — consumed only by the OutboxRelay; handlers no longer publish
+	// directly, they append outbox rows inside the business transaction.
+	// Nil-safe: when not set, the relay is not started.
 	EventPublisher port.ResourceEventPublisher
+
+	// OutboxRepo is the drain side of the transactional outbox. When nil (unit
+	// tests with stub repos), no relay is created; outbox rows simply
+	// accumulate and can be drained later.
+	OutboxRepo port.OutboxRepository
 }
 
 func NewApplication(deps Dependencies) Application {
@@ -115,42 +125,45 @@ func NewApplication(deps Dependencies) Application {
 		panic("NewApplication: ScopeRepo is required")
 	}
 
-	pub := deps.EventPublisher // may be nil; handlers guard with nil check
-
 	workerRegistry := worker.ExecutorRegistry{
-		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetAsset}: executors.NewAssetImportExecutor(deps.AssetRepo, deps.JobRepo, pub),
-		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetCU}:    executors.NewCUImportExecutor(deps.CURepo, deps.JobRepo, pub),
-		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetPoint}: executors.NewPointImportExecutor(deps.PointRepo, deps.JobRepo, pub),
+		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetAsset}: executors.NewAssetImportExecutor(deps.AssetRepo, deps.JobRepo),
+		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetCU}:    executors.NewCUImportExecutor(deps.CURepo, deps.JobRepo),
+		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetPoint}: executors.NewPointImportExecutor(deps.PointRepo, deps.JobRepo),
 		model.JobKind{Operation: model.JobOperationDelete, Target: model.JobTargetPoint}: executors.NewPointDeleteExecutor(deps.PointRepo, deps.JobRepo),
+	}
+
+	var outboxRelay *worker.OutboxRelay
+	if deps.OutboxRepo != nil && deps.EventPublisher != nil {
+		outboxRelay = worker.NewOutboxRelay(deps.OutboxRepo, deps.EventPublisher, deps.OutboxRelayConfig)
 	}
 
 	return Application{
 		Commands: Commands{
 			// Site
-			CreateSite: command.NewCreateSiteHandler(deps.SiteRepo, deps.Metrics, pub),
-			UpdateSite: command.NewUpdateSiteHandler(deps.SiteRepo, deps.Metrics, pub),
+			CreateSite: command.NewCreateSiteHandler(deps.SiteRepo, deps.Metrics),
+			UpdateSite: command.NewUpdateSiteHandler(deps.SiteRepo, deps.Metrics),
 
 			// Asset
-			CreateAsset: command.NewCreateAssetHandler(deps.AssetRepo, deps.Metrics, pub),
-			UpdateAsset: command.NewUpdateAssetHandler(deps.AssetRepo, deps.Metrics, pub),
+			CreateAsset: command.NewCreateAssetHandler(deps.AssetRepo, deps.Metrics),
+			UpdateAsset: command.NewUpdateAssetHandler(deps.AssetRepo, deps.Metrics),
 			// Node
-			DeleteResource:          command.NewDeleteResourceHandler(deps.NodeRepo, deps.Metrics, pub),
+			DeleteResource:          command.NewDeleteResourceHandler(deps.NodeRepo, deps.Metrics),
 			MoveResource:            command.NewMoveResourceHandler(deps.NodeRepo, deps.Metrics),
 			BatchMoveResources:      command.NewBatchMoveResourcesHandler(deps.NodeRepo, deps.Metrics),
-			RenameResource:          command.NewRenameResourceHandler(deps.NodeRepo, deps.Metrics, pub),
-			ChangeResourceLifecycle: command.NewChangeResourceLifecycleHandler(deps.NodeRepo, deps.Metrics, pub),
+			RenameResource:          command.NewRenameResourceHandler(deps.NodeRepo, deps.Metrics),
+			ChangeResourceLifecycle: command.NewChangeResourceLifecycleHandler(deps.NodeRepo, deps.Metrics),
 
 			// CU
-			CreateCU:           command.NewCreateCUHandler(deps.CURepo, deps.NodeRepo, deps.Metrics, pub),
-			UpdateCU:           command.NewUpdateCUHandler(deps.CURepo, deps.NodeRepo, deps.Metrics, pub),
+			CreateCU:           command.NewCreateCUHandler(deps.CURepo, deps.NodeRepo, deps.Metrics),
+			UpdateCU:           command.NewUpdateCUHandler(deps.CURepo, deps.NodeRepo, deps.Metrics),
 			CreateCUCapability: command.NewCreateCUCapabilityHandler(deps.CUCapabilityRepo, deps.CURepo, deps.Metrics),
 			UpdateCUCapability: command.NewUpdateCUCapabilityHandler(deps.CUCapabilityRepo, deps.Metrics),
 			DeleteCUCapability: command.NewDeleteCUCapabilityHandler(deps.CUCapabilityRepo, deps.Metrics),
 
 			// Point
-			CreatePoint: command.NewCreatePointHandler(deps.PointRepo, deps.NodeRepo, deps.Metrics, pub),
-			UpdatePoint: command.NewUpdatePointHandler(deps.PointRepo, deps.Metrics, pub),
-			DeletePoint: command.NewDeletePointHandler(deps.PointRepo, deps.Metrics, pub),
+			CreatePoint: command.NewCreatePointHandler(deps.PointRepo, deps.NodeRepo, deps.Metrics),
+			UpdatePoint: command.NewUpdatePointHandler(deps.PointRepo, deps.Metrics),
+			DeletePoint: command.NewDeletePointHandler(deps.PointRepo, deps.Metrics),
 
 			// Job
 			SubmitBatchImport: command.NewSubmitBatchImportHandler(deps.JobRepo, deps.Metrics),
@@ -187,6 +200,7 @@ func NewApplication(deps Dependencies) Application {
 		Workers: Workers{
 			Executors:    workerRegistry,
 			ImportWorker: worker.NewImportWorker(deps.JobRepo, workerRegistry, deps.ImportWorkerConfig),
+			OutboxRelay:  outboxRelay,
 		},
 	}
 }

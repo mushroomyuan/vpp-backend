@@ -15,6 +15,12 @@ resource:
   # Empty: skip Consul. Discovery is YAML / K8s Service DNS.
   consul-addr: ""
 
+  # ImportWorker 轮询间隔
+  worker-poll-interval: 5s
+  # Transactional outbox relay：事件行的认领间隔与单批大小
+  outbox-poll-interval: 1s
+  outbox-batch-size: 100
+
   # When true (recommended behind APISIX): require X-Userinfo, enforce tenant + authz.
   # When false: auth bypass for local direct :8082 debugging (do not trust client-forged headers).
   auth:

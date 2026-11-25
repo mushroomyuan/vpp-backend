@@ -17,22 +17,18 @@ func NewAssetRepository(pg *Postgres) *AssetRepository {
 	return &AssetRepository{pg: pg}
 }
 
-func (r *AssetRepository) CreateAsset(ctx context.Context, m *AssetModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "AssetRepository.CreateAsset", m)
+// CreateAssetTx inserts an asset extension row; pass a nil tx to run against
+// the pool DB directly.
+func (r *AssetRepository) CreateAssetTx(ctx context.Context, tx *gorm.DB, m *AssetModel) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "AssetRepository.CreateAssetTx", m)
 	defer func() { deferLog(m, &err) }()
-	return r.pg.DB().WithContext(ctx).Clauses(clause.Returning{}).Create(m).Error
+	return r.pg.UseTransaction(tx).WithContext(ctx).Clauses(clause.Returning{}).Create(m).Error
 }
 
-func (r *AssetRepository) BatchCreateAsset(ctx context.Context, ms []*AssetModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "AssetRepository.BatchCreateAsset", ms)
-	defer func() { deferLog(nil, &err) }()
-	return r.pg.DB().WithContext(ctx).CreateInBatches(ms, 500).Error
-}
-
-func (r *AssetRepository) UpdateAsset(ctx context.Context, m *AssetModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "AssetRepository.UpdateAsset", m)
-	defer func() { deferLog(nil, &err) }()
-	result := r.pg.DB().WithContext(ctx).
+// UpdateAssetTx is the transactional variant of UpdateAsset; pass a nil tx to
+// run against the pool DB directly.
+func (r *AssetRepository) UpdateAssetTx(ctx context.Context, tx *gorm.DB, m *AssetModel) error {
+	result := r.pg.UseTransaction(tx).WithContext(ctx).
 		Model(&AssetModel{}).
 		Where("node_id = ? AND tenant_id = ?", m.NodeID, m.TenantID).
 		Updates(map[string]any{
@@ -80,29 +76,15 @@ func (r *AssetRepository) ListAssets(ctx context.Context, query *builder.Asset) 
 	return
 }
 
-func (r *AssetRepository) DeleteAsset(ctx context.Context, query *builder.Asset) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "AssetRepository.DeleteAsset", query)
-	defer func() { deferLog(nil, &err) }()
-	result := query.Fill(r.pg.DB().WithContext(ctx)).Delete(&AssetModel{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-func (r *AssetRepository) SoftDeleteAsset(ctx context.Context, query *builder.Asset) (err error) {
-	return r.DeleteAsset(ctx, query)
-}
-
-func (r *AssetRepository) BatchDeleteAsset(ctx context.Context, tenantID string, nodeIDs []string) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "AssetRepository.BatchDeleteAsset", nodeIDs)
+// BatchDeleteAssetTx deletes extension rows for the given asset node ids
+// scoped by tenant; pass a nil tx to run against the pool DB directly.
+func (r *AssetRepository) BatchDeleteAssetTx(ctx context.Context, tx *gorm.DB, tenantID string, nodeIDs []string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "AssetRepository.BatchDeleteAssetTx", nodeIDs)
 	defer func() { deferLog(nil, &err) }()
 	if len(nodeIDs) == 0 {
 		return nil
 	}
-	q := builder.NewAsset().TenantID(tenantID).IDs(nodeIDs...)
-	return q.Fill(r.pg.DB().WithContext(ctx)).Delete(&AssetModel{}).Error
+	return r.pg.UseTransaction(tx).WithContext(ctx).
+		Where("tenant_id = ? AND node_id IN ?", tenantID, nodeIDs).
+		Delete(&AssetModel{}).Error
 }

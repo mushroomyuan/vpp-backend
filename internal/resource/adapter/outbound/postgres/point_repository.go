@@ -26,7 +26,7 @@ func NewPointRepositoryPostgres(repo *postgres.PointRepository, nodeRepo *postgr
 
 var _ port.PointRepository = (*PointRepositoryPostgres)(nil)
 
-func (r *PointRepositoryPostgres) Create(ctx context.Context, p *model.Point) (*model.Point, error) {
+func (r *PointRepositoryPostgres) Create(ctx context.Context, p *model.Point, events ...port.ResourceEvent) (*model.Point, error) {
 	pcopy := *p
 	if pcopy.TenantID == "" {
 		tid, err := r.nodeRepo.TenantIDByNodeID(ctx, pcopy.AssetID)
@@ -39,7 +39,11 @@ func (r *PointRepositoryPostgres) Create(ctx context.Context, p *model.Point) (*
 	if err != nil {
 		return nil, err
 	}
-	if err := r.repo.CreatePoint(ctx, row); err != nil {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.repo.CreatePoint(ctx, row, outboxRows...); err != nil {
 		return nil, err
 	}
 	return PointDBToDomain(row)
@@ -65,12 +69,16 @@ func (r *PointRepositoryPostgres) BatchCreate(ctx context.Context, points []*mod
 	return r.repo.BatchCreatePoint(ctx, rows)
 }
 
-func (r *PointRepositoryPostgres) Update(ctx context.Context, p *model.Point) error {
+func (r *PointRepositoryPostgres) Update(ctx context.Context, p *model.Point, events ...port.ResourceEvent) error {
 	row, err := PointDomainToDB(p)
 	if err != nil {
 		return err
 	}
-	err = r.repo.UpdatePoint(ctx, row)
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	err = r.repo.UpdatePoint(ctx, row, outboxRows...)
 	if errors.Is(err, postgres.ErrOptimisticLock) {
 		return domain.ErrVersionConflict
 	}
@@ -131,12 +139,16 @@ func (r *PointRepositoryPostgres) List(ctx context.Context, f port.PointFilter) 
 	}, nil
 }
 
-func (r *PointRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string) error {
+func (r *PointRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string, events ...port.ResourceEvent) error {
 	q := builder.NewPoint().IDs(id)
 	if tenantID != "" {
 		q = q.TenantID(tenantID)
 	}
-	err := r.repo.SoftDeletePoint(ctx, q)
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	err = r.repo.SoftDeletePoint(ctx, q, outboxRows...)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return domain.ErrPointNotFound
 	}

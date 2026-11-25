@@ -7,9 +7,9 @@ import (
 )
 
 type AssetRepository interface {
-	Create(ctx context.Context, Asset *model.Asset) (*model.Asset, error)
+	Create(ctx context.Context, Asset *model.Asset, events ...ResourceEvent) (*model.Asset, error)
 	BatchCreate(ctx context.Context, Assets []*model.Asset) error
-	Update(ctx context.Context, Asset *model.Asset) error
+	Update(ctx context.Context, Asset *model.Asset, events ...ResourceEvent) error
 	FindByID(ctx context.Context, tenantID, id string) (*model.Asset, error)
 	List(ctx context.Context, f AssetFilter) (*PageResult[*model.Asset], error)
 

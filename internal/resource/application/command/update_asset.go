@@ -4,11 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
-	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
@@ -32,19 +29,17 @@ type UpdateAssetHandler decorator.CommandHandler[UpdateAsset, struct{}]
 
 type updateAssetHandler struct {
 	assetRepo port.AssetRepository
-	publisher port.ResourceEventPublisher
 }
 
 func NewUpdateAssetHandler(
 	assetRepo port.AssetRepository,
 	metricClient decorator.MetricsClient,
-	publisher port.ResourceEventPublisher,
 ) UpdateAssetHandler {
 	if assetRepo == nil {
 		panic("NewUpdateAssetHandler parameter assetRepo is nil")
 	}
 	return decorator.ApplyCommandDecorators[UpdateAsset, struct{}](
-		updateAssetHandler{assetRepo: assetRepo, publisher: publisher},
+		updateAssetHandler{assetRepo: assetRepo},
 		metricClient,
 	)
 }
@@ -89,27 +84,19 @@ func (h updateAssetHandler) Handle(ctx context.Context, cmd UpdateAsset) (struct
 		}
 	}
 
-	if err = h.assetRepo.Update(ctx, asset); err != nil {
+	// The event row is inserted in the same transaction as the asset write;
+	// the OutboxRelay publishes it to Kafka asynchronously.
+	if err = h.assetRepo.Update(ctx, asset, port.ResourceEvent{
+		EventType:  platEvent.TypeAssetUpdated,
+		TenantID:   cmd.TenantID,
+		ResourceID: cmd.ID,
+		Payload: platEvent.AssetUpdatedPayload{
+			AssetID:  cmd.ID,
+			TenantID: cmd.TenantID,
+			Name:     cmd.Name,
+		},
+	}); err != nil {
 		return struct{}{}, err
-	}
-
-	if h.publisher != nil {
-		if pubErr := h.publisher.Publish(ctx, port.ResourceEvent{
-			EventType:  platEvent.TypeAssetUpdated,
-			TenantID:   cmd.TenantID,
-			ResourceID: cmd.ID,
-			Payload: platEvent.AssetUpdatedPayload{
-				AssetID:  cmd.ID,
-				TenantID: cmd.TenantID,
-				Name:     cmd.Name,
-			},
-		}); pubErr != nil {
-			logging.Warnf(ctx, logrus.Fields{
-				"tenant_id":   cmd.TenantID,
-				"resource_id": cmd.ID,
-				"error":       pubErr.Error(),
-			}, "failed to publish asset updated event")
-		}
 	}
 
 	return struct{}{}, nil
