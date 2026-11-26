@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	"github.com/mushroomyuan/vpp-backend/resource/domain"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
@@ -137,6 +138,25 @@ func (r *PointRepositoryPostgres) List(ctx context.Context, f port.PointFilter) 
 		Offset:     f.Offset,
 		Limit:      f.Limit,
 	}, nil
+}
+
+func (r *PointRepositoryPostgres) ListActiveByCUIDs(ctx context.Context, tenantID string, cuIDs []string) ([]*model.Point, error) {
+	rows, err := r.repo.ListActivePointsByCUIDs(ctx, tenantID, cuIDs)
+	if err != nil {
+		return nil, err
+	}
+	points := make([]*model.Point, 0, len(rows))
+	for _, row := range rows {
+		points = append(points, &model.Point{
+			ID:       row.ID,
+			TenantID: row.TenantID,
+			CUID:     row.CUID,
+			MetricID: contracts.MetricID(row.MetricID),
+			Revision: row.Revision,
+			Enabled:  row.Enabled,
+		})
+	}
+	return points, nil
 }
 
 func (r *PointRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string, events ...port.ResourceEvent) error {

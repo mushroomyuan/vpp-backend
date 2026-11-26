@@ -15,15 +15,18 @@ import (
 )
 
 // NodeRepositoryPostgres implements port.NodeRepository via postgres.NodeRepository.
+// It also holds the point infra repo so tree deletes / moves can maintain the
+// dependent points (which live outside the nodes table) in the same transaction.
 type NodeRepositoryPostgres struct {
-	repo *postgres.NodeRepository
+	repo      *postgres.NodeRepository
+	pointRepo *postgres.PointRepository
 }
 
-func NewNodeRepositoryPostgres(repo *postgres.NodeRepository) *NodeRepositoryPostgres {
-	if repo == nil {
-		panic("NewNodeRepositoryPostgres: repo is nil")
+func NewNodeRepositoryPostgres(repo *postgres.NodeRepository, pointRepo *postgres.PointRepository) *NodeRepositoryPostgres {
+	if repo == nil || pointRepo == nil {
+		panic("NewNodeRepositoryPostgres: repo and pointRepo are required")
 	}
-	return &NodeRepositoryPostgres{repo: repo}
+	return &NodeRepositoryPostgres{repo: repo, pointRepo: pointRepo}
 }
 
 var _ port.NodeRepository = (*NodeRepositoryPostgres)(nil)
@@ -111,13 +114,21 @@ func (r *NodeRepositoryPostgres) Move(ctx context.Context, tenantID string, id s
 		if parentUUID != "" {
 			parentID = &parentUUID
 		}
-		return r.repo.UpdateNodeFieldsTx(ctx, tx, tenantID, id, map[string]any{
+		if err := r.repo.UpdateNodeFieldsTx(ctx, tx, tenantID, id, map[string]any{
 			"parent_id":  parentID,
 			"path":       newPath,
 			"depth":      newDepth,
 			"version":    gorm.Expr("version + 1"),
 			"updated_at": gorm.Expr("NOW()"),
-		})
+		}); err != nil {
+			return err
+		}
+		// Points live outside the tree: re-home a moved CU's points to the new
+		// parent asset so points.asset_id stays consistent.
+		if n.Type == model.NodeTypeCU && parentUUID != "" {
+			return r.pointRepo.UpdateAssetIDByCUIDsTx(ctx, tx, tenantID, []string{id}, parentUUID)
+		}
+		return nil
 	})
 }
 
@@ -228,7 +239,7 @@ func (r *NodeRepositoryPostgres) UpdateDisplayName(ctx context.Context, tenantID
 	return err
 }
 
-func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, events ...port.ResourceEvent) error {
+func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, disablePointIDs []string, events ...port.ResourceEvent) error {
 	outboxRows, err := resourceEventsToOutboxModels(events)
 	if err != nil {
 		return err
@@ -241,21 +252,7 @@ func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id 
 		}); err != nil {
 			return err
 		}
-		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
-	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return domain.ErrNodeNotFound
-	}
-	return err
-}
-
-func (r *NodeRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string, events ...port.ResourceEvent) error {
-	outboxRows, err := resourceEventsToOutboxModels(events)
-	if err != nil {
-		return err
-	}
-	err = r.repo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.repo.SoftDeleteNodeTx(ctx, tx, tenantID, id); err != nil {
+		if err := r.pointRepo.DisablePointsByIDsTx(ctx, tx, tenantID, disablePointIDs); err != nil {
 			return err
 		}
 		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
@@ -266,7 +263,27 @@ func (r *NodeRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id st
 	return err
 }
 
-func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID, rootID string, events ...port.ResourceEvent) error {
+func (r *NodeRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string, cascadePointIDs []string, events ...port.ResourceEvent) error {
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return err
+	}
+	err = r.repo.RunInTx(func(tx *gorm.DB) error {
+		if err := r.repo.SoftDeleteNodeTx(ctx, tx, tenantID, id); err != nil {
+			return err
+		}
+		if err := r.pointRepo.SoftDeletePointsByIDsTx(ctx, tx, tenantID, cascadePointIDs); err != nil {
+			return err
+		}
+		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.ErrNodeNotFound
+	}
+	return err
+}
+
+func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID, rootID string, cascadePointIDs []string, events ...port.ResourceEvent) error {
 	root, err := r.getNodeRow(ctx, tenantID, rootID)
 	if err != nil {
 		return err
@@ -281,6 +298,9 @@ func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID
 	}
 	return r.repo.RunInTx(func(tx *gorm.DB) error {
 		if err := r.repo.SoftDeleteSubtreeTx(ctx, tx, tenantID, rootID, basePath); err != nil {
+			return err
+		}
+		if err := r.pointRepo.SoftDeletePointsByIDsTx(ctx, tx, tenantID, cascadePointIDs); err != nil {
 			return err
 		}
 		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)

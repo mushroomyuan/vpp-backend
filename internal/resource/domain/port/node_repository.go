@@ -32,14 +32,16 @@ type NodeRepository interface {
 	GetAncestors(ctx context.Context, tenantID, id string) (*PageResult[*model.Node], error)
 
 	// === 4. 通用元数据修改 (不涉及子表的操作) ===
-	// 携带的 outbox 事件与业务写入在同一事务中落库
+	// 携带的 outbox 事件与业务写入在同一事务中落库；
+	// UpdateStatus 的 disablePointIDs：节点离开 active 时同事务禁用的 points
 	UpdateDisplayName(ctx context.Context, tenantID, id string, newName string, events ...ResourceEvent) error
-	UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, events ...ResourceEvent) error
+	UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, disablePointIDs []string, events ...ResourceEvent) error
 
 	// === 5. 物理层面的原子删除 ===
-	// 软删除单个节点
-	SoftDelete(ctx context.Context, tenantID, id string, events ...ResourceEvent) error
+	// 软删除单个节点；cascadePointIDs 中依赖该节点的 points 在同一事务软删
+	SoftDelete(ctx context.Context, tenantID, id string, cascadePointIDs []string, events ...ResourceEvent) error
 
-	// 递归软删除整棵子树 (这是 NodeRepo 的威力所在)
-	SoftDeleteSubtree(ctx context.Context, tenantID, rootID string, events ...ResourceEvent) error
+	// 递归软删除整棵子树 (这是 NodeRepo 的威力所在)；子树内 CU 绑定的 points
+	// （cascadePointIDs）在同一事务软删
+	SoftDeleteSubtree(ctx context.Context, tenantID, rootID string, cascadePointIDs []string, events ...ResourceEvent) error
 }

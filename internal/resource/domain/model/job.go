@@ -12,7 +12,6 @@ type JobStatus string
 
 const (
 	JobOperationImport JobOperationType = "import"
-	JobOperationDelete JobOperationType = "delete"
 )
 
 const (

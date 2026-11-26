@@ -80,11 +80,10 @@ type CUModel struct {
 func (CUModel) TableName() string { return "cus" }
 
 // PointModel is the GORM representation of the points table.
-// When the point is also a node row, NodeID is set; AssetID links to the owning asset (node tree).
+// Points are not tree nodes; AssetID / CUID link to the owning asset and CU (node tree).
 type PointModel struct {
 	ID               string                      `gorm:"column:id;primaryKey;type:uuid"`
 	TenantID         string                      `gorm:"column:tenant_id;not null;index"`
-	NodeID           *string                     `gorm:"column:node_id;index;type:uuid"`
 	AssetID          string                      `gorm:"column:asset_id;not null;index"`
 	CUID             string                      `gorm:"column:cu_id;not null;index"`
 	MetricID         string                      `gorm:"column:metric_id;not null"`

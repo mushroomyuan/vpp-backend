@@ -183,7 +183,7 @@ Site / Asset / CU 以 `nodes` 为公共行（统一树结构 + 扩展表 `node_i
 
 | 接口 | 说明 |
 |---|---|
-| `DeleteResource` | 删除任意节点，可选 `include_descendants` 级联删除子树 |
+| `DeleteResource` | 删除任意节点，可选 `include_descendants` 级联删除子树；受影响 CU 绑定的 points 同事务级联软删 |
 | `MoveResource` | 将节点迁移至新的父节点下 |
 | `BatchMoveResources` | 批量将多个节点迁移至同一新父节点 |
 | `RenameResource` | 重命名任意节点 |
@@ -229,7 +229,7 @@ internal/resource/
 │   ├── query/                          # 读侧用例 Handler（GetXxx / ListXxx / ResolveScope 等）
 │   ├── batch/                          # 批量写入与失败补偿的共享辅助逻辑
 │   ├── worker/                         # ImportWorker（认领循环）
-│   │   └── executors/                  # 执行器：import asset/cu/point + delete point
+│   │   └── executors/                  # 执行器：import asset/cu/point
 │   ├── types/                          # 跨层共享的 DTO（ImportSpec / Item / Payload / 错误）
 │   └── app.go                          # Application 组装（Commands / Queries / Workers）
 ├── adapter/
@@ -340,13 +340,15 @@ resource 服务分配的 **CU UUID 必须作为 gateway `DeviceMapping.CUCode`**
 
 Point 表达「某 CU 实例绑定了平台标准指标 `metric_id`，外部地址是 X，读写方向是 access_mode」。它不落 `nodes` 表（树操作不管它），有自己的 UUID、`revision` 乐观锁与独立的 `point_safety_constraints` 安全约束表。同一 `(tenant, cu, metric_id)` 与同一 `(tenant, cu, external_address)` 在未删除记录中唯一。
 
+Point 虽在树外，所有权仍跟着树走：`DeleteResource` 删除节点（含 `include_descendants` 子树）时，受影响 CU 绑定的全部 points 会在**同一事务**中级联软删（附 `point.deleted` outbox 事件）；`MoveResource` / `BatchMoveResources` 把 CU 移到别的 Asset 下时会同步更新其 points 的 `asset_id`；`ChangeResourceLifecycle` 把 CU 置为非 `active`（disabled / decommissioned）时，会同事务把其 points 置为 `enabled=false`（附 `point.updated` 事件）——重新激活 CU **不会**自动恢复 points，需显式逐点启用。
+
 ### resource_revision：目录一致性锚点
 
 `ResolveScope` 返回的 `resource_revision` 由范围内节点、能力、绑定的版本号派生（`contracts.ResourceRevision`）。Decision 缓存解析结果，下发控制命令前重新比对 revision，不一致即作废本次计划——保证「规划时看到的目录」与「执行时的目录」一致。
 
 ### ImportWorker：单 goroutine + DB 行级锁
 
-ImportWorker 使用 `SELECT FOR UPDATE SKIP LOCKED` 从 `import_jobs` 表认领任务，保证多节点部署下同一任务只被一个 worker 执行，无需 Redis 分布式锁。Worker 主循环是单 goroutine，不在 `processNext` 内部开新 goroutine。执行器按 `(operation, target)` 注册到 ExecutorRegistry；`delete+point` 执行器已预注册，等待级联删除等入口接入。
+ImportWorker 使用 `SELECT FOR UPDATE SKIP LOCKED` 从 `import_jobs` 表认领任务，保证多节点部署下同一任务只被一个 worker 执行，无需 Redis 分布式锁。Worker 主循环是单 goroutine，不在 `processNext` 内部开新 goroutine。执行器按 `(operation, target)` 注册到 ExecutorRegistry，当前只有 `import+asset/cu/point` 三种（原 `delete+point` 预注册执行器已移除，Point 清理由 `DeleteResource` 同步级联承担）。
 
 ### 当前值不在本服务
 

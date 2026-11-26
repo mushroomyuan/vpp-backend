@@ -73,7 +73,6 @@ CREATE INDEX IF NOT EXISTS idx_cus_tenant_id ON cus (tenant_id);
 CREATE TABLE IF NOT EXISTS points (
     id UUID PRIMARY KEY,
     tenant_id TEXT NOT NULL,
-    node_id UUID NULL,
     asset_id UUID NOT NULL,
     cu_id UUID NOT NULL,
     metric_id TEXT NOT NULL,
@@ -86,7 +85,6 @@ CREATE TABLE IF NOT EXISTS points (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deleted_at TIMESTAMPTZ NULL,
-    CONSTRAINT fk_points_node FOREIGN KEY (node_id) REFERENCES nodes (id),
     CONSTRAINT fk_points_asset FOREIGN KEY (asset_id) REFERENCES assets (node_id),
     CONSTRAINT fk_points_cu FOREIGN KEY (cu_id) REFERENCES cus (node_id),
     CONSTRAINT chk_points_access_mode CHECK (access_mode IN ('read', 'write', 'read_write')),
@@ -95,7 +93,6 @@ CREATE TABLE IF NOT EXISTS points (
 );
 
 CREATE INDEX IF NOT EXISTS idx_points_tenant_id ON points (tenant_id);
-CREATE INDEX IF NOT EXISTS idx_points_node_id ON points (node_id);
 CREATE INDEX IF NOT EXISTS idx_points_asset_id ON points (asset_id);
 CREATE INDEX IF NOT EXISTS idx_points_cu_id ON points (cu_id);
 CREATE INDEX IF NOT EXISTS idx_points_deleted_at ON points (deleted_at);

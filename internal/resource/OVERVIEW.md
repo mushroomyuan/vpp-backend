@@ -21,8 +21,8 @@ Site
 
 - Site / Asset / CU 走公共树结构 `nodes`（路径、深度、生命周期、软删、version），各类型扩展表以 `node_id` 为主键关联  
 - **Point 是例外**：不落 `nodes` 树。它是 `points` 表中的一条「CU ↔ 标准指标（metric_id）」绑定（external_address、access_mode、scale/offset、enabled、revision），安全约束单独存 `point_safety_constraints`  
-- 树操作（删除 / 移动 / 批量移动 / 重命名 / 生命周期 / 面包屑 / 子树导出）作用于 nodes 节点；Point 走自己的 CRUD  
-- 生命周期：`active` / `inactive` / `decommissioned`；变更事件先随业务事务写 outbox 表，再由后台 Relay 投递 Kafka
+- 树操作（删除 / 移动 / 批量移动 / 重命名 / 生命周期 / 面包屑 / 子树导出）作用于 nodes 节点；Point 走自己的 CRUD。**但 Point 的所有权跟着树走**：删除节点（含子树）会在同一事务中级联软删受影响 CU 绑定的全部 points（附 `point.deleted` outbox 事件）；移动 CU 到别的 Asset 下会同步更新其 points 的 `asset_id`；CU 离开 `active` 生命周期时同事务禁用其 points（`enabled=false`，附 `point.updated` 事件），重新激活不自动恢复
+- 生命周期：`active` / `disabled` / `decommissioned`（API 枚举；存储映射为 `active` / `disabled` / `archived`）；变更事件先随业务事务写 outbox 表，再由后台 Relay 投递 Kafka
 
 ### 2. CU 能力模型（cu_capabilities）
 
@@ -94,7 +94,8 @@ CU 的调度能力不是自由标签，而是**带 schema 校验的能力实例*
 | Operation | Target | Executor | 提交入口 |
 |-----------|--------|----------|---------|
 | `import` | `asset` / `cu` / `point` | 批量创建 | `SubmitBatchImport` |
-| `delete` | `point` | 批量软删 | 已注册，payload 类型已定义；暂无对外提交入口（节点级联删除目前走同步 `DeleteResource`） |
+
+> 曾经有过 `delete+point` 异步批量删除执行器（无提交入口的预注册半成品），已随级联删除落地移除——Point 清理由 `DeleteResource` 同步级联承担，大批量删除是单条集合 UPDATE，不需要异步队列。
 
 `resource.import.completed` 与 Job 完成状态在同一事务落库（outbox），由 OutboxRelay 异步投递，Job 成功即事件必达（at-least-once）。
 
@@ -158,7 +159,7 @@ flowchart TB
         App["Application（CQRS）<br/>CRUD · 树操作 · 能力 · Job"]
         ScopeQ["ResolveScope<br/>快照 + 分类 + revision"]
         Worker["ImportWorker"]
-        Exec["Executors<br/>import asset/cu/point<br/>delete point（预注册）"]
+        Exec["Executors<br/>import asset/cu/point"]
         Dom["Domain<br/>Site · Asset · CU · Point<br/>CUCapability · Job · ResolveSnapshot"]
         PG[("Postgres<br/>nodes + 扩展表<br/>points / cu_capabilities<br/>point_safety_constraints / import_jobs<br/>resource_event_outbox")]
         Relay["OutboxRelay<br/>轮询 claim → 发布<br/>失败指数退避"]

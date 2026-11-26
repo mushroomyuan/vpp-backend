@@ -108,7 +108,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	pointRepo := adapter.NewPointRepositoryPostgres(pointInfra, nodeInfra)
 	scopeRepo := adapter.NewScopeRepositoryPostgres(scopeInfra)
 	jobRepo := adapter.NewJobRepositoryPostgres(jobInfra)
-	nodeRepo := adapter.NewNodeRepositoryPostgres(nodeInfra)
+	nodeRepo := adapter.NewNodeRepositoryPostgres(nodeInfra, pointInfra)
 	outboxRepo := adapter.NewOutboxRepositoryPostgres(outboxInfra)
 
 	// ── event publisher (Kafka; no-op when brokers empty) ─────────────────────

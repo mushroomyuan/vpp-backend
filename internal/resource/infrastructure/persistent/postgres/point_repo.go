@@ -79,7 +79,6 @@ func (r *PointRepository) UpdatePoint(ctx context.Context, m *PointModel, events
 			"enabled":          m.Enabled,
 			"revision":         m.Revision,
 			"tenant_id":        m.TenantID,
-			"node_id":          m.NodeID,
 			"asset_id":         m.AssetID,
 			"cu_id":            m.CUID,
 		}
@@ -169,4 +168,69 @@ func (r *PointRepository) BatchDeletePoint(ctx context.Context, tenantID string,
 	}
 	q := builder.NewPoint().TenantID(tenantID).IDs(ids...)
 	return q.Fill(r.pg.DB().WithContext(ctx)).Delete(&PointModel{}).Error
+}
+
+// ListActivePointsByCUIDs returns the active (not soft-deleted) points bound
+// to the given CUs. Only id / cu_id / tenant_id are populated; used by the
+// delete cascade to enumerate dependents before retiring them.
+func (r *PointRepository) ListActivePointsByCUIDs(ctx context.Context, tenantID string, cuIDs []string) (results []*PointModel, err error) {
+	_, deferLog := logging.WhenDB(ctx, "PointRepository.ListActivePointsByCUIDs", cuIDs)
+	defer func() { deferLog(nil, &err) }()
+	if len(cuIDs) == 0 {
+		return nil, nil
+	}
+	err = r.pg.DB().WithContext(ctx).
+		Select("id", "tenant_id", "cu_id", "metric_id", "revision", "enabled").
+		Where("tenant_id = ? AND cu_id IN ?", tenantID, cuIDs).
+		Find(&results).Error
+	return
+}
+
+// DisablePointsByIDsTx sets enabled=false on the given active points within
+// tx; a nil tx runs against the pool DB directly. Used when a CU leaves the
+// active lifecycle — its bindings must not stay usable.
+func (r *PointRepository) DisablePointsByIDsTx(ctx context.Context, tx *gorm.DB, tenantID string, ids []string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "PointRepository.DisablePointsByIDsTx", ids)
+	defer func() { deferLog(nil, &err) }()
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.pg.UseTransaction(tx).WithContext(ctx).
+		Model(&PointModel{}).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
+		Updates(map[string]any{
+			"enabled":    false,
+			"updated_at": gorm.Expr("NOW()"),
+		}).Error
+}
+
+// SoftDeletePointsByIDsTx soft-deletes points by id within tx; a nil tx runs
+// against the pool DB directly. Missing rows are not an error.
+func (r *PointRepository) SoftDeletePointsByIDsTx(ctx context.Context, tx *gorm.DB, tenantID string, ids []string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "PointRepository.SoftDeletePointsByIDsTx", ids)
+	defer func() { deferLog(nil, &err) }()
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.pg.UseTransaction(tx).WithContext(ctx).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
+		Delete(&PointModel{}).Error
+}
+
+// UpdateAssetIDByCUIDsTx re-homes the active points of the given CUs to a new
+// parent asset (used when a CU is moved across assets). A nil tx runs against
+// the pool DB directly.
+func (r *PointRepository) UpdateAssetIDByCUIDsTx(ctx context.Context, tx *gorm.DB, tenantID string, cuIDs []string, assetID string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "PointRepository.UpdateAssetIDByCUIDsTx", cuIDs)
+	defer func() { deferLog(nil, &err) }()
+	if len(cuIDs) == 0 {
+		return nil
+	}
+	return r.pg.UseTransaction(tx).WithContext(ctx).
+		Model(&PointModel{}).
+		Where("tenant_id = ? AND cu_id IN ?", tenantID, cuIDs).
+		Updates(map[string]any{
+			"asset_id":   assetID,
+			"updated_at": gorm.Expr("NOW()"),
+		}).Error
 }

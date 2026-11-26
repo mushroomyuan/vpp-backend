@@ -129,7 +129,6 @@ func NewApplication(deps Dependencies) Application {
 		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetAsset}: executors.NewAssetImportExecutor(deps.AssetRepo, deps.JobRepo),
 		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetCU}:    executors.NewCUImportExecutor(deps.CURepo, deps.JobRepo),
 		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetPoint}: executors.NewPointImportExecutor(deps.PointRepo, deps.JobRepo),
-		model.JobKind{Operation: model.JobOperationDelete, Target: model.JobTargetPoint}: executors.NewPointDeleteExecutor(deps.PointRepo, deps.JobRepo),
 	}
 
 	var outboxRelay *worker.OutboxRelay
@@ -147,11 +146,11 @@ func NewApplication(deps Dependencies) Application {
 			CreateAsset: command.NewCreateAssetHandler(deps.AssetRepo, deps.Metrics),
 			UpdateAsset: command.NewUpdateAssetHandler(deps.AssetRepo, deps.Metrics),
 			// Node
-			DeleteResource:          command.NewDeleteResourceHandler(deps.NodeRepo, deps.Metrics),
+			DeleteResource:          command.NewDeleteResourceHandler(deps.NodeRepo, deps.PointRepo, deps.Metrics),
 			MoveResource:            command.NewMoveResourceHandler(deps.NodeRepo, deps.Metrics),
 			BatchMoveResources:      command.NewBatchMoveResourcesHandler(deps.NodeRepo, deps.Metrics),
 			RenameResource:          command.NewRenameResourceHandler(deps.NodeRepo, deps.Metrics),
-			ChangeResourceLifecycle: command.NewChangeResourceLifecycleHandler(deps.NodeRepo, deps.Metrics),
+			ChangeResourceLifecycle: command.NewChangeResourceLifecycleHandler(deps.NodeRepo, deps.PointRepo, deps.Metrics),
 
 			// CU
 			CreateCU:           command.NewCreateCUHandler(deps.CURepo, deps.NodeRepo, deps.Metrics),

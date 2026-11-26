@@ -28,7 +28,7 @@ flowchart TB
             ScopeQ["ResolveScope handler<br/>加载快照 → ResolveSnapshot 分类"]
             Submit["SubmitBatchImport<br/>同步校验 → 落库 Job(pending)"]
             Worker["ImportWorker<br/>单 goroutine 轮询（默认 5s）<br/>ClaimPending：SELECT ... FOR UPDATE SKIP LOCKED"]
-            ExecReg["ExecutorRegistry<br/>import: asset / cu / point<br/>delete: point（已注册，暂无提交入口）"]
+            ExecReg["ExecutorRegistry<br/>import: asset / cu / point"]
         end
 
         subgraph Domain["Domain（纯领域，不依赖外部）"]
@@ -158,6 +158,7 @@ flowchart LR
 | 机制 | 说明 |
 |---|---|
 | **四级模型，两种存法** | Site / Asset / CU 走 `nodes` 公共树（path、depth、lifecycle、软删、version）+ 扩展表 `node_id` 关联；**Point 例外**：不落 nodes，是 `points` 表里的「CU ↔ 标准指标」绑定（external_address、access_mode、scale/offset、enabled、revision），安全约束单独存 `point_safety_constraints` |
+| **Point 所有权跟随树** | Point 虽在树外，删除节点（含子树）会同事务级联软删受影响 CU 的全部 points（附 `point.deleted` outbox 事件）；Move/BatchMove 移动 CU 时同步更新其 points 的 `asset_id`；CU 离开 active 生命周期时同事务禁用其 points（附 `point.updated` 事件），重新激活不自动恢复。删除是集合 UPDATE，因此不需要异步批量删除队列 |
 | **CU 能力模型** | `cu_capabilities`：capability_id + schema_version + spec(JSONB) + enabled + version，写入时用 `contracts.ValidateCapabilitySpec` 按注册 schema 校验 |
 | **resource_revision** | 由范围内 nodes/capabilities/bindings 的版本号算出，Decision 缓存解析结果并在下发前比对，目录变了即拒绝执行，是资源一致性的锚点 |
 | **任务认领** | `SELECT ... FOR UPDATE SKIP LOCKED`：pending 到点可领；running 卡死可被回收重领；`attempts++`，`max_attempts` 默认 3 |
