@@ -1,4 +1,4 @@
-package ports
+package httpgateway
 
 import (
 	"net/http"

@@ -1,4 +1,4 @@
-package ports
+package httpgateway
 
 import (
 	"net/http"
@@ -22,48 +22,58 @@ func actionOf(method, path string) string {
 	}
 }
 
-// resourceOf maps a request path to a catalog obj (§7.1 resource service table).
-// Order matters: tree/special verbs before generic /resources.
+// resourceOf maps a request path to a catalog obj (§7.1 resource service
+// table). Matching is segment-exact (split on "/") plus an exact custom-verb
+// suffix, so a future route whose segment merely *contains* a known word
+// (e.g. /endpoint-points) is never silently misclassified.
 func resourceOf(path string) string {
-	if strings.Contains(path, "/import-jobs") {
+	segs := strings.Split(strings.Trim(path, "/"), "/")
+
+	// gRPC custom verbs ride the last segment as ":verb".
+	if i := strings.LastIndex(segs[len(segs)-1], ":"); i >= 0 {
+		switch segs[len(segs)-1][i:] {
+		case ":submit", ":retry":
+			return "resource:import-jobs"
+		case ":move", ":batchMove", ":rename", ":changeLifecycle", ":exportTree":
+			return "resource:tree"
+		}
+	}
+
+	if hasSegment(segs, "import-jobs") {
 		return "resource:import-jobs"
 	}
-	if isTreePath(path) {
-		return "resource:tree"
-	}
-	if strings.Contains(path, "/points") {
+	if hasSegment(segs, "points") {
 		return "resource:points"
 	}
-	if strings.Contains(path, "/capabilities") {
+	if hasSegment(segs, "capabilities") || hasSegment(segs, "cus") {
 		return "resource:cus"
 	}
-	if strings.Contains(path, "/cus") {
-		return "resource:cus"
-	}
-	if strings.Contains(path, "/resources") {
+	if idx := segmentIndex(segs, "resources"); idx >= 0 {
+		// /resources/{id}/detail|children|breadcrumb are tree reads; plain
+		// /resources CRUD belongs to assets.
+		for _, s := range segs[idx+1:] {
+			switch s {
+			case "detail", "children", "breadcrumb":
+				return "resource:tree"
+			}
+		}
 		return "resource:assets"
 	}
-	if strings.Contains(path, "/sites") {
+	if hasSegment(segs, "sites") {
 		return "resource:sites"
 	}
 	return "resource:tree"
 }
 
-func isTreePath(path string) bool {
-	markers := []string{
-		":changeLifecycle",
-		":move",
-		":rename",
-		":exportTree",
-		":batchMove",
-		"/detail",
-		"/children",
-		"/breadcrumb",
-	}
-	for _, m := range markers {
-		if strings.Contains(path, m) {
-			return true
+func hasSegment(segs []string, want string) bool {
+	return segmentIndex(segs, want) >= 0
+}
+
+func segmentIndex(segs []string, want string) int {
+	for i, s := range segs {
+		if s == want {
+			return i
 		}
 	}
-	return false
+	return -1
 }

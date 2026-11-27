@@ -54,15 +54,14 @@ adapter.NewXxxRepositoryPostgres(...) // ports 实现（domain/port）
   ↓
 application.NewApplication(deps)       // CQRS handlers + worker registry
   ↓
-adapter/inbound/grpc.NewServer(app, repos...)    // gRPC server impl（复用 app handlers）
+adapter/inbound/grpc.NewServer(app)              // gRPC server impl（复用 app handlers）
   ↓
 adapter/inbound/http.MountGateway(...)           // gin + grpc-gateway
 ```
 
 说明：
 
-- gRPC 的 **batch** API（批量创建）出于性能与控制流需要，仍会直接调用 `resourceRepo/cuRepo/pointRepo` 的 `BatchCreate`；因此这些 repo 仍作为 `adapter/inbound/grpc.Server` 的字段保留。
-- 其余 API 全部走 `application.Application` 中预先组装好的 `Commands/Queries` handlers，避免重复 wiring。
+- 所有 API 都走 `application.Application` 中预先组装好的 `Commands/Queries` handlers；批量导入经 `SubmitBatchImport` 落 job 后由 ImportWorker 异步执行，worker 内部经 `application/batch` 的分片写入辅助调用 repo 的 `BatchCreate`。
 
 ---
 

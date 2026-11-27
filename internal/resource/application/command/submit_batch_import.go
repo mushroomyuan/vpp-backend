@@ -112,7 +112,7 @@ func buildJobPayload(cmd SubmitBatchImport) (
 		payload, err = json.Marshal(s.PointImportPayload)
 
 	default:
-		err = errors.New("SubmitBatchImport: exactly one of Resource, CU, or Point must be set")
+		err = errors.New("SubmitBatchImport: exactly one of Asset, CU, or Point must be set")
 	}
 	return
 }

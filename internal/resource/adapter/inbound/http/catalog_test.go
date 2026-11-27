@@ -1,4 +1,4 @@
-package ports
+package httpgateway
 
 import (
 	"net/http"
@@ -78,6 +78,15 @@ func TestResourceOf(t *testing.T) {
 		{"/api/tenants/default/cus/c1/points", "resource:points"},
 		{"/api/import-jobs/abc", "resource:import-jobs"},
 		{"/api/import-jobs:submit", "resource:import-jobs"},
+		{"/api/import-jobs/abc:retry", "resource:import-jobs"},
+		{"/api/tenants/default/resources/x/breadcrumb", "resource:tree"},
+		{"/api/tenants/default/resources/x:exportTree", "resource:tree"},
+		// Segment-exact matching: segments that merely contain a known word
+		// must not be misclassified.
+		{"/api/tenants/default/endpoint-points", "resource:tree"},
+		{"/api/tenants/default/cus/c1/address-points", "resource:cus"}, // "cus" 精确分段命中，"address-points" 不算 points
+		{"/api/tenants/default/customers", "resource:tree"},
+		{"/api/tenants/default/resourcesets", "resource:tree"},
 	}
 	for _, tc := range cases {
 		if got := resourceOf(tc.path); got != tc.want {

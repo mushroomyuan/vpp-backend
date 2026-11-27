@@ -15,14 +15,12 @@ import (
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 	grpcpkg "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/grpc"
+	httpgateway "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/http"
 	kafka "github.com/mushroomyuan/vpp-backend/resource/adapter/outbound/kafka"
 	adapter "github.com/mushroomyuan/vpp-backend/resource/adapter/outbound/postgres"
 	"github.com/mushroomyuan/vpp-backend/resource/application"
 	"github.com/mushroomyuan/vpp-backend/resource/config"
 	"github.com/mushroomyuan/vpp-backend/resource/infrastructure/persistent/postgres"
-
-	// gateway.go declares `package ports` — alias for clarity
-	gatewaypkg "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/http"
 )
 
 // server.go：组装（wiring）——createServer 把各层组件装配成 resourceServer。
@@ -131,9 +129,6 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	})
 
 	// ── gRPC service implementation ───────────────────────────────────────────
-	// resourceRepo, cuRepo, pointRepo are passed explicitly because the gRPC
-	// batch handlers (BatchCreateResources / CUs / Points) call repo methods
-	// directly rather than going through CQRS command handlers.
 	resourceSvc := grpcpkg.NewServer(app)
 
 	grpcSrv := platformserver.NewGRPCServer()
@@ -159,11 +154,11 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 		authzCatalog = wired.catalog
 	}
 
-	ginEngine.Use(gatewaypkg.AuthMiddleware(gatewaypkg.AuthConfig{
+	ginEngine.Use(httpgateway.AuthMiddleware(httpgateway.AuthConfig{
 		TrustProxyHeaders: cfg.TrustProxyHeaders,
 	}, casdoor.ParseUserinfo, permissionChecker))
 
-	if err := gatewaypkg.MountGateway(context.Background(), ginEngine, resourceSvc); err != nil {
+	if err := httpgateway.MountGateway(context.Background(), ginEngine, resourceSvc); err != nil {
 		metricsCancel()
 		return nil, fmt.Errorf("mount grpc-gateway: %w", err)
 	}
@@ -218,7 +213,7 @@ func wireAuthz(cfg config.AuthzConfig, serviceName string, metricsClient *metric
 		return out, err
 	}
 	out.checker = checker
-	out.catalog = gatewaypkg.AuthzCatalog(cfg.Owner, cfg.ModelFilter)
+	out.catalog = httpgateway.AuthzCatalog(cfg.Owner, cfg.ModelFilter)
 
 	if cfg.Sync || cfg.RegisterCatalog {
 		client, err := authz.NewCasdoorClient(authz.CasdoorClientConfig{

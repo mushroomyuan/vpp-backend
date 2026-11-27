@@ -1,4 +1,4 @@
-package ports
+package httpgateway
 
 import "github.com/mushroomyuan/vpp-backend/platform/authz"
 
