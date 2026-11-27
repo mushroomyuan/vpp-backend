@@ -63,6 +63,8 @@ func startResource(ctx context.Context) (resourceapp.Application, func(context.C
 		"../../migrations/resource/000002_import_jobs_operation_target.up.sql",
 		"../../migrations/resource/000003_scope_resolve_indexes.up.sql",
 		"../../migrations/resource/000004_drop_cu_conn_status.up.sql",
+		"../../migrations/resource/000005_event_outbox.up.sql",
+		"../../migrations/resource/000006_drop_points_node_id.up.sql",
 	)
 	if err != nil {
 		return fail(fmt.Errorf("start resource postgres: %w", err))
