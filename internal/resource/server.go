@@ -2,17 +2,10 @@ package resource
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
-	"time"
 
 	"github.com/sirupsen/logrus"
-	"golang.org/x/sync/errgroup"
 	googlegrpc "google.golang.org/grpc"
 
 	resourcepb "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen"
@@ -31,6 +24,9 @@ import (
 	// gateway.go declares `package ports` — alias for clarity
 	gatewaypkg "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/http"
 )
+
+// server.go：组装（wiring）——createServer 把各层组件装配成 resourceServer。
+// 生命周期编排（启动顺序、优雅关停）在 lifecycle.go。
 
 // ─── server structs ───────────────────────────────────────────────────────────
 
@@ -96,7 +92,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	capabilityInfra := postgres.NewCUCapabilityRepository(pg)
 	pointInfra := postgres.NewPointRepository(pg)
 	scopeInfra := postgres.NewScopeRepository(pg)
-	jobInfra := postgres.NewJobRepository(pg)
+	jobInfra := postgres.NewJobRepository(pg, cfg.JobStuckTimeout)
 	nodeInfra := postgres.NewNodeRepository(pg)
 	outboxInfra := postgres.NewOutboxRepository(pg)
 
@@ -248,156 +244,4 @@ func wireAuthz(cfg config.AuthzConfig, serviceName string, metricsClient *metric
 		logrus.Warn("authz checker enabled without syncer — using snapshot/safety-net only")
 	}
 	return out, nil
-}
-
-// ─── lifecycle ────────────────────────────────────────────────────────────────
-
-// PrepareRun returns a preparedServer. Add pre-flight checks (DB ping,
-// readiness probe registration) here before calling Run.
-func (s *resourceServer) PrepareRun() *preparedServer {
-	return &preparedServer{s}
-}
-
-// Run starts all servers and blocks until a shutdown signal or a fatal server
-// error, then performs an ordered graceful shutdown.
-//
-// Supervision model: gRPC, HTTP, and the metrics error watcher all run inside
-// an errgroup. Any component returning a non-nil error — or a SIGINT/SIGTERM —
-// cancels the shared context and triggers the shutdown coordinator.
-//
-// Shutdown order (so metrics stays live the longest):
-//  1. Stop accepting new traffic  — gRPC GracefulStop + HTTP Shutdown
-//  2. Drain background worker     — workerCancel
-//  3. Stop metrics server         — metricsCancel
-func (s *preparedServer) Run() error {
-	// rootCtx is the single lifecycle context; cancelling it cascades to
-	// workerCtx and the errgroup context simultaneously.
-	rootCtx, rootCancel := context.WithCancel(context.Background())
-	defer rootCancel()
-
-	workerCtx, workerCancel := context.WithCancel(rootCtx)
-	defer workerCancel()
-
-	eg, egCtx := errgroup.WithContext(rootCtx)
-
-	// ── gRPC ──────────────────────────────────────────────────────────────────
-	lis, err := net.Listen("tcp", s.cfg.GRPCAddr)
-	if err != nil {
-		return fmt.Errorf("listen gRPC on %s: %w", s.cfg.GRPCAddr, err)
-	}
-	eg.Go(func() error {
-		logrus.Infof("gRPC server listening on %s", s.cfg.GRPCAddr)
-		if err := s.grpcSrv.Serve(lis); err != nil {
-			return fmt.Errorf("gRPC server: %w", err)
-		}
-		return nil
-	})
-
-	// ── HTTP ──────────────────────────────────────────────────────────────────
-	eg.Go(func() error {
-		logrus.Infof("HTTP server listening on %s", s.cfg.HTTPAddr)
-		if err := s.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("HTTP server: %w", err)
-		}
-		return nil
-	})
-
-	// ── Metrics error watcher ─────────────────────────────────────────────────
-	// Exits cleanly when egCtx is cancelled; propagates a real server error
-	// into the errgroup so it triggers the same shutdown path as a signal.
-	eg.Go(func() error {
-		select {
-		case err := <-s.metricsClient.Errors():
-			return fmt.Errorf("metrics server: %w", err)
-		case <-egCtx.Done():
-			return nil
-		}
-	})
-
-	// ── Signal watcher ────────────────────────────────────────────────────────
-	// Cancels rootCtx (and therefore egCtx) on SIGINT / SIGTERM, which wakes
-	// the shutdown coordinator below.
-	eg.Go(func() error {
-		quit := make(chan os.Signal, 1)
-		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-		defer signal.Stop(quit)
-		select {
-		case sig := <-quit:
-			logrus.Infof("received signal %v — initiating graceful shutdown", sig)
-			rootCancel()
-			return nil
-		case <-egCtx.Done():
-			return nil
-		}
-	})
-
-	// ── Background workers (not in errgroup — they manage their own stop via
-	// context): import worker + transactional-outbox relay ───────────────────
-	go s.app.Workers.ImportWorker.Start(workerCtx)
-	if s.app.Workers.OutboxRelay != nil {
-		go s.app.Workers.OutboxRelay.Start(workerCtx)
-	}
-
-	// ── Authz catalog register (C9) + policy syncer (B1 pull; optional) ────────
-	if s.authzSyncer != nil || (s.authzRegisterCatalog && s.authzAdmin != nil) {
-		eg.Go(func() error {
-			if s.authzRegisterCatalog && s.authzAdmin != nil {
-				res, err := authz.RegisterCatalog(egCtx, s.authzAdmin, s.authzCatalog)
-				if err != nil {
-					logrus.WithError(err).Warn("authz catalog register failed (continuing with sync)")
-				} else {
-					logrus.Infof("authz catalog registered: added=%d updated=%d skipped=%d",
-						res.Added, res.Updated, res.Skipped)
-				}
-			}
-			if s.authzSyncer == nil {
-				return nil
-			}
-			err := s.authzSyncer.Run(egCtx)
-			if err != nil && !errors.Is(err, context.Canceled) {
-				logrus.WithError(err).Warn("authz syncer stopped")
-			}
-			return nil
-		})
-	}
-
-	// ── Shutdown coordinator ──────────────────────────────────────────────────
-	// Fires as soon as egCtx is cancelled (signal or any server error).
-	// Runs concurrently with eg.Wait() so that the goroutines above can return.
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-egCtx.Done()
-
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		// 1. Stop accepting new traffic first.
-		s.grpcSrv.GracefulStop()
-		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
-			logrus.WithError(err).Error("HTTP graceful shutdown error")
-		}
-
-		// 2. Stop background worker after traffic drains.
-		workerCancel()
-
-		// 3. Flush buffered Kafka messages and close the writer.
-		if err := s.eventPublisher.Close(); err != nil {
-			logrus.WithError(err).Warn("event publisher close error")
-		}
-
-		// 4. Stop metrics last — /metrics remains scrapeable during drain.
-		s.metricsCancel()
-	}()
-
-	// Wait for all supervised goroutines to exit.
-	if err := eg.Wait(); err != nil {
-		logrus.WithError(err).Error("server stopped with error")
-		<-shutdownDone
-		return err
-	}
-
-	<-shutdownDone
-	logrus.Info("server exited cleanly")
-	return nil
 }

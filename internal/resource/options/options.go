@@ -22,6 +22,12 @@ type ResourceOptions struct {
 	ServiceName  string        `mapstructure:"service-name"`
 	ConsulAddr   string        `mapstructure:"consul-addr"`
 	PollInterval time.Duration `mapstructure:"worker-poll-interval"`
+	// WorkerShutdownGrace bounds how long shutdown waits for the in-flight
+	// import job before interrupting it.
+	WorkerShutdownGrace time.Duration `mapstructure:"worker-shutdown-grace"`
+	// JobStuckTimeout: running jobs silent for longer than this are reclaimed
+	// as crashed-worker leftovers.
+	JobStuckTimeout time.Duration `mapstructure:"job-stuck-timeout"`
 	// OutboxPollInterval / OutboxBatchSize tune the transactional-outbox relay.
 	OutboxPollInterval time.Duration `mapstructure:"outbox-poll-interval"`
 	OutboxBatchSize    int           `mapstructure:"outbox-batch-size"`
@@ -101,13 +107,15 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Resource: ResourceOptions{
-			GRPCAddr:           ":9090",
-			HTTPAddr:           ":8080",
-			MetricsAddr:        ":9091",
-			ServiceName:        "vpp-resource",
-			PollInterval:       5 * time.Second,
-			OutboxPollInterval: 1 * time.Second,
-			OutboxBatchSize:    100,
+			GRPCAddr:            ":9090",
+			HTTPAddr:            ":8080",
+			MetricsAddr:         ":9091",
+			ServiceName:         "vpp-resource",
+			PollInterval:        5 * time.Second,
+			WorkerShutdownGrace: 20 * time.Second,
+			JobStuckTimeout:     10 * time.Minute,
+			OutboxPollInterval:  1 * time.Second,
+			OutboxBatchSize:     100,
 		},
 		Database: DatabaseOptions{
 			Driver:                 "postgres",

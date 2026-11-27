@@ -17,6 +17,10 @@ resource:
 
   # ImportWorker 轮询间隔
   worker-poll-interval: 5s
+  # 优雅停机时等待在途导入任务完成的最长时间；超时后中断执行，重启后靠 stuck 回收重跑
+  worker-shutdown-grace: 20s
+  # running 任务超过该时长未更新视为 worker 崩溃残留，可被其它实例回收重领
+  job-stuck-timeout: 10m
   # Transactional outbox relay：事件行的认领间隔与单批大小
   outbox-poll-interval: 1s
   outbox-batch-size: 100

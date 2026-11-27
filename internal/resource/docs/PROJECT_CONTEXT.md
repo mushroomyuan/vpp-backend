@@ -27,7 +27,8 @@ internal/resource/
 │   └── main.go                    # 可执行入口（thin main）
 ├── app.go                         # cobra + viper（Options）
 ├── run.go                         # Run(cfg)：init tracing + createServer
-├── server.go                      # wiring + PrepareRun/Run + graceful shutdown
+├── server.go                      # wiring（createServer 组件装配）
+├── lifecycle.go                   # PrepareRun/Run + graceful shutdown 编排
 ├── config/
 │   └── config.go                  # Options → Config
 ├── options/

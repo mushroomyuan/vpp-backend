@@ -84,10 +84,12 @@ CU 的调度能力不是自由标签，而是**带 schema 校验的能力实例*
 
 1. `ClaimPending`：原子认领一条可执行任务（`SELECT … FOR UPDATE SKIP LOCKED`）  
    - 多副本下同一 Job 只会被一个实例抢走，无需 Redis 分布式锁  
-   - 可认领：`pending` 且 `next_retry_at` 已到（或为空）；或长时间卡住的 `running`（崩溃回收）  
+   - 可认领：`pending` 且 `next_retry_at` 已到（或为空）；或超过 `job-stuck-timeout`（默认 10m）未更新的 `running`（崩溃回收）  
 2. 按 `JobKind(operation, target)` 从 **ExecutorRegistry** 取执行器  
 3. Executor：反序列化 payload → **按 BatchSize 分片写库** → 每片后 `UpdateProgress` 落库（`GetJob` 可见中间进度）  
 4. 成功 → `Complete`（`result_json` 含创建 ID 等），`resource.import.completed` 事件随这次 Save **同事务写入 outbox 表**；失败 → 对已写入分片做 **补偿删除** 后 `Fail`（错误信息入库），`RetryJob` 可安全重跑  
+
+**停机语义**：任务执行跑在与轮询 ctx 解耦的 context 上（`context.WithoutCancel`）。收到停机信号后 worker 停止认领新任务，但在途任务继续跑到完成（结果正常落库）；超过 `worker-shutdown-grace`（默认 20s）仍未完成才由 server 调 `Interrupt()` 强制取消——此时 Job 停留在 `running`，重启后靠 stuck 回收重跑。
 
 当前注册的执行器：
 

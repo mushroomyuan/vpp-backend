@@ -10,17 +10,24 @@ import (
 )
 
 const (
-	// stuckJobTimeout is the duration after which a running job is considered
-	// stuck (worker crashed or was killed) and eligible for reclaim.
-	stuckJobTimeout = 10 * time.Minute
+	// DefaultStuckJobTimeout is the duration after which a running job is
+	// considered stuck (worker crashed or was killed) and eligible for
+	// reclaim. Used when the configured timeout is not positive.
+	DefaultStuckJobTimeout = 10 * time.Minute
 )
 
 type JobRepository struct {
 	pg *Postgres
+	// stuckTimeout: running jobs whose started_at is older than this are
+	// assumed to belong to a crashed worker and may be reclaimed.
+	stuckTimeout time.Duration
 }
 
-func NewJobRepository(pg *Postgres) *JobRepository {
-	return &JobRepository{pg: pg}
+func NewJobRepository(pg *Postgres, stuckTimeout time.Duration) *JobRepository {
+	if stuckTimeout <= 0 {
+		stuckTimeout = DefaultStuckJobTimeout
+	}
+	return &JobRepository{pg: pg, stuckTimeout: stuckTimeout}
 }
 
 func (r *JobRepository) CreateJob(ctx context.Context, m *JobModel) (err error) {
@@ -54,8 +61,9 @@ func (r *JobRepository) FindJobByID(ctx context.Context, id string) (result *Job
 // This eliminates the two-step SELECT + UPDATE and the wrapping transaction.
 // Two conditions are eligible:
 //  1. Pending jobs whose next_retry_at has passed (or has never been set).
-//  2. Running jobs whose started_at is older than stuckJobTimeout — these are
-//     assumed to belong to a crashed worker and are safe to reclaim.
+//  2. Running jobs whose started_at is older than the configured stuck
+//     timeout — these are assumed to belong to a crashed worker and are safe
+//     to reclaim.
 func (r *JobRepository) ClaimPendingJob(ctx context.Context) (result *JobModel, err error) {
 	_, deferLog := logging.WhenDB(ctx, "JobRepository.ClaimPendingJob", nil)
 	defer func() {
@@ -66,7 +74,7 @@ func (r *JobRepository) ClaimPendingJob(ctx context.Context) (result *JobModel, 
 	}()
 
 	now := time.Now()
-	stuckThreshold := now.Add(-stuckJobTimeout)
+	stuckThreshold := now.Add(-r.stuckTimeout)
 
 	var m JobModel
 	tx := r.pg.DB().WithContext(ctx).Raw(`

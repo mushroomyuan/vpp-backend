@@ -216,7 +216,8 @@ internal/resource/
 ├── cmd/main.go                         # 可执行入口（thin main）
 ├── app.go                              # cobra + viper 配置加载
 ├── run.go                              # 初始化 tracing，调用 createServer
-├── server.go                           # 全局 wiring + PrepareRun/Run + graceful shutdown
+├── server.go                           # 组装 wiring（createServer：各层组件装配）
+├── lifecycle.go                        # 生命周期编排（启动顺序 + graceful shutdown）
 ├── config/config.go                    # Options → Config（内部配置）
 ├── options/options.go                  # 外部输入 Options（viper 绑定）
 ├── domain/
@@ -322,7 +323,7 @@ tracing:
 服务在收到 `SIGINT` / `SIGTERM` 后按顺序关闭（30s deadline）：
 
 1. gRPC GracefulStop + HTTP Shutdown（停止接收新流量）
-2. 停止后台 worker（ImportWorker 与 OutboxRelay 的轮询循环）
+2. 排空后台 worker：ImportWorker 停止认领新任务，**在途任务继续跑到完成**（执行跑在与轮询解耦的 context 上）；超过 `worker-shutdown-grace`（默认 20s）未完成才强制中断——被中断的 Job 停留在 `running`，重启后由 stuck 回收（`job-stuck-timeout`，默认 10m）重新认领。OutboxRelay 停轮询后进程会等它退出，避免向已关闭的 Kafka writer 发布
 3. Flush Kafka 缓冲消息并关闭 writer
 4. 停止 Prometheus metrics server
 
@@ -349,6 +350,8 @@ Point 虽在树外，所有权仍跟着树走：`DeleteResource` 删除节点（
 ### ImportWorker：单 goroutine + DB 行级锁
 
 ImportWorker 使用 `SELECT FOR UPDATE SKIP LOCKED` 从 `import_jobs` 表认领任务，保证多节点部署下同一任务只被一个 worker 执行，无需 Redis 分布式锁。Worker 主循环是单 goroutine，不在 `processNext` 内部开新 goroutine。执行器按 `(operation, target)` 注册到 ExecutorRegistry，当前只有 `import+asset/cu/point` 三种（原 `delete+point` 预注册执行器已移除，Point 清理由 `DeleteResource` 同步级联承担）。
+
+停机排空：任务执行与轮询 ctx 解耦，停机只停止认领新任务，在途任务给到 `worker-shutdown-grace`（默认 20s）跑到完成，超时才 `Interrupt` 强制取消；被中断的 Job 留在 `running`，超过 `job-stuck-timeout`（默认 10m）后由其它实例回收重跑，可自愈。
 
 ### 当前值不在本服务
 

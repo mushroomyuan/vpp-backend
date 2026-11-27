@@ -190,15 +190,16 @@ func startDecisionChain(ctx context.Context, in decisionChainInput) (decisionCha
 func newResourceApplication(dsn string) resourceapp.Application {
 	pg := resourceinfra.NewPostgres(platformpostgres.Config{DSN: dsn})
 	nodeInfra := resourceinfra.NewNodeRepository(pg)
+	pointInfra := resourceinfra.NewPointRepository(pg)
 	return resourceapp.NewApplication(resourceapp.Dependencies{
 		SiteRepo:         resourcepg.NewSiteRepositoryPostgres(resourceinfra.NewSiteRepository(pg), nodeInfra),
 		AssetRepo:        resourcepg.NewAssetRepositoryPostgres(resourceinfra.NewAssetRepository(pg), nodeInfra),
 		CURepo:           resourcepg.NewCURepositoryPostgres(resourceinfra.NewCURepository(pg), nodeInfra),
 		CUCapabilityRepo: resourcepg.NewCUCapabilityRepositoryPostgres(resourceinfra.NewCUCapabilityRepository(pg)),
-		PointRepo:        resourcepg.NewPointRepositoryPostgres(resourceinfra.NewPointRepository(pg), nodeInfra),
+		PointRepo:        resourcepg.NewPointRepositoryPostgres(pointInfra, nodeInfra),
 		ScopeRepo:        resourcepg.NewScopeRepositoryPostgres(resourceinfra.NewScopeRepository(pg)),
-		JobRepo:          resourcepg.NewJobRepositoryPostgres(resourceinfra.NewJobRepository(pg)),
-		NodeRepo:         resourcepg.NewNodeRepositoryPostgres(nodeInfra),
+		JobRepo:          resourcepg.NewJobRepositoryPostgres(resourceinfra.NewJobRepository(pg, 0)),
+		NodeRepo:         resourcepg.NewNodeRepositoryPostgres(nodeInfra, pointInfra),
 		Metrics:          noopMetrics{},
 	})
 }

@@ -77,6 +77,24 @@ func (e *stubExecutor) callCount() int {
 	return e.calls
 }
 
+// blockingExecutor blocks until released or its context is cancelled, to
+// simulate a long-running in-flight job during shutdown.
+type blockingExecutor struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (e *blockingExecutor) Execute(ctx context.Context, _ *model.Job) ([]byte, error) {
+	e.once.Do(func() { close(e.started) })
+	select {
+	case <-e.release:
+		return []byte(`{"ok":true}`), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func runningJob(op model.JobOperationType, target model.JobTargetType) *model.Job {
 	now := time.Now()
 	return &model.Job{
@@ -99,6 +117,13 @@ func TestNewImportWorker_DefaultPollInterval(t *testing.T) {
 	w := NewImportWorker(&stubJobRepo{}, ExecutorRegistry{}, ImportWorkerConfig{})
 	if w.interval != defaultPollInterval {
 		t.Fatalf("interval = %v, want %v", w.interval, defaultPollInterval)
+	}
+}
+
+func TestNewImportWorker_DefaultShutdownGrace(t *testing.T) {
+	w := NewImportWorker(&stubJobRepo{}, ExecutorRegistry{}, ImportWorkerConfig{})
+	if w.ShutdownGrace() != DefaultShutdownGrace {
+		t.Fatalf("ShutdownGrace = %v, want %v", w.ShutdownGrace(), DefaultShutdownGrace)
 	}
 }
 
@@ -303,4 +328,90 @@ func TestStart_ProcessesClaimedJob(t *testing.T) {
 		t.Fatalf("status = %q, want %q", saved.Status, model.JobStatusSuccess)
 	}
 	cancel()
+}
+
+// Cancelling the poll context must stop claiming new jobs but let the
+// in-flight job run to completion — Start only returns afterwards.
+func TestStart_WaitsForInFlightJobOnCancel(t *testing.T) {
+	job := runningJob(model.JobOperationImport, model.JobTargetCU)
+	repo := &stubJobRepo{claimJob: job}
+	exec := &blockingExecutor{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	reg := ExecutorRegistry{
+		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetCU}: exec,
+	}
+	w := NewImportWorker(repo, reg, ImportWorkerConfig{PollInterval: time.Millisecond})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		w.Start(ctx)
+		close(done)
+	}()
+
+	<-exec.started // job is in flight
+	cancel()       // shutdown signal: stop claiming, must not kill execution
+
+	select {
+	case <-done:
+		t.Fatal("Start returned while a job was still in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(exec.release) // executor finishes naturally
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start did not return after the in-flight job finished")
+	}
+
+	saved := repo.lastSaved()
+	if saved == nil || saved.Status != model.JobStatusSuccess {
+		t.Fatalf("in-flight job should complete and save, got %+v", saved)
+	}
+}
+
+// Interrupt force-cancels the in-flight execution (shutdown grace expired);
+// the job then takes the failure path.
+func TestInterrupt_CancelsInFlightJob(t *testing.T) {
+	job := runningJob(model.JobOperationImport, model.JobTargetCU)
+	repo := &stubJobRepo{claimJob: job}
+	exec := &blockingExecutor{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	reg := ExecutorRegistry{
+		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetCU}: exec,
+	}
+	w := NewImportWorker(repo, reg, ImportWorkerConfig{PollInterval: time.Millisecond})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		w.Start(ctx)
+		close(done)
+	}()
+
+	<-exec.started
+	cancel()
+	w.Interrupt() // grace expired: force-cancel the execution context
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start did not return after Interrupt")
+	}
+
+	saved := repo.lastSaved()
+	if saved == nil || saved.Status != model.JobStatusFailed {
+		t.Fatalf("interrupted job should be saved as failed, got %+v", saved)
+	}
+}
+
+// Interrupt with no in-flight job must be a no-op.
+func TestInterrupt_NoInFlightJob(t *testing.T) {
+	w := NewImportWorker(&stubJobRepo{}, ExecutorRegistry{}, ImportWorkerConfig{})
+	w.Interrupt()
 }

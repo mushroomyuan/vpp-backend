@@ -16,7 +16,8 @@ cmd/main.go        → thin main（不做 wiring）
 app.go             → cobra + viper 配置加载（Options）
 config/config.go   → Options → Config（内部配置）
 run.go             → Run(cfg)：cross-cutting init + createServer
-server.go          → createServer wiring + PrepareRun + Run（生命周期）
+server.go          → createServer wiring（组件装配）
+lifecycle.go       → PrepareRun + Run（生命周期编排：启动顺序 + 优雅关停，详见 GRACEFUL_SHUTDOWN.md）
 ```
 
 ---
@@ -76,7 +77,7 @@ adapter/inbound/http.MountGateway(...)           // gin + grpc-gateway
    - 启动 gRPC server
    - 启动 import worker（后台 goroutine）
    - 启动 HTTP server（gin + gateway）
-   - 监听 `SIGINT/SIGTERM`，触发 graceful shutdown（30s deadline）
+   - 监听 `SIGINT/SIGTERM`，触发 graceful shutdown（30s deadline；ImportWorker 在途任务排空见 `worker-shutdown-grace`）
 
 ---
 

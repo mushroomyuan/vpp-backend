@@ -161,12 +161,12 @@ flowchart LR
 | **Point 所有权跟随树** | Point 虽在树外，删除节点（含子树）会同事务级联软删受影响 CU 的全部 points（附 `point.deleted` outbox 事件）；Move/BatchMove 移动 CU 时同步更新其 points 的 `asset_id`；CU 离开 active 生命周期时同事务禁用其 points（附 `point.updated` 事件），重新激活不自动恢复。删除是集合 UPDATE，因此不需要异步批量删除队列 |
 | **CU 能力模型** | `cu_capabilities`：capability_id + schema_version + spec(JSONB) + enabled + version，写入时用 `contracts.ValidateCapabilitySpec` 按注册 schema 校验 |
 | **resource_revision** | 由范围内 nodes/capabilities/bindings 的版本号算出，Decision 缓存解析结果并在下发前比对，目录变了即拒绝执行，是资源一致性的锚点 |
-| **任务认领** | `SELECT ... FOR UPDATE SKIP LOCKED`：pending 到点可领；running 卡死可被回收重领；`attempts++`，`max_attempts` 默认 3 |
+| **任务认领** | `SELECT ... FOR UPDATE SKIP LOCKED`：pending 到点可领；running 超过 `job-stuck-timeout`（默认 10m）可被回收重领；`attempts++`，`max_attempts` 默认 3 |
 | **失败补偿** | 导入执行器失败时按已写入的分片反向删除，保证 `RetryJob` 重跑幂等 |
 | **事件非对称（与 Gateway 的约定）** | CU 删除/禁用 → 发事件，Gateway 自动 disable mapping；CU 创建 → 不自动建 mapping（创建时还不知道 ExternalSystem/ExternalID，Onboarding 由管理端显式两步走） |
 | **事务型 outbox** | 所有变更事件（含 import.completed）与业务写入在**同一事务**落 `resource_event_outbox`，OutboxRelay 轮询 claim（`FOR UPDATE SKIP LOCKED`）后投递 Kafka，失败指数退避、卡死（publishing 超 2 分钟）自动回收；语义 at-least-once，消费方需幂等 |
 | **优雅降级** | Kafka 未配置 → log-only 发布器，relay 照常标记 published，不影响 CRUD；`auth.trust-proxy-headers: false` → 本地直连 :8082 跳过鉴权（仅供调试） |
-| **优雅停机** | SIGINT/SIGTERM → 先停 gRPC/HTTP 新流量 → 停 ImportWorker / OutboxRelay → flush Kafka → 最后停 metrics（30s deadline）；未投递的 outbox 行重启后由 relay 续投 |
+| **优雅停机** | SIGINT/SIGTERM → 先停 gRPC/HTTP 新流量 → ImportWorker 停止认领新任务、在途任务跑完（超 `worker-shutdown-grace` 才中断，Job 留 `running` 靠 stuck 回收自愈）、等 OutboxRelay 退出 → flush Kafka → 最后停 metrics（30s deadline）；未投递的 outbox 行重启后由 relay 续投 |
 
 ## 五、与其它服务的边界
 
