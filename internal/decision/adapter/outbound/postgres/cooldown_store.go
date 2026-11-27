@@ -85,8 +85,8 @@ func normalizeCooldownKey(key policy.CooldownKey) policy.CooldownKey {
 
 // writeCooldown inserts or replaces the window.
 // onlyIfExpired makes a live window return false without changing it.
-// Time is compared in Go. The version column is the compare-and-swap, so sqlite
-// text timestamps and Postgres timestamptz do not have to sort the same way.
+// Time is compared in Go and the version column is the compare-and-swap: the
+// claim is won by whoever updates the row first, not by timestamp predicates.
 func writeCooldown(tx *gorm.DB, key policy.CooldownKey, now, until time.Time, objectiveID, planID string, onlyIfExpired bool) (bool, error) {
 	key = normalizeCooldownKey(key)
 	if err := key.Validate(); err != nil {

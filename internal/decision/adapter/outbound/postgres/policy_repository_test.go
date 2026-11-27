@@ -6,17 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
-
 	"github.com/mushroomyuan/vpp-backend/decision/domain/policy"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 )
 
 func TestPolicyRepository_NameLockAndSoftDelete(t *testing.T) {
-	repo := newSQLiteRepo(t)
+	repo := newPolicyRepo(t)
 	ctx := context.Background()
 
 	first := mustPolicy(t, "11111111-1111-4111-8111-111111111111", "tenant-1", "asset soc")
@@ -86,30 +82,10 @@ func TestPolicyRepository_NameLockAndSoftDelete(t *testing.T) {
 	}
 }
 
-func newSQLiteRepo(t *testing.T) *PolicyRepository {
+func newPolicyRepo(t *testing.T) *PolicyRepository {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&PolicyModel{}, &SOCThresholdSpecModel{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`
-		CREATE UNIQUE INDEX IF NOT EXISTS uq_decision_policies_tenant_name
-		ON decision_policies (tenant_id, name)
-		WHERE deleted_at IS NULL
-	`).Error; err != nil {
-		t.Fatal(err)
-	}
-	return NewPolicyRepository(platformpostgres.NewPostgresWithDB(db))
+	resetTables(t)
+	return NewPolicyRepository(platformpostgres.NewPostgresWithDB(testGormDB))
 }
 
 func mustPolicy(t *testing.T, id, tenantID, name string) *policy.Policy {

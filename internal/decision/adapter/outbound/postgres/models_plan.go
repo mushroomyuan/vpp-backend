@@ -133,7 +133,7 @@ func (CooldownModel) TableName() string { return "decision_policy_cooldowns" }
 
 // OutboxModel is the durable handoff from the plan transaction to Dispatch.
 // LeaseUntil is compared in the application, not as a SQL timestamp predicate,
-// so a sqlite test and Postgres agree on who owns the row.
+// so lease ownership never depends on timestamp formatting or precision.
 type OutboxModel struct {
 	ID          string     `gorm:"column:id;primaryKey;type:uuid"`
 	TenantID    string     `gorm:"column:tenant_id;not null"`

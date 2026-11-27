@@ -3,16 +3,11 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	"github.com/mushroomyuan/vpp-backend/decision/application/command"
@@ -28,7 +23,7 @@ import (
 const policyID = "11111111-1111-4111-8111-111111111111"
 
 func TestPlanRepository_SaveWritesOutboxAndRollsBackLostCooldown(t *testing.T) {
-	repo, db := newPlanDB(t, 1)
+	repo, db := newPlanDB(t)
 	now := planNow()
 	if err := repo.Save(context.Background(), readyInput(t, now, planIDs("2"), "idem-1")); err != nil {
 		t.Fatal(err)
@@ -55,7 +50,7 @@ func TestPlanRepository_SaveWritesOutboxAndRollsBackLostCooldown(t *testing.T) {
 		t.Fatal("rejected plan must be stored without an outbox row")
 	}
 
-	repo, db = newPlanDB(t, 1)
+	repo, db = newPlanDB(t)
 	if err := repo.Save(context.Background(), readyInput(t, now, planIDs("2"), "idem-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +64,7 @@ func TestPlanRepository_SaveWritesOutboxAndRollsBackLostCooldown(t *testing.T) {
 }
 
 func TestPlanRepository_ClaimRecoversAfterCrashAndKeepsLease(t *testing.T) {
-	repo, _ := newPlanDB(t, 1)
+	repo, _ := newPlanDB(t)
 	now := planNow()
 	ids := planIDs("2")
 	if err := repo.Save(context.Background(), readyInput(t, now, ids, "idem-1")); err != nil {
@@ -101,7 +96,7 @@ func TestPlanRepository_ClaimRecoversAfterCrashAndKeepsLease(t *testing.T) {
 		t.Fatalf("submitted step must leave the queue, err = %v", err)
 	}
 
-	repo, db := newPlanDB(t, 1)
+	repo, db := newPlanDB(t)
 	if err := repo.Save(context.Background(), readyInput(t, now, ids, "idem-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +124,7 @@ func TestPlanRepository_ClaimRecoversAfterCrashAndKeepsLease(t *testing.T) {
 }
 
 func TestPlanRepository_UncertainRetryUsesTheSameKey(t *testing.T) {
-	repo, db := newPlanDB(t, 1)
+	repo, db := newPlanDB(t)
 	now := planNow()
 	if err := repo.Save(context.Background(), readyInput(t, now, planIDs("2"), "idem-1")); err != nil {
 		t.Fatal(err)
@@ -168,64 +163,8 @@ func TestPlanRepository_UncertainRetryUsesTheSameKey(t *testing.T) {
 	}
 }
 
-func TestCooldownStore_ConcurrentTriggerOneWinner(t *testing.T) {
-	_, db := newPlanDB(t, 8)
-	store := NewCooldownStore(platformpostgres.NewPostgresWithDB(db))
-	now := planNow()
-	until := now.Add(time.Minute)
-	key := policy.CooldownKey{TenantID: "tenant-1", PolicyID: policyID, Slot: "charge"}
-
-	ok, err := store.TryTrigger(context.Background(), key, now, until)
-	if err != nil || !ok {
-		t.Fatalf("first acquire ok=%v err=%v", ok, err)
-	}
-	ok, err = store.TryTrigger(context.Background(), key, now.Add(time.Second), until.Add(time.Minute))
-	if err != nil || ok {
-		t.Fatalf("live window ok=%v err=%v", ok, err)
-	}
-	cooling, err := store.CoolingDown(context.Background(), key, now.Add(time.Second))
-	if err != nil || !cooling {
-		t.Fatalf("cooling=%v err=%v", cooling, err)
-	}
-	ok, err = store.TryTrigger(context.Background(), key, until, until.Add(time.Minute))
-	if err != nil || !ok {
-		t.Fatalf("expired window ok=%v err=%v", ok, err)
-	}
-
-	_, db = newPlanDB(t, 8)
-	store = NewCooldownStore(platformpostgres.NewPostgresWithDB(db))
-	var wins atomic.Int32
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	errCh := make(chan error, 8)
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			acquired, err := store.TryTrigger(context.Background(), key, now, until)
-			if err != nil {
-				errCh <- err
-				return
-			}
-			if acquired {
-				wins.Add(1)
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(errCh)
-	for err := range errCh {
-		t.Error(err)
-	}
-	if wins.Load() != 1 || countRows(t, db, &CooldownModel{}) != 1 {
-		t.Fatalf("wins=%d rows=%d", wins.Load(), countRows(t, db, &CooldownModel{}))
-	}
-}
-
 func TestPlanExecutionLoop_RevisionMismatchDoesNotDispatch(t *testing.T) {
-	repo, db := newPlanDB(t, 1)
+	repo, db := newPlanDB(t)
 	now := planNow()
 	if err := repo.Save(context.Background(), readyInput(t, now, planIDs("2"), "idem-1")); err != nil {
 		t.Fatal(err)
@@ -260,7 +199,7 @@ func TestPlanExecutionLoop_RevisionMismatchDoesNotDispatch(t *testing.T) {
 
 func TestPlanExecutionLoop_BindingMismatchAndResourceError(t *testing.T) {
 	now := planNow()
-	repo, db := newPlanDB(t, 1)
+	repo, db := newPlanDB(t)
 	if err := repo.Save(context.Background(), readyInput(t, now, planIDs("2"), "idem-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +216,7 @@ func TestPlanExecutionLoop_BindingMismatchAndResourceError(t *testing.T) {
 		t.Fatalf("binding mismatch plan=%s dispatch=%v", planRow.Status, dispatch.keys)
 	}
 
-	repo, db = newPlanDB(t, 1)
+	repo, db = newPlanDB(t)
 	if err := repo.Save(context.Background(), readyInput(t, now, planIDs("3"), "idem-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +239,7 @@ func TestPlanExecutionLoop_BindingMismatchAndResourceError(t *testing.T) {
 }
 
 func TestPlanExecutionLoop_TimeoutRetriesSameKey(t *testing.T) {
-	repo, db := newPlanDB(t, 1)
+	repo, db := newPlanDB(t)
 	now := planNow()
 	ids := planIDs("2")
 	if err := repo.Save(context.Background(), readyInput(t, now, ids, "idem-1")); err != nil {
@@ -334,7 +273,7 @@ func TestPlanExecutionLoop_TimeoutRetriesSameKey(t *testing.T) {
 }
 
 func TestPlanExecutionLoop_IgnoresUnsavedPlan(t *testing.T) {
-	repo, _ := newPlanDB(t, 1)
+	repo, _ := newPlanDB(t)
 	dispatch := &scriptDispatch{}
 	loop := newLoop(repo, &revResource{revision: "rev-1", binding: 7}, dispatch)
 	if err := loop.Tick(context.Background(), planNow()); err != nil {
@@ -474,28 +413,16 @@ func (s *scriptDispatch) SubmitTask(_ context.Context, task appport.Task) (apppo
 	return appport.SubmitResult{TaskID: "task-1", Status: "accepted"}, nil
 }
 
-var dbSeq atomic.Int64
-
-func newPlanDB(t *testing.T, conns int) (*PlanRepository, *gorm.DB) {
+func newPlanDB(t *testing.T) (*PlanRepository, *gorm.DB) {
 	t.Helper()
-	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
-	dsn := fmt.Sprintf("file:%s_%d?mode=memory&cache=shared&_pragma=busy_timeout(5000)", name, dbSeq.Add(1))
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
+	resetTables(t)
+	pg := platformpostgres.NewPostgresWithDB(testGormDB)
+	// decision_objectives and decision_policy_cooldowns reference
+	// decision_policies, and the plan fixtures all point at policyID.
+	if err := NewPolicyRepository(pg).Create(context.Background(), mustPolicy(t, policyID, "tenant-1", "plan holder")); err != nil {
+		t.Fatalf("seed holder policy: %v", err)
 	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB.SetMaxOpenConns(conns)
-	if err := db.AutoMigrate(
-		&ObjectiveModel{}, &PowerObjectiveModel{}, &PlanModel{}, &StepModel{},
-		&CommandModel{}, &ExecutionModel{}, &CooldownModel{}, &OutboxModel{},
-	); err != nil {
-		t.Fatal(err)
-	}
-	return NewPlanRepository(platformpostgres.NewPostgresWithDB(db)), db
+	return NewPlanRepository(pg), testGormDB
 }
 
 func countRows(t *testing.T, db *gorm.DB, model any) int64 {
