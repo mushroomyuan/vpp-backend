@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package resourcepb;
+
+option go_package = "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen;resourcepb";
+
+import "modules/asset.proto";
+import "modules/cu.proto";
+import "modules/point.proto";
+import "modules/error.proto";
+
+
+// ── Batch import — synchronous, single transaction ──────────────────────
+//
+// Each RPC imports one homogeneous batch in a single transaction: any
+// validation or persistence failure rolls back the whole request. Pass an
+// idempotency key to make retries safe after a client-side timeout: entity
+// IDs are derived deterministically from (tenant, key, item index) and
+// replayed rows are skipped instead of duplicated.
+
+// Asset import — scope: tenant + site
+message ImportAssetsRequest {
+  string TenantID = 1;
+  string SiteID = 2;
+  string idempotency_key = 3;
+  repeated AssetItem items = 4;
+}
+
+// CU import — scope: tenant + asset
+message ImportCUsRequest {
+  string TenantID = 1;
+  string AssetID = 2;
+  string idempotency_key = 3;
+  repeated CUItem items = 4;
+}
+
+// Point import — scope: tenant + asset + CU
+message ImportPointsRequest {
+  string TenantID = 1;
+  string AssetID = 2;
+  string CUID = 3;
+  string idempotency_key = 4;
+  repeated PointItem items = 5;
+}
+
+// ImportResult is shared by all three import RPCs.
+message ImportResult {
+  repeated string          created_ids   = 1; // IDs of rows actually inserted
+  int64                    skipped_count = 2; // rows skipped by idempotent replay
+  repeated BatchItemError  failed_items  = 3; // set only when validation fails
+}

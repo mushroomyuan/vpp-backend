@@ -5,8 +5,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/resource/application/command"
 	"github.com/mushroomyuan/vpp-backend/resource/application/query"
 	"github.com/mushroomyuan/vpp-backend/resource/application/worker"
-	"github.com/mushroomyuan/vpp-backend/resource/application/worker/executors"
-	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
 )
 
@@ -43,9 +41,10 @@ type Commands struct {
 	UpdatePoint command.UpdatePointHandler
 	DeletePoint command.DeletePointHandler
 
-	// Job
-	SubmitBatchImport command.SubmitBatchImportHandler
-	RetryJob          command.RetryJobHandler
+	// Batch import (synchronous, single transaction)
+	ImportAssets command.ImportAssetsHandler
+	ImportCUs    command.ImportCUsHandler
+	ImportPoints command.ImportPointsHandler
 }
 
 type Queries struct {
@@ -73,14 +72,9 @@ type Queries struct {
 
 	// Scope
 	ResolveScope query.ResolveScopeHandler
-
-	// Job
-	GetJob query.GetJobHandler
 }
 
 type Workers struct {
-	ImportWorker *worker.ImportWorker
-	Executors    worker.ExecutorRegistry
 	// OutboxRelay is nil when Dependencies.OutboxRepo is not wired (tests).
 	OutboxRelay *worker.OutboxRelay
 }
@@ -92,7 +86,6 @@ type Dependencies struct {
 	CURepo           port.CURepository
 	CUCapabilityRepo port.CUCapabilityRepository
 	PointRepo        port.PointRepository
-	JobRepo          port.JobRepository
 	NodeRepo         port.NodeRepository
 	ScopeRepo        port.ScopeRepository
 
@@ -100,8 +93,7 @@ type Dependencies struct {
 	Metrics decorator.MetricsClient
 
 	// Workers
-	ImportWorkerConfig worker.ImportWorkerConfig
-	OutboxRelayConfig  worker.OutboxRelayConfig
+	OutboxRelayConfig worker.OutboxRelayConfig
 
 	// Event bus — consumed only by the OutboxRelay; handlers no longer publish
 	// directly, they append outbox rows inside the business transaction.
@@ -123,12 +115,6 @@ func NewApplication(deps Dependencies) Application {
 	}
 	if deps.ScopeRepo == nil {
 		panic("NewApplication: ScopeRepo is required")
-	}
-
-	workerRegistry := worker.ExecutorRegistry{
-		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetAsset}: executors.NewAssetImportExecutor(deps.AssetRepo, deps.JobRepo),
-		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetCU}:    executors.NewCUImportExecutor(deps.CURepo, deps.JobRepo),
-		model.JobKind{Operation: model.JobOperationImport, Target: model.JobTargetPoint}: executors.NewPointImportExecutor(deps.PointRepo, deps.JobRepo),
 	}
 
 	var outboxRelay *worker.OutboxRelay
@@ -164,9 +150,10 @@ func NewApplication(deps Dependencies) Application {
 			UpdatePoint: command.NewUpdatePointHandler(deps.PointRepo, deps.Metrics),
 			DeletePoint: command.NewDeletePointHandler(deps.PointRepo, deps.Metrics),
 
-			// Job
-			SubmitBatchImport: command.NewSubmitBatchImportHandler(deps.JobRepo, deps.Metrics),
-			RetryJob:          command.NewRetryJobHandler(deps.JobRepo, deps.Metrics),
+			// Batch import (synchronous, single transaction)
+			ImportAssets: command.NewImportAssetsHandler(deps.AssetRepo, deps.Metrics),
+			ImportCUs:    command.NewImportCUsHandler(deps.CURepo, deps.Metrics),
+			ImportPoints: command.NewImportPointsHandler(deps.PointRepo, deps.Metrics),
 		},
 		Queries: Queries{
 			// Site
@@ -192,14 +179,9 @@ func NewApplication(deps Dependencies) Application {
 			ListPoints: query.NewListPointsHandler(deps.PointRepo, deps.Metrics),
 
 			ResolveScope: query.NewResolveScopeHandler(deps.ScopeRepo, deps.Metrics),
-
-			// Job
-			GetJob: query.NewGetJobHandler(deps.JobRepo, deps.Metrics),
 		},
 		Workers: Workers{
-			Executors:    workerRegistry,
-			ImportWorker: worker.NewImportWorker(deps.JobRepo, workerRegistry, deps.ImportWorkerConfig),
-			OutboxRelay:  outboxRelay,
+			OutboxRelay: outboxRelay,
 		},
 	}
 }

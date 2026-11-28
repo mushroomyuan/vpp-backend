@@ -49,80 +49,49 @@ CU 的调度能力不是自由标签，而是**带 schema 校验的能力实例*
 
 本服务只回答资源树、能力、指标绑定和安全约束。当前测点值在 Telemetry 快照里。Decision 自己做范围展开（经 ResolveScope）和状态采集（Telemetry GetSnapshots）。Resource 不连接 Redis，也不合并运行时字段。
 
-### 5. 异步批量导入（重点）
+### 5. 批量导入（重点）
 
-单条 CRUD 同步完成；大批量 Asset / CU / Point 走 **提交即返回 + 后台 Worker 执行**，避免阻塞 API。
+单条 CRUD 同步完成；批量导入同样在**请求内同步完成**（单事务），不引入后台队列。
 
 #### 总体流程
 
 ```
-客户端                Resource API              import_jobs              ImportWorker
-  │  SubmitBatchImport      │                       │                         │
-  │────────────────────────▶│ 校验条目               │                         │
-  │                         │ 写 Job(pending)       │                         │
-  │◀──── JobID ─────────────│──────────────────────▶│                         │
-  │                         │                       │  轮询 ClaimPending       │
-  │  GetJob（查进度）        │◀──────────────────────│◀── FOR UPDATE SKIP LOCKED
-  │────────────────────────▶│                       │     running + 执行       │
-  │                         │                       │     分片写入 / 更新进度   │
-  │                         │                       │     success / failed     │
+客户端                Resource API              Postgres
+  │  ImportAssets/CUs/Points │                      │
+  │────────────────────────▶│ 逐条校验               │
+  │                         │ 构建模型（ID 派生）     │
+  │                         │ 单事务批量插入          │
+  │                         │（含 outbox 事件）      ──▶│
+  │◀──── created_ids ───────│                       │
 ```
 
-#### 提交阶段（同步）
+导入是**同步、单事务**的：不再有 job 表 / Worker / 补偿机制（改造原因见
+`docs/LESSON_BATCH_IMPORT_OVERENGINEERING.md`）。
 
-`SubmitBatchImport` 一次只提交一种目标（Asset / CU / Point，proto oneof）：
+#### 提交与执行（同一请求内完成）
 
-1. **逐条校验** payload；不合法条目进入 `FailedItems`  
-2. 若有校验失败 → **不建 Job**，同步返回错误与失败明细  
-3. 全部合法 → 落库 `import_jobs`（`pending`），返回 `JobID`  
+导入按资源拆为三个 RPC——`ImportAssets` / `ImportCUs` / `ImportPoints`，语义完全一致：
 
-请求里的 `BatchSize` 写入 payload，控制执行期每批写入条数（0 = 执行器默认值）。
+1. **条数上限**：单次最多 `MaxImportItems = 5000` 条，超限返回 InvalidArgument，由客户端自行分批；
+2. **逐条校验** payload；不合法条目进入 `failed_items` 同步返回，**不写入任何数据**；
+3. 全部合法 → 构建 domain 模型 → **单事务批量插入**，任何失败整体回滚（原子性由数据库提供，无应用层补偿）；
+4. 返回 `created_ids` 与 `skipped_count`。
 
-#### 执行阶段（异步）
+#### 幂等重试
 
-进程内 **ImportWorker**（单 goroutine，默认 5s 轮询，可配 `worker-poll-interval`）：
+请求可携带可选的 `idempotency_key`：实体 ID 由 `(tenant|key|item index)` 确定性派生（UUID v5，SHA-1），插入前按 ID 查重，已存在的行跳过并计入 `skipped_count`（只跳过 PK 冲突；point 的业务唯一索引冲突如重复 metric 仍报错）。客户端超时后带相同 key 重试不会产生重复数据。不传 key 时使用随机 UUID，无幂等保护。
 
-1. `ClaimPending`：原子认领一条可执行任务（`SELECT … FOR UPDATE SKIP LOCKED`）  
-   - 多副本下同一 Job 只会被一个实例抢走，无需 Redis 分布式锁  
-   - 可认领：`pending` 且 `next_retry_at` 已到（或为空）；或超过 `job-stuck-timeout`（默认 10m）未更新的 `running`（崩溃回收）  
-2. 按 `JobKind(operation, target)` 从 **ExecutorRegistry** 取执行器  
-3. Executor：反序列化 payload → **按 BatchSize 分片写库** → 每片后 `UpdateProgress` 落库（`GetJob` 可见中间进度）  
-4. 成功 → `Complete`（`result_json` 含创建 ID 等），`resource.import.completed` 事件随这次 Save **同事务写入 outbox 表**；失败 → 对已写入分片做 **补偿删除** 后 `Fail`（错误信息入库），`RetryJob` 可安全重跑  
+#### 事件
 
-**停机语义**：任务执行跑在与轮询 ctx 解耦的 context 上（`context.WithoutCancel`）。收到停机信号后 worker 停止认领新任务，但在途任务继续跑到完成（结果正常落库）；超过 `worker-shutdown-grace`（默认 20s）仍未完成才由 server 调 `Interrupt()` 强制取消——此时 Job 停留在 `running`，重启后靠 stuck 回收重跑。
-
-当前注册的执行器：
-
-| Operation | Target | Executor | 提交入口 |
-|-----------|--------|----------|---------|
-| `import` | `asset` / `cu` / `point` | 批量创建 | `SubmitBatchImport` |
+成功（实际插入 > 0 行）时，`resource.import.completed` 事件随插入事务写入 outbox 表，由 OutboxRelay 异步投递（at-least-once）。payload 含 `tenant_id / target_type / total / succeeded`。
 
 > 曾经有过 `delete+point` 异步批量删除执行器（无提交入口的预注册半成品），已随级联删除落地移除——Point 清理由 `DeleteResource` 同步级联承担，大批量删除是单条集合 UPDATE，不需要异步队列。
 
-`resource.import.completed` 与 Job 完成状态在同一事务落库（outbox），由 OutboxRelay 异步投递，Job 成功即事件必达（at-least-once）。
-
-#### 状态与重试
-
-```
-pending → running → success
-                  ↘ failed
-```
-
-| 项 | 行为 |
-|----|------|
-| 进度字段 | `total` / `succeeded` / `failed_count`；执行中可更新 |
-| `MaxAttempts` | 默认 3（`import_jobs.max_attempts`）；认领时 `attempts++` |
-| 失败后 | 状态 `failed`；`RetryJob` 将任务 `ResetForRetry` → `pending`，由 Worker 再次认领 |
-| 卡住任务 | `running` 超时未结束可被其他/本实例重新认领 |
-
-客户端侧：提交后轮询 `GetJob`，或依赖后续事件；失败时调 `RetryJob`（在未超次数时）。
-
 #### 设计取舍（为何这样）
 
-- **API 与重活解耦**：大批量不拖垮 gRPC/HTTP 超时  
-- **单 Worker + 行锁**：MVP 规模够用，多节点安全，避免进程内并发池复杂度  
-- **分片写入**：控制单次事务/内存；进度可观测  
-- **校验前置**：明显脏数据不同步进队列  
+- **量级决定架构**：单次导入至多几万条（point 是数量主体），批量 INSERT 万级行/秒，单事务秒级完成，远低于网关超时，无需分片与后台队列
+- **幂等键而非撤销**：重试安全由确定性 ID + 查重跳过提供，替代原先不可靠的"补偿删除"
+- **校验前置**：明显脏数据直接同步拒绝  
 
 ### 6. 生命周期事件（对 Gateway）
 
@@ -158,12 +127,10 @@ flowchart TB
     subgraph Resource["vpp-resource"]
         HTTP["HTTP :8082<br/>grpc-gateway + AuthMiddleware<br/>（Casdoor userinfo + Casbin PDP）"]
         GRPC["gRPC :5002"]
-        App["Application（CQRS）<br/>CRUD · 树操作 · 能力 · Job"]
+        App["Application（CQRS）<br/>CRUD · 树操作 · 能力 · 同步批量导入"]
         ScopeQ["ResolveScope<br/>快照 + 分类 + revision"]
-        Worker["ImportWorker"]
-        Exec["Executors<br/>import asset/cu/point"]
-        Dom["Domain<br/>Site · Asset · CU · Point<br/>CUCapability · Job · ResolveSnapshot"]
-        PG[("Postgres<br/>nodes + 扩展表<br/>points / cu_capabilities<br/>point_safety_constraints / import_jobs<br/>resource_event_outbox")]
+        Dom["Domain<br/>Site · Asset · CU · Point<br/>CUCapability · ResolveSnapshot"]
+        PG[("Postgres<br/>nodes + 扩展表<br/>points / cu_capabilities<br/>point_safety_constraints<br/>resource_event_outbox")]
         Relay["OutboxRelay<br/>轮询 claim → 发布<br/>失败指数退避"]
         Pub["Event Publisher"]
     end
@@ -190,11 +157,7 @@ flowchart TB
     ScopeQ --> Dom
     ScopeQ --> PG
 
-    App -->|SubmitBatchImport| PG
-    Worker -->|ClaimPending| PG
-    Worker --> Exec
-    Exec -->|分片写入| PG
-    Worker -->|完成时 import.completed<br/>随 Save 落 outbox| PG
+    App -->|ImportAssets/CUs/Points 同步单事务导入| PG
 
     Sim -.->|List CU/Point| GRPC
 ```

@@ -2,7 +2,7 @@
 
 记录**评审确认合理、但当前不实施**的优化改动。每条包含：背景、暂缓理由（含当时的结构性前提）、复评触发条件。前提变化（如并发模型改变）时优先复核相关条目。
 
-最近更新：2026-11-25
+最近更新：2026-11-28
 
 ---
 
@@ -36,19 +36,22 @@
 - **暂缓理由（2026-11-25）**：当前事件量低（CRUD 触发，非遥测级频率），短期不会构成存储压力；且保留已发布行对排查"事件到底发没发"有帮助。
 - **复评触发**：表行数增长到影响认领查询（`WHERE status='pending'` 走索引，理论上不受 published 行数量影响，但 vacuum/存储成本会上升）；或运维提出归档需求。
 
-## D-5 ImportWorker 进程内并发：worker 池化
+## D-5 ~~ImportWorker 进程内并发：worker 池化~~（已失效）
 
-- **位置**：`internal/resource/application/worker/import_worker.go`（单 goroutine 轮询，每 tick 认领 1 个 job 并同步执行完）。
-- **内容**：job 级并行度当前 = 副本数 × 1。若导入变频繁，进程内扩容路径已预留：Start 循环改为「信号量（buffered channel，容量 N）占坑 → ClaimPending → 丢给池 goroutine 执行」，原 processNext 后半段变成 `executeJob(job)`。配套改动两处：① `Interrupt` 从单槽位 `execCancel` 改为 worker 级共享 `runCtx`（`WithCancel(WithoutCancel(ctx))` 派生所有 job 执行 ctx，`Interrupt()` = 一次 `runCancel()` 取消全部在途）；② 排空从"Start 返回即在途结束"改为 `sync.WaitGroup` 等待全部在途任务——server 侧 `drainWorkers` 语义不变、不用改。新增配置 `worker-concurrency`（默认 1 = 现状）。
-- **为什么安全**：并发安全由 SQL 层保证而非 Go 层——`FOR UPDATE SKIP LOCKED` 保证 N 个并发执行的一定是 N 个不同 job；executor 无跨调用状态，GORM/prometheus 均并发安全；outbox 事件随各自 job 事务落库，job 间本无顺序假设。行锁、执行器、outbox 三层都不用动。
-- **暂缓理由（2026-11-26）**：MVP 阶段导入是低频管理端操作，job 级无并行的取舍已在文档中声明；无真实吞吐需求。
-- **若实施，注意**：联动检查 `database.max-open-conns`（每并发执行占连接）；进程崩溃时最多 N 个 job 同时留 `running` 等 stuck 回收，监控告警口径要考虑。
-- **复评触发**：导入任务出现排队延迟（pending 积压）；或副本数受成本限制无法横向扩。
+- **状态**：❌ 已失效（2026-11 重构）。批量导入已改为同步单事务（见 `internal/resource/docs/DECISIONS.md` ADR-003），ImportWorker / job 表 / 补偿机制整体移除，本条对应的扩容路径随之消失。导入吞吐问题若再出现，应复评 D-7 或直接评估"更大量级的导入通道"（文件上传 + 对象存储 + 异步任务），而不是恢复 worker 池化。
 
 ## D-6 Worker 与 API 同进程耦合：部署形态分离（设想）
 
-- **位置**：`internal/resource`（ImportWorker/OutboxRelay 与 gRPC/HTTP 同进程）。
-- **内容**：worker 嵌在 resource 进程里，导致"扩 worker = 扩整个服务节点"，粒度粗。但**不需要拆成独立 worker 服务**——中间路线是「同一二进制、配置分角色」：加配置项（如 `worker.enabled: false`）控制某副本是否启动 worker，K8s 部署两个 Deployment 共用同一镜像——一组 api-only（承接流量，可多副本），一组 worker-only（按导入负载独立伸缩）。行锁（SKIP LOCKED）已保证混合部署安全，两组甚至可以共存期滚动。真正拆独立 worker 服务（独立 main/部署/监控）只在 worker 资源画像与 API 差异巨大时才值得，当前大动干戈无必要。
-- **暂缓理由（2026-11-26）**：无真实扩缩容需求；且 D-5（进程内池化）落地前，worker 吞吐 = 副本数 × 1，多数场景多副本已够。
-- **若实施，注意**：`worker.enabled` 建议同时控制 ImportWorker 与 OutboxRelay；relay 轮询的是共享 outbox 表，只要**至少一个副本在跑 relay** 事件就会投递，api-only 副本照常写 outbox 行（同事务语义不受影响）。
-- **复评触发**：D-5 实施后仍不满足吞吐；或导入负载与 API 负载的伸缩节奏明显不同步。
+- **位置**：`internal/resource`（OutboxRelay 与 gRPC/HTTP 同进程）。
+- **内容**：relay 嵌在 resource 进程里，导致"扩 relay = 扩整个服务节点"，粒度粗。但**不需要拆成独立 worker 服务**——中间路线是「同一二进制、配置分角色」：加配置项控制某副本是否启动 relay，K8s 部署两个 Deployment 共用同一镜像——一组 api-only（承接流量，可多副本），一组跑 relay。SKIP LOCKED 认领已保证混合部署安全，两组甚至可以共存期滚动。真正拆独立 worker 服务（独立 main/部署/监控）只在 relay 资源画像与 API 差异巨大时才值得，当前大动干戈无必要。
+- **暂缓理由（2026-11-26）**：无真实扩缩容需求；relay 负载极低（1s 轮询一张小表）。
+- **若实施，注意**：relay 轮询的是共享 outbox 表，只要**至少一个副本在跑 relay** 事件就会投递，api-only 副本照常写 outbox 行（同事务语义不受影响）。
+- **复评触发**：outbox 事件量显著增长导致 relay 占用可观资源；或 API 与 relay 的伸缩节奏明显不同步。
+
+## D-7 批量导入 INSERT 形态：逐条 / CreateInBatches → unnest / COPY
+
+- **位置**：`internal/resource/infrastructure/persistent/postgres`（`BatchCreatePoint` 的 `CreateInBatches(500)`；asset/cu adapter 的逐条 `CreateNodeTx` + 扩展表插入）。
+- **内容**：point 导入当前是 GORM `CreateInBatches` 分批 multi-row INSERT；asset/cu 导入因要逐条维护 `path`/`depth`，是每行一次 node 插入 + 一次扩展表插入（2N 条语句）。如需进一步压导入耗时，point 侧可改 `unnest` 数组批量插入或 `COPY FROM`；asset/cu 侧可先在内存算好全部 path/depth 再一次性批量插入。
+- **暂缓理由（2026-11-28）**：单请求上限 5000 条（ADR-003），该量级下逐条/分批 INSERT 为秒级，远低于网关超时；更复杂的批量形态收益有限且降低可读性。
+- **若实施，注意**：path/depth 的计算目前依赖插入时读取父节点路径（`prepareNodePathDepthForInsert`），批量化要保证同批内"父也在本批"的顺序与路径推导正确。
+- **复评触发**：单批导入实测耗时接近网关超时；或导入上限需要提高。

@@ -58,9 +58,36 @@ func (r *AssetRepositoryPostgres) Create(ctx context.Context, a *model.Asset, ev
 	return r.FindByID(ctx, a.TenantID, a.ID)
 }
 
-func (r *AssetRepositoryPostgres) BatchCreate(ctx context.Context, assets []*model.Asset) error {
-	return r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+// BatchCreate inserts all assets in a single transaction and returns the IDs
+// actually inserted. Rows whose ID already exists (active or soft-deleted)
+// are skipped so idempotent import replays neither fail nor duplicate; outbox
+// events are written in the same transaction when at least one row was inserted.
+func (r *AssetRepositoryPostgres) BatchCreate(ctx context.Context, assets []*model.Asset, events ...port.ResourceEvent) ([]string, error) {
+	if len(assets) == 0 {
+		return nil, nil
+	}
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	inserted := make([]string, 0, len(assets))
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+		ids := make([]string, len(assets))
+		for i, a := range assets {
+			ids[i] = a.ID
+		}
+		existing, err := r.nodeRepo.FindExistingNodeIDsTx(ctx, tx, assets[0].TenantID, ids)
+		if err != nil {
+			return err
+		}
+		dup := make(map[string]struct{}, len(existing))
+		for _, id := range existing {
+			dup[id] = struct{}{}
+		}
 		for _, a := range assets {
+			if _, exists := dup[a.ID]; exists {
+				continue
+			}
 			if err := prepareNodePathDepthForInsert(ctx, tx, r.nodeRepo, &a.Node); err != nil {
 				return err
 			}
@@ -78,9 +105,17 @@ func (r *AssetRepositoryPostgres) BatchCreate(ctx context.Context, assets []*mod
 			if err := r.repo.CreateAssetTx(ctx, tx, arow); err != nil {
 				return err
 			}
+			inserted = append(inserted, a.ID)
+		}
+		if len(inserted) > 0 {
+			return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return inserted, nil
 }
 
 func (r *AssetRepositoryPostgres) Update(ctx context.Context, a *model.Asset, events ...port.ResourceEvent) error {
@@ -120,20 +155,6 @@ func (r *AssetRepositoryPostgres) Update(ctx context.Context, a *model.Asset, ev
 		return domain.ErrResourceNotFound
 	}
 	return err
-}
-
-// BatchDelete soft-deletes asset nodes and hard-deletes assets extension rows
-// in one transaction. Used by import compensation when a later chunk fails.
-func (r *AssetRepositoryPostgres) BatchDelete(ctx context.Context, tenantID string, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.nodeRepo.BatchSoftDeleteNodesTx(ctx, tx, tenantID, ids); err != nil {
-			return err
-		}
-		return r.repo.BatchDeleteAssetTx(ctx, tx, tenantID, ids)
-	})
 }
 
 func (r *AssetRepositoryPostgres) FindByID(ctx context.Context, tenantID, id string) (*model.Asset, error) {

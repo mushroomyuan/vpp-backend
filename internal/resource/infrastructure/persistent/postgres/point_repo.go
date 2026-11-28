@@ -36,25 +36,56 @@ func (r *PointRepository) CreatePoint(ctx context.Context, m *PointModel, events
 	})
 }
 
-func (r *PointRepository) BatchCreatePoint(ctx context.Context, ms []*PointModel) (err error) {
+// BatchCreatePoint inserts all points in a single transaction and returns the
+// IDs actually inserted. Points whose ID already exists (active or soft-
+// deleted) are skipped so idempotent import replays neither fail nor duplicate
+// rows; outbox events are written in the same transaction when at least one
+// row was inserted.
+func (r *PointRepository) BatchCreatePoint(ctx context.Context, ms []*PointModel, events ...OutboxEventModel) (insertedIDs []string, err error) {
 	_, deferLog := logging.WhenDB(ctx, "PointRepository.BatchCreatePoint", ms)
 	defer func() { deferLog(nil, &err) }()
-	return r.pg.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = r.pg.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ids := make([]string, len(ms))
+		for i, m := range ms {
+			ids[i] = m.ID
+		}
+		var existing []string
+		if err := tx.Unscoped().Model(&PointModel{}).Where("id IN ?", ids).Pluck("id", &existing).Error; err != nil {
+			return err
+		}
+		existingSet := make(map[string]struct{}, len(existing))
+		for _, id := range existing {
+			existingSet[id] = struct{}{}
+		}
+
+		newRows := make([]*PointModel, 0, len(ms))
 		constraints := make([]*PointSafetyConstraintModel, 0)
 		byPointID := make(map[string]*PointSafetyConstraintModel)
 		for _, m := range ms {
-			if m.SafetyConstraint != nil {
-				constraints = append(constraints, m.SafetyConstraint)
-				byPointID[m.ID] = m.SafetyConstraint
-				m.SafetyConstraint = nil
+			if _, dup := existingSet[m.ID]; dup {
+				continue
+			}
+			c := m.SafetyConstraint
+			m.SafetyConstraint = nil
+			newRows = append(newRows, m)
+			insertedIDs = append(insertedIDs, m.ID)
+			if c != nil {
+				constraints = append(constraints, c)
+				byPointID[m.ID] = c
 			}
 		}
 		defer func() {
 			for _, m := range ms {
-				m.SafetyConstraint = byPointID[m.ID]
+				if c, ok := byPointID[m.ID]; ok {
+					m.SafetyConstraint = c
+				}
 			}
 		}()
-		if err := tx.CreateInBatches(ms, 500).Error; err != nil {
+
+		if len(newRows) == 0 {
+			return nil
+		}
+		if err := tx.CreateInBatches(newRows, 500).Error; err != nil {
 			return err
 		}
 		if len(constraints) > 0 {
@@ -62,8 +93,9 @@ func (r *PointRepository) BatchCreatePoint(ctx context.Context, ms []*PointModel
 				return err
 			}
 		}
-		return nil
+		return InsertOutboxEventsTx(ctx, tx, events)
 	})
+	return insertedIDs, err
 }
 
 func (r *PointRepository) UpdatePoint(ctx context.Context, m *PointModel, events ...OutboxEventModel) (err error) {
@@ -160,16 +192,6 @@ func (r *PointRepository) SoftDeletePoint(ctx context.Context, query *builder.Po
 }
 
 // BatchDeletePoint deletes points scoped by tenant.
-func (r *PointRepository) BatchDeletePoint(ctx context.Context, tenantID string, ids []string) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "PointRepository.BatchDeletePoint", ids)
-	defer func() { deferLog(nil, &err) }()
-	if len(ids) == 0 {
-		return nil
-	}
-	q := builder.NewPoint().TenantID(tenantID).IDs(ids...)
-	return q.Fill(r.pg.DB().WithContext(ctx)).Delete(&PointModel{}).Error
-}
-
 // ListActivePointsByCUIDs returns the active (not soft-deleted) points bound
 // to the given CUs. Only id / cu_id / tenant_id are populated; used by the
 // delete cascade to enumerate dependents before retiring them.

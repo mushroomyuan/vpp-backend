@@ -12,7 +12,7 @@ import "modules/cu.proto";
 import "modules/capability.proto";
 import "modules/point.proto";
 import "modules/scope.proto";
-import "modules/job.proto";
+import "modules/imports.proto";
 import "modules/asset.proto";
 
 // ResourceService exposes APIs aligned with the current application layer:
@@ -159,18 +159,31 @@ service ResourceService {
     option (google.api.http) = {delete: "/api/tenants/{TenantID}/points/{ID}"};
   }
 
-  rpc GetJob(GetJobRequest) returns (Job) {
-    option (google.api.http) = {get: "/api/import-jobs/{ID}"};
-  }
-  rpc SubmitBatchImport(SubmitBatchRequest) returns (SubmitBatchResponse) {
+  // ImportAssets synchronously imports one batch of assets in a single
+  // transaction. Atomic: any validation or persistence failure rolls back
+  // the whole request. Pass an idempotency key to make retries safe after
+  // a client-side timeout.
+  rpc ImportAssets(ImportAssetsRequest) returns (ImportResult) {
     option (google.api.http) = {
-      post: "/api/import-jobs:submit"
+      post: "/api/imports/assets:submit"
       body: "*"
     };
   }
-  rpc RetryJob(RetryJobRequest) returns (google.protobuf.Empty) {
+
+  // ImportCUs synchronously imports one batch of CUs (same semantics as
+  // ImportAssets).
+  rpc ImportCUs(ImportCUsRequest) returns (ImportResult) {
     option (google.api.http) = {
-      post: "/api/import-jobs/{ID}:retry"
+      post: "/api/imports/cus:submit"
+      body: "*"
+    };
+  }
+
+  // ImportPoints synchronously imports one batch of points (same semantics
+  // as ImportAssets).
+  rpc ImportPoints(ImportPointsRequest) returns (ImportResult) {
+    option (google.api.http) = {
+      post: "/api/imports/points:submit"
       body: "*"
     };
   }

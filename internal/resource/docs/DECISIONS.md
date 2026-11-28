@@ -22,19 +22,19 @@
 
 ---
 
-## ADR-002 · Worker 使用 DB 行锁而非 Redis 分布式锁
+## ADR-002 · OutboxRelay 使用 DB 行锁而非 Redis 分布式锁
 
 **状态：** 已采纳
 
-**背景：** 异步 Job 需要在多 Pod 部署时保证同一 job 不被重复执行。
+**背景：** 后台轮询（outbox relay）需要在多 Pod 部署时保证同一行不被重复认领。
 
 **决策：** 使用 PostgreSQL `SELECT FOR UPDATE SKIP LOCKED` 原子认领，不引入 Redis 或外部协调服务。
 
 ```sql
-UPDATE import_jobs
-SET status='running', attempts=attempts+1, started_at=now
-WHERE id = (
-    SELECT id FROM import_jobs
+UPDATE resource_event_outbox
+SET status='publishing', claimed_at=now, attempts=attempts+1
+WHERE id IN (
+    SELECT id FROM resource_event_outbox
     WHERE ... FOR UPDATE SKIP LOCKED
 )
 RETURNING *
@@ -51,28 +51,22 @@ RETURNING *
 - ❌ 吞吐量受限于 PG 锁竞争（高并发场景需重新评估）
 - ❌ 如迁移到非 PG 数据库需重写认领逻辑
 
-**卡住的 worker 处理：** `started_at < now - 10min` 的 running job 视为 crashed，自动重新认领（`stuckJobTimeout = 10min`）。
-
 ---
 
-## ADR-003 · ImportWorker 采用单 goroutine 设计
+## ADR-003 · 批量导入改为同步单事务（取代异步 Job/Worker）
 
-**状态：** 已采纳
+**状态：** 已采纳（2026-11 重构，取代原 ImportWorker 方案；原方案复盘见 `docs/LESSON_BATCH_IMPORT_OVERENGINEERING.md`）
 
-**背景：** 是否需要 worker pool 来并发处理多个 import job。
+**背景：** 原设计用 job 表 + ImportWorker 轮询 + 分片提交 + 补偿删除做异步导入。复盘确认该量级（单次导入至多几万条 point）不需要分片，且补偿机制在 ctx 取消、超大 IN 列表、stuck-reclaim 三类场景下失效，重试因随机 ID 不幂等。
 
-**决策：** 单 goroutine，每次 tick 仅处理一个 job，job 内部分块（batchSize）。
+**决策：** 批量导入同步执行：逐条校验 → 单事务批量插入（`BatchCreate`）→ 返回 `created_ids` / `skipped_count`。原子性由数据库事务提供。可选 `idempotency_key` 使实体 ID 按 `(tenant, key, index)` 派生为 UUID v5，插入前按 ID 查重跳过（只跳过 PK 冲突，业务唯一索引冲突仍报错），客户端超时后带同 key 重试不产生重复。单请求上限 `MaxImportItems = 5000`，更大导入由客户端分批。
 
-**动机：**
-- VPP MVP 导入频率低，单 goroutine 足够
-- 避免 goroutine pool 的复杂性和资源泄漏风险
-- 多节点水平扩展可自然增加并发度（每个 Pod 一个 goroutine）
+**二次收口（2026-11）：** 接口与权限按资源拆分为 `ImportAssets` / `ImportCUs` / `ImportPoints` 三个 RPC——原 `SubmitBatchImport` 的 oneof union 层从未实现"混合导入"，只制造了 API 歧义，随之一并删除（含 `application/types` 包，per-type DTO 归入各自 command）。权限不再设独立对象，导入映射到 `resource:assets` / `resource:cus` / `resource:points` 的 `write`，与普通 CRUD 一致。
 
 **取舍：**
-- ✅ 实现简单，易于 debug
-- ❌ 单 Pod 内同时只能执行一个 job，高并发场景瓶颈明显
-
-**未来扩展路径：** 如需提升，可在 worker 层引入 semaphore-based pool，无需修改 domain/port 层。
+- ✅ 无 job 表 / Worker / 补偿 / 重试状态机，机制代码大幅减少
+- ✅ 任何失败整体回滚，无孤儿数据
+- ❌ 单请求受 5000 条上限与网关超时约束（对该量级不构成问题）
 
 ---
 
@@ -93,21 +87,17 @@ RETURNING *
 
 ## ADR-005 · 批量写入使用应用层分块而非 DB 存储过程
 
-**状态：** 已采纳
+**状态：** 已采纳（导入路径见 ADR-003：同步单事务；本条仅约束单事务内的批量 INSERT 形态）
 
-**决策：** `BatchCreateResource` 和 `ResourceImportExecutor` 都在 Go 层将 items 切分为 batchSize 大小的 chunk，再逐批调用 `CreateInBatches`。
+**决策：** 单事务内通过 GORM `CreateInBatches` 按 ≤500 行分批 INSERT（point 导入），以及按行循环插入 nodes/扩展表（asset/cu 导入）。
 
 **动机：**
 - 避免单次超大 INSERT 导致 PG 内存压力
 - Go 层分块便于逐块释放内存（GC 友好）
-- 逐块可以记录进度（`UpdateProgress`）
 
 **默认值：**
-- `BatchCreateResource` command 默认 `defaultBatchSize = 100`
-- `ResourceImportExecutor` 默认 `batchSize = 100`（来自 payload 或 default）
+- 单请求导入上限 `MaxImportItems = 5000`
 - GORM `CreateInBatches` 最大 500
-
-**部分写入补偿：** 不用整 Job 大事务。后序 chunk / `onChunk` 失败时，`BatchCreate*` 对已成功 ID 调用 `BatchDelete` 补偿删除；现有 `RetryJob` 即可重试，不新增 Retry API。进程崩溃导致的脏数据不在此路径覆盖（需后续卡住 Job / 人工处理）。
 
 ---
 

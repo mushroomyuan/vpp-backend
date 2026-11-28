@@ -36,23 +36,23 @@ infra 层并非整体被绕过：读路径和 Tx 变体方法（`FindCUByID`、`
 | `CURepository.BatchCreateCU` | 删除（adapter 批量路径需要逐条处理 node，无法用 `CreateInBatches`） |
 | `CURepository.UpdateCU` | 删除（本来就是 `UpdateCUTx` 的薄封装） |
 | `CURepository.SoftDeleteCU` | 删除（CU 扩展表无软删除语义，实际走硬删） |
-| `CURepository.BatchDeleteCU` | 改为 `BatchDeleteCUTx(ctx, tx, tenantID, nodeIDs)` |
+| `CURepository.BatchDeleteCU` | 先改为 `BatchDeleteCUTx`，后随导入补偿机制移除（2026-11 重构） |
 | `AssetRepository.CreateAsset` | 改为 `CreateAssetTx(ctx, tx, m)` |
 | `AssetRepository.BatchCreateAsset` | 删除（同上） |
 | `AssetRepository.UpdateAsset` | 删除（本来就是 `UpdateAssetTx` 的薄封装） |
 | `AssetRepository.DeleteAsset` / `SoftDeleteAsset` | 删除（无人调用） |
-| `AssetRepository.BatchDeleteAsset` | 改为 `BatchDeleteAssetTx(ctx, tx, tenantID, nodeIDs)` |
+| `AssetRepository.BatchDeleteAsset` | 先改为 `BatchDeleteAssetTx`，后随导入补偿机制移除（2026-11 重构） |
 | `SiteRepository.CreateSite` | 改为 `CreateSiteTx(ctx, tx, s)` |
 | `SiteRepository.UpdateSite` | 删除（本来就是 `UpdateSiteTx` 的薄封装） |
 | `NodeRepository.CreateNode` | 改为 `CreateNodeTx(ctx, tx, m)` |
-| `NodeRepository` | 新增 `BatchSoftDeleteNodesTx(ctx, tx, tenantID, ids)`，替代 adapter 中批量软删 node 行的裸 GORM |
+| `NodeRepository` | 曾新增 `BatchSoftDeleteNodesTx` 供导入补偿使用，2026-11 重构后随补偿机制移除 |
 
 ### adapter 层
 
 - `cu_repository.go`、`asset_repository.go`、`site_repository.go` 中所有 `tx.WithContext(ctx).Clauses(...).Create/Delete` 裸调用替换为对应 infra Tx 方法；
 - 移除这三个文件中不再需要的 `gorm.io/gorm/clause` import。
 
-Point / Capability / Job / Outbox 等 repo 原本就是 adapter → infra 正常调用，未改动。Point 是自足聚合（无 node 行），其事务由 infra `CreatePoint` 内部自行开启，属于既有合理约定，保持不变。
+Point / Capability / Outbox 等 repo 原本就是 adapter → infra 正常调用，未改动。Point 是自足聚合（无 node 行），其事务由 infra `CreatePoint` 内部自行开启，属于既有合理约定，保持不变。
 
 ## 新增约定
 

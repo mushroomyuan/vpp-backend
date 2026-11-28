@@ -105,14 +105,11 @@ type LifecycleChangedPayload struct {
 	Status     string `json:"status"`
 }
 
-// ImportCompletedPayload is published once per batch import job when it
-// finishes (successfully or partially).
+// ImportCompletedPayload is published once per synchronous batch import when
+// it commits. Imports are all-or-nothing, so there is no Failed count.
 type ImportCompletedPayload struct {
-	JobID      string `json:"job_id"`
 	TenantID   string `json:"tenant_id"`
-	Operation  string `json:"operation"`   // "import" | "delete"
 	TargetType string `json:"target_type"` // "asset" | "cu" | "point"
 	Total      int    `json:"total"`
 	Succeeded  int    `json:"succeeded"`
-	Failed     int    `json:"failed"`
 }

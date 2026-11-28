@@ -78,13 +78,3 @@ func (r *AssetRepository) ListAssets(ctx context.Context, query *builder.Asset) 
 
 // BatchDeleteAssetTx deletes extension rows for the given asset node ids
 // scoped by tenant; pass a nil tx to run against the pool DB directly.
-func (r *AssetRepository) BatchDeleteAssetTx(ctx context.Context, tx *gorm.DB, tenantID string, nodeIDs []string) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "AssetRepository.BatchDeleteAssetTx", nodeIDs)
-	defer func() { deferLog(nil, &err) }()
-	if len(nodeIDs) == 0 {
-		return nil
-	}
-	return r.pg.UseTransaction(tx).WithContext(ctx).
-		Where("tenant_id = ? AND node_id IN ?", tenantID, nodeIDs).
-		Delete(&AssetModel{}).Error
-}

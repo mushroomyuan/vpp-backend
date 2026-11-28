@@ -51,9 +51,9 @@ const (
 	ResourceService_ListPoints_FullMethodName              = "/resourcepb.ResourceService/ListPoints"
 	ResourceService_UpdatePoint_FullMethodName             = "/resourcepb.ResourceService/UpdatePoint"
 	ResourceService_DeletePoint_FullMethodName             = "/resourcepb.ResourceService/DeletePoint"
-	ResourceService_GetJob_FullMethodName                  = "/resourcepb.ResourceService/GetJob"
-	ResourceService_SubmitBatchImport_FullMethodName       = "/resourcepb.ResourceService/SubmitBatchImport"
-	ResourceService_RetryJob_FullMethodName                = "/resourcepb.ResourceService/RetryJob"
+	ResourceService_ImportAssets_FullMethodName            = "/resourcepb.ResourceService/ImportAssets"
+	ResourceService_ImportCUs_FullMethodName               = "/resourcepb.ResourceService/ImportCUs"
+	ResourceService_ImportPoints_FullMethodName            = "/resourcepb.ResourceService/ImportPoints"
 	ResourceService_ResolveScope_FullMethodName            = "/resourcepb.ResourceService/ResolveScope"
 )
 
@@ -95,9 +95,17 @@ type ResourceServiceClient interface {
 	ListPoints(ctx context.Context, in *ListPointsRequest, opts ...grpc.CallOption) (*ListPointsResponse, error)
 	UpdatePoint(ctx context.Context, in *UpdatePointRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	DeletePoint(ctx context.Context, in *DeletePointRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
-	GetJob(ctx context.Context, in *GetJobRequest, opts ...grpc.CallOption) (*Job, error)
-	SubmitBatchImport(ctx context.Context, in *SubmitBatchRequest, opts ...grpc.CallOption) (*SubmitBatchResponse, error)
-	RetryJob(ctx context.Context, in *RetryJobRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// ImportAssets synchronously imports one batch of assets in a single
+	// transaction. Atomic: any validation or persistence failure rolls back
+	// the whole request. Pass an idempotency key to make retries safe after
+	// a client-side timeout.
+	ImportAssets(ctx context.Context, in *ImportAssetsRequest, opts ...grpc.CallOption) (*ImportResult, error)
+	// ImportCUs synchronously imports one batch of CUs (same semantics as
+	// ImportAssets).
+	ImportCUs(ctx context.Context, in *ImportCUsRequest, opts ...grpc.CallOption) (*ImportResult, error)
+	// ImportPoints synchronously imports one batch of points (same semantics
+	// as ImportAssets).
+	ImportPoints(ctx context.Context, in *ImportPointsRequest, opts ...grpc.CallOption) (*ImportResult, error)
 	// ResolveScope is an internal Decision RPC. It expands a site, asset, or CU
 	// by node path and returns the capability and metric-binding snapshot needed
 	// to plan control. It has no public HTTP mapping.
@@ -422,30 +430,30 @@ func (c *resourceServiceClient) DeletePoint(ctx context.Context, in *DeletePoint
 	return out, nil
 }
 
-func (c *resourceServiceClient) GetJob(ctx context.Context, in *GetJobRequest, opts ...grpc.CallOption) (*Job, error) {
+func (c *resourceServiceClient) ImportAssets(ctx context.Context, in *ImportAssetsRequest, opts ...grpc.CallOption) (*ImportResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Job)
-	err := c.cc.Invoke(ctx, ResourceService_GetJob_FullMethodName, in, out, cOpts...)
+	out := new(ImportResult)
+	err := c.cc.Invoke(ctx, ResourceService_ImportAssets_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *resourceServiceClient) SubmitBatchImport(ctx context.Context, in *SubmitBatchRequest, opts ...grpc.CallOption) (*SubmitBatchResponse, error) {
+func (c *resourceServiceClient) ImportCUs(ctx context.Context, in *ImportCUsRequest, opts ...grpc.CallOption) (*ImportResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SubmitBatchResponse)
-	err := c.cc.Invoke(ctx, ResourceService_SubmitBatchImport_FullMethodName, in, out, cOpts...)
+	out := new(ImportResult)
+	err := c.cc.Invoke(ctx, ResourceService_ImportCUs_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *resourceServiceClient) RetryJob(ctx context.Context, in *RetryJobRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+func (c *resourceServiceClient) ImportPoints(ctx context.Context, in *ImportPointsRequest, opts ...grpc.CallOption) (*ImportResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(emptypb.Empty)
-	err := c.cc.Invoke(ctx, ResourceService_RetryJob_FullMethodName, in, out, cOpts...)
+	out := new(ImportResult)
+	err := c.cc.Invoke(ctx, ResourceService_ImportPoints_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -500,9 +508,17 @@ type ResourceServiceServer interface {
 	ListPoints(context.Context, *ListPointsRequest) (*ListPointsResponse, error)
 	UpdatePoint(context.Context, *UpdatePointRequest) (*emptypb.Empty, error)
 	DeletePoint(context.Context, *DeletePointRequest) (*emptypb.Empty, error)
-	GetJob(context.Context, *GetJobRequest) (*Job, error)
-	SubmitBatchImport(context.Context, *SubmitBatchRequest) (*SubmitBatchResponse, error)
-	RetryJob(context.Context, *RetryJobRequest) (*emptypb.Empty, error)
+	// ImportAssets synchronously imports one batch of assets in a single
+	// transaction. Atomic: any validation or persistence failure rolls back
+	// the whole request. Pass an idempotency key to make retries safe after
+	// a client-side timeout.
+	ImportAssets(context.Context, *ImportAssetsRequest) (*ImportResult, error)
+	// ImportCUs synchronously imports one batch of CUs (same semantics as
+	// ImportAssets).
+	ImportCUs(context.Context, *ImportCUsRequest) (*ImportResult, error)
+	// ImportPoints synchronously imports one batch of points (same semantics
+	// as ImportAssets).
+	ImportPoints(context.Context, *ImportPointsRequest) (*ImportResult, error)
 	// ResolveScope is an internal Decision RPC. It expands a site, asset, or CU
 	// by node path and returns the capability and metric-binding snapshot needed
 	// to plan control. It has no public HTTP mapping.
@@ -609,14 +625,14 @@ func (UnimplementedResourceServiceServer) UpdatePoint(context.Context, *UpdatePo
 func (UnimplementedResourceServiceServer) DeletePoint(context.Context, *DeletePointRequest) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeletePoint not implemented")
 }
-func (UnimplementedResourceServiceServer) GetJob(context.Context, *GetJobRequest) (*Job, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetJob not implemented")
+func (UnimplementedResourceServiceServer) ImportAssets(context.Context, *ImportAssetsRequest) (*ImportResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportAssets not implemented")
 }
-func (UnimplementedResourceServiceServer) SubmitBatchImport(context.Context, *SubmitBatchRequest) (*SubmitBatchResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method SubmitBatchImport not implemented")
+func (UnimplementedResourceServiceServer) ImportCUs(context.Context, *ImportCUsRequest) (*ImportResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportCUs not implemented")
 }
-func (UnimplementedResourceServiceServer) RetryJob(context.Context, *RetryJobRequest) (*emptypb.Empty, error) {
-	return nil, status.Error(codes.Unimplemented, "method RetryJob not implemented")
+func (UnimplementedResourceServiceServer) ImportPoints(context.Context, *ImportPointsRequest) (*ImportResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportPoints not implemented")
 }
 func (UnimplementedResourceServiceServer) ResolveScope(context.Context, *ResolveScopeRequest) (*ResolveScopeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveScope not implemented")
@@ -1199,56 +1215,56 @@ func _ResourceService_DeletePoint_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ResourceService_GetJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetJobRequest)
+func _ResourceService_ImportAssets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportAssetsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ResourceServiceServer).GetJob(ctx, in)
+		return srv.(ResourceServiceServer).ImportAssets(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ResourceService_GetJob_FullMethodName,
+		FullMethod: ResourceService_ImportAssets_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).GetJob(ctx, req.(*GetJobRequest))
+		return srv.(ResourceServiceServer).ImportAssets(ctx, req.(*ImportAssetsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ResourceService_SubmitBatchImport_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SubmitBatchRequest)
+func _ResourceService_ImportCUs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportCUsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ResourceServiceServer).SubmitBatchImport(ctx, in)
+		return srv.(ResourceServiceServer).ImportCUs(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ResourceService_SubmitBatchImport_FullMethodName,
+		FullMethod: ResourceService_ImportCUs_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).SubmitBatchImport(ctx, req.(*SubmitBatchRequest))
+		return srv.(ResourceServiceServer).ImportCUs(ctx, req.(*ImportCUsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ResourceService_RetryJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RetryJobRequest)
+func _ResourceService_ImportPoints_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportPointsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ResourceServiceServer).RetryJob(ctx, in)
+		return srv.(ResourceServiceServer).ImportPoints(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ResourceService_RetryJob_FullMethodName,
+		FullMethod: ResourceService_ImportPoints_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ResourceServiceServer).RetryJob(ctx, req.(*RetryJobRequest))
+		return srv.(ResourceServiceServer).ImportPoints(ctx, req.(*ImportPointsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1403,16 +1419,16 @@ var ResourceService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ResourceService_DeletePoint_Handler,
 		},
 		{
-			MethodName: "GetJob",
-			Handler:    _ResourceService_GetJob_Handler,
+			MethodName: "ImportAssets",
+			Handler:    _ResourceService_ImportAssets_Handler,
 		},
 		{
-			MethodName: "SubmitBatchImport",
-			Handler:    _ResourceService_SubmitBatchImport_Handler,
+			MethodName: "ImportCUs",
+			Handler:    _ResourceService_ImportCUs_Handler,
 		},
 		{
-			MethodName: "RetryJob",
-			Handler:    _ResourceService_RetryJob_Handler,
+			MethodName: "ImportPoints",
+			Handler:    _ResourceService_ImportPoints_Handler,
 		},
 		{
 			MethodName: "ResolveScope",

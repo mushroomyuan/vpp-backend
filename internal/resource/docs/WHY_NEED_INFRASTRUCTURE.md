@@ -6,9 +6,9 @@
 
 `models.go` 中的 `XxxModel` 是与数据库 schema 对齐的"物理模型"，与 domain model 有结构性差异：
 
-```133:133:internal/resource/infrastructure/persistent/postgres/models.go
+```34:34:internal/resource/infrastructure/persistent/postgres/models.go
 
-func (JobModel) TableName() string { return "import_jobs" }
+func (NodeModel) TableName() string { return "nodes" }
 
 ```
 

@@ -27,7 +27,7 @@ var File_resource_service_proto protoreflect.FileDescriptor
 const file_resource_service_proto_rawDesc = "" +
 	"\n" +
 	"\x16resource_service.proto\x12\n" +
-	"resourcepb\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x12modules/site.proto\x1a\x16modules/resource.proto\x1a\x10modules/cu.proto\x1a\x18modules/capability.proto\x1a\x13modules/point.proto\x1a\x13modules/scope.proto\x1a\x11modules/job.proto\x1a\x13modules/asset.proto2\x80#\n" +
+	"resourcepb\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1cgoogle/api/annotations.proto\x1a\x12modules/site.proto\x1a\x16modules/resource.proto\x1a\x10modules/cu.proto\x1a\x18modules/capability.proto\x1a\x13modules/point.proto\x1a\x13modules/scope.proto\x1a\x15modules/imports.proto\x1a\x13modules/asset.proto2\x95#\n" +
 	"\x0fResourceService\x12u\n" +
 	"\n" +
 	"CreateSite\x12\x1d.resourcepb.CreateSiteRequest\x1a\x1e.resourcepb.CreateSiteResponse\"(\x82\xd3\xe4\x93\x02\":\x01*\"\x1d/api/tenants/{TenantID}/sites\x12c\n" +
@@ -63,10 +63,10 @@ const file_resource_service_proto_rawDesc = "" +
 	"\n" +
 	"ListPoints\x12\x1d.resourcepb.ListPointsRequest\x1a\x1e.resourcepb.ListPointsResponse\"&\x82\xd3\xe4\x93\x02 \x12\x1e/api/tenants/{TenantID}/points\x12u\n" +
 	"\vUpdatePoint\x12\x1e.resourcepb.UpdatePointRequest\x1a\x16.google.protobuf.Empty\".\x82\xd3\xe4\x93\x02(:\x01*\x1a#/api/tenants/{TenantID}/points/{ID}\x12r\n" +
-	"\vDeletePoint\x12\x1e.resourcepb.DeletePointRequest\x1a\x16.google.protobuf.Empty\"+\x82\xd3\xe4\x93\x02%*#/api/tenants/{TenantID}/points/{ID}\x12S\n" +
-	"\x06GetJob\x12\x19.resourcepb.GetJobRequest\x1a\x0f.resourcepb.Job\"\x1d\x82\xd3\xe4\x93\x02\x17\x12\x15/api/import-jobs/{ID}\x12x\n" +
-	"\x11SubmitBatchImport\x12\x1e.resourcepb.SubmitBatchRequest\x1a\x1f.resourcepb.SubmitBatchResponse\"\"\x82\xd3\xe4\x93\x02\x1c:\x01*\"\x17/api/import-jobs:submit\x12g\n" +
-	"\bRetryJob\x12\x1b.resourcepb.RetryJobRequest\x1a\x16.google.protobuf.Empty\"&\x82\xd3\xe4\x93\x02 :\x01*\"\x1b/api/import-jobs/{ID}:retry\x12Q\n" +
+	"\vDeletePoint\x12\x1e.resourcepb.DeletePointRequest\x1a\x16.google.protobuf.Empty\"+\x82\xd3\xe4\x93\x02%*#/api/tenants/{TenantID}/points/{ID}\x12p\n" +
+	"\fImportAssets\x12\x1f.resourcepb.ImportAssetsRequest\x1a\x18.resourcepb.ImportResult\"%\x82\xd3\xe4\x93\x02\x1f:\x01*\"\x1a/api/imports/assets:submit\x12g\n" +
+	"\tImportCUs\x12\x1c.resourcepb.ImportCUsRequest\x1a\x18.resourcepb.ImportResult\"\"\x82\xd3\xe4\x93\x02\x1c:\x01*\"\x17/api/imports/cus:submit\x12p\n" +
+	"\fImportPoints\x12\x1f.resourcepb.ImportPointsRequest\x1a\x18.resourcepb.ImportResult\"%\x82\xd3\xe4\x93\x02\x1f:\x01*\"\x1a/api/imports/points:submit\x12Q\n" +
 	"\fResolveScope\x12\x1f.resourcepb.ResolveScopeRequest\x1a .resourcepb.ResolveScopeResponseBGZEgithub.com/mushroomyuan/vpp-backend/api/resource/proto/gen;resourcepbb\x06proto3"
 
 var file_resource_service_proto_goTypes = []any{
@@ -101,9 +101,9 @@ var file_resource_service_proto_goTypes = []any{
 	(*ListPointsRequest)(nil),              // 28: resourcepb.ListPointsRequest
 	(*UpdatePointRequest)(nil),             // 29: resourcepb.UpdatePointRequest
 	(*DeletePointRequest)(nil),             // 30: resourcepb.DeletePointRequest
-	(*GetJobRequest)(nil),                  // 31: resourcepb.GetJobRequest
-	(*SubmitBatchRequest)(nil),             // 32: resourcepb.SubmitBatchRequest
-	(*RetryJobRequest)(nil),                // 33: resourcepb.RetryJobRequest
+	(*ImportAssetsRequest)(nil),            // 31: resourcepb.ImportAssetsRequest
+	(*ImportCUsRequest)(nil),               // 32: resourcepb.ImportCUsRequest
+	(*ImportPointsRequest)(nil),            // 33: resourcepb.ImportPointsRequest
 	(*ResolveScopeRequest)(nil),            // 34: resourcepb.ResolveScopeRequest
 	(*CreateSiteResponse)(nil),             // 35: resourcepb.CreateSiteResponse
 	(*Site)(nil),                           // 36: resourcepb.Site
@@ -126,9 +126,8 @@ var file_resource_service_proto_goTypes = []any{
 	(*CreatePointResponse)(nil),            // 53: resourcepb.CreatePointResponse
 	(*Point)(nil),                          // 54: resourcepb.Point
 	(*ListPointsResponse)(nil),             // 55: resourcepb.ListPointsResponse
-	(*Job)(nil),                            // 56: resourcepb.Job
-	(*SubmitBatchResponse)(nil),            // 57: resourcepb.SubmitBatchResponse
-	(*ResolveScopeResponse)(nil),           // 58: resourcepb.ResolveScopeResponse
+	(*ImportResult)(nil),                   // 56: resourcepb.ImportResult
+	(*ResolveScopeResponse)(nil),           // 57: resourcepb.ResolveScopeResponse
 }
 var file_resource_service_proto_depIdxs = []int32{
 	0,  // 0: resourcepb.ResourceService.CreateSite:input_type -> resourcepb.CreateSiteRequest
@@ -162,9 +161,9 @@ var file_resource_service_proto_depIdxs = []int32{
 	28, // 28: resourcepb.ResourceService.ListPoints:input_type -> resourcepb.ListPointsRequest
 	29, // 29: resourcepb.ResourceService.UpdatePoint:input_type -> resourcepb.UpdatePointRequest
 	30, // 30: resourcepb.ResourceService.DeletePoint:input_type -> resourcepb.DeletePointRequest
-	31, // 31: resourcepb.ResourceService.GetJob:input_type -> resourcepb.GetJobRequest
-	32, // 32: resourcepb.ResourceService.SubmitBatchImport:input_type -> resourcepb.SubmitBatchRequest
-	33, // 33: resourcepb.ResourceService.RetryJob:input_type -> resourcepb.RetryJobRequest
+	31, // 31: resourcepb.ResourceService.ImportAssets:input_type -> resourcepb.ImportAssetsRequest
+	32, // 32: resourcepb.ResourceService.ImportCUs:input_type -> resourcepb.ImportCUsRequest
+	33, // 33: resourcepb.ResourceService.ImportPoints:input_type -> resourcepb.ImportPointsRequest
 	34, // 34: resourcepb.ResourceService.ResolveScope:input_type -> resourcepb.ResolveScopeRequest
 	35, // 35: resourcepb.ResourceService.CreateSite:output_type -> resourcepb.CreateSiteResponse
 	36, // 36: resourcepb.ResourceService.GetSite:output_type -> resourcepb.Site
@@ -197,10 +196,10 @@ var file_resource_service_proto_depIdxs = []int32{
 	55, // 63: resourcepb.ResourceService.ListPoints:output_type -> resourcepb.ListPointsResponse
 	38, // 64: resourcepb.ResourceService.UpdatePoint:output_type -> google.protobuf.Empty
 	38, // 65: resourcepb.ResourceService.DeletePoint:output_type -> google.protobuf.Empty
-	56, // 66: resourcepb.ResourceService.GetJob:output_type -> resourcepb.Job
-	57, // 67: resourcepb.ResourceService.SubmitBatchImport:output_type -> resourcepb.SubmitBatchResponse
-	38, // 68: resourcepb.ResourceService.RetryJob:output_type -> google.protobuf.Empty
-	58, // 69: resourcepb.ResourceService.ResolveScope:output_type -> resourcepb.ResolveScopeResponse
+	56, // 66: resourcepb.ResourceService.ImportAssets:output_type -> resourcepb.ImportResult
+	56, // 67: resourcepb.ResourceService.ImportCUs:output_type -> resourcepb.ImportResult
+	56, // 68: resourcepb.ResourceService.ImportPoints:output_type -> resourcepb.ImportResult
+	57, // 69: resourcepb.ResourceService.ResolveScope:output_type -> resourcepb.ResolveScopeResponse
 	35, // [35:70] is the sub-list for method output_type
 	0,  // [0:35] is the sub-list for method input_type
 	0,  // [0:0] is the sub-list for extension type_name
@@ -219,7 +218,7 @@ func file_resource_service_proto_init() {
 	file_modules_capability_proto_init()
 	file_modules_point_proto_init()
 	file_modules_scope_proto_init()
-	file_modules_job_proto_init()
+	file_modules_imports_proto_init()
 	file_modules_asset_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{

@@ -37,14 +37,13 @@ internal/resource/
 ├── domain/
 │   ├── errors.go                  # 哨兵错误 ErrXxxNotFound
 │   ├── model/                     # 实体 & 值对象
-│   │   ├── site.go  resource.go  cu.go  point.go  job.go
+│   │   ├── site.go  asset.go  cu.go  point.go  node.go
 │   └── port/                      # 仓储接口 + 过滤器
-│       ├── repository.go
-│       └── import_job_repository.go
+│       └── repository.go
 ├── application/
 │   ├── command/                   # 写侧用例 (*Handler)
 │   ├── query/                     # 读侧用例 (*Handler)
-│   └── worker/                    # 异步任务 (导入 Worker)
+│   └── worker/                    # OutboxRelay（事务型 outbox 发布循环）
 ├── adapter/                      # Port 实现 + 领域↔DB 映射
 │   ├── converter.go
 │   └── *_postgres_repository.go
@@ -67,7 +66,7 @@ internal/resource/
 - **Hexagonal**: `domain/port` 定义接口；`adapter` 实现并注入。
 - **CQRS**: `application/command`（写）与 `application/query`（读）严格分离。
 - **Decorator**: Handler 通过 `decorator.ApplyCommandDecorators / ApplyQueryDecorators` 加 tracing & metrics。
-- **Worker**: 单 goroutine + DB 行级锁（`FOR UPDATE SKIP LOCKED`）保证多节点安全认领。
+- **Worker**: OutboxRelay 单 goroutine + DB 行级锁（`FOR UPDATE SKIP LOCKED`）保证多节点安全认领。
 
 ---
 
@@ -90,8 +89,7 @@ internal/resource/
 | `domain/model/resource.go` | Resource 实体，租户/站点归属，元数据 map |
 | `domain/model/cu.go` | CU（控制单元），父子层级，能力标签 |
 | `domain/model/point.go` | Point（测点），数据类型，安全阈值，反范式 ResourceID |
-| `domain/model/import_job.go` | 导入任务状态机：Pending→Running→Completed/Failed，重试逻辑 |
-| `application/worker/import_worker.go` | 轮询 + 认领 + 执行导入，多节点安全 |
+| `application/worker/outbox_relay.go` | 轮询 outbox 表 + 发布 Kafka，多节点安全 |
 | `infrastructure/.../builder/` | 多表 JOIN 过滤构建器（CU/Point 需 JOIN resources） |
 
 ---

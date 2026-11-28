@@ -31,7 +31,8 @@ lifecycle.go       → PrepareRun + Run（生命周期编排：启动顺序 + �
 - `resource.grpc-addr`
 - `resource.http-addr`
 - `resource.service-name`
-- `resource.worker-poll-interval`
+- `resource.outbox-poll-interval`
+- `resource.outbox-batch-size`
 - `telemetry.url`
 - `postgres.*`（仍由基础设施层 `postgres.NewPostgres()` 直接读取 viper）
 
@@ -52,7 +53,7 @@ postgres.NewXxxRepository(pg)          // infra repos（GORM CRUD）
   ↓
 adapter.NewXxxRepositoryPostgres(...) // ports 实现（domain/port）
   ↓
-application.NewApplication(deps)       // CQRS handlers + worker registry
+application.NewApplication(deps)       // CQRS handlers + OutboxRelay
   ↓
 adapter/inbound/grpc.NewServer(app)              // gRPC server impl（复用 app handlers）
   ↓
@@ -61,7 +62,7 @@ adapter/inbound/http.MountGateway(...)           // gin + grpc-gateway
 
 说明：
 
-- 所有 API 都走 `application.Application` 中预先组装好的 `Commands/Queries` handlers；批量导入经 `SubmitBatchImport` 落 job 后由 ImportWorker 异步执行，worker 内部经 `application/batch` 的分片写入辅助调用 repo 的 `BatchCreate`。
+- 所有 API 都走 `application.Application` 中预先组装好的 `Commands/Queries` handlers；批量导入由 `ImportAssets` / `ImportCUs` / `ImportPoints` 三个 command 在请求内同步完成（单事务批量插入 + 可选幂等键），无后台 worker。
 
 ---
 
@@ -74,9 +75,9 @@ adapter/inbound/http.MountGateway(...)           // gin + grpc-gateway
 3. `PrepareRun()`：预留做 pre-flight（如未来 DB ping、readiness）。
 4. `Run()`：
    - 启动 gRPC server
-   - 启动 import worker（后台 goroutine）
+   - 启动 outbox relay（后台 goroutine）
    - 启动 HTTP server（gin + gateway）
-   - 监听 `SIGINT/SIGTERM`，触发 graceful shutdown（30s deadline；ImportWorker 在途任务排空见 `worker-shutdown-grace`）
+   - 监听 `SIGINT/SIGTERM`，触发 graceful shutdown（30s deadline；排空 outbox relay）
 
 ---
 

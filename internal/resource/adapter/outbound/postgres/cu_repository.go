@@ -57,9 +57,36 @@ func (r *CURepositoryPostgres) Create(ctx context.Context, cu *model.CU, events 
 	return r.FindByID(ctx, cu.TenantID, cu.ID)
 }
 
-func (r *CURepositoryPostgres) BatchCreate(ctx context.Context, cus []*model.CU) error {
-	return r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+// BatchCreate inserts all CUs in a single transaction and returns the IDs
+// actually inserted. Rows whose ID already exists (active or soft-deleted)
+// are skipped so idempotent import replays neither fail nor duplicate; outbox
+// events are written in the same transaction when at least one row was inserted.
+func (r *CURepositoryPostgres) BatchCreate(ctx context.Context, cus []*model.CU, events ...port.ResourceEvent) ([]string, error) {
+	if len(cus) == 0 {
+		return nil, nil
+	}
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	inserted := make([]string, 0, len(cus))
+	err = r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
+		ids := make([]string, len(cus))
+		for i, cu := range cus {
+			ids[i] = cu.ID
+		}
+		existing, err := r.nodeRepo.FindExistingNodeIDsTx(ctx, tx, cus[0].TenantID, ids)
+		if err != nil {
+			return err
+		}
+		dup := make(map[string]struct{}, len(existing))
+		for _, id := range existing {
+			dup[id] = struct{}{}
+		}
 		for _, cu := range cus {
+			if _, exists := dup[cu.ID]; exists {
+				continue
+			}
 			if err := prepareNodePathDepthForInsert(ctx, tx, r.nodeRepo, &cu.Node); err != nil {
 				return err
 			}
@@ -77,9 +104,17 @@ func (r *CURepositoryPostgres) BatchCreate(ctx context.Context, cus []*model.CU)
 			if err := r.repo.CreateCUTx(ctx, tx, crow); err != nil {
 				return err
 			}
+			inserted = append(inserted, cu.ID)
+		}
+		if len(inserted) > 0 {
+			return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return inserted, nil
 }
 
 func (r *CURepositoryPostgres) Update(ctx context.Context, cu *model.CU, events ...port.ResourceEvent) error {
@@ -123,17 +158,6 @@ func (r *CURepositoryPostgres) Update(ctx context.Context, cu *model.CU, events 
 
 // BatchDelete soft-deletes CU nodes and hard-deletes cus extension rows in one
 // transaction. Used by import compensation when a later chunk fails.
-func (r *CURepositoryPostgres) BatchDelete(ctx context.Context, tenantID string, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return r.nodeRepo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.nodeRepo.BatchSoftDeleteNodesTx(ctx, tx, tenantID, ids); err != nil {
-			return err
-		}
-		return r.repo.BatchDeleteCUTx(ctx, tx, tenantID, ids)
-	})
-}
 
 func (r *CURepositoryPostgres) FindByID(ctx context.Context, tenantID, id string) (*model.CU, error) {
 	crow, err := r.repo.FindCUByID(ctx,

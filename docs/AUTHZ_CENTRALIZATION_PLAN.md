@@ -282,7 +282,6 @@ Casdoor（Go + Beego）应用层基本无状态，但有三处状态必须共享
 resource:sites:read
 resource:sites:write
 resource:sites:delete
-resource:import-jobs:write
 dispatch:tasks:submit
 dispatch:tasks:cancel
 ```
@@ -309,8 +308,9 @@ dispatch:tasks:cancel
 | `resource:cus`         | `/cus...`、`/resources/{pid}/cus`                                            |
 | `resource:points`      | `/points...`、`/cus/{id}/points`                                             |
 | `resource:tree`        | 树操作：detail / children / breadcrumb / exportTree / move / rename / batchMove |
-| `resource:import-jobs` | `/api/import-jobs...`                                                       |
 | `resource:*`           | Casdoor 种子里的通配（对齐当前 C3「按 method 一刀切」）；可在 Casdoor UI 拆成上表细项而不改 Model         |
+
+注：批量导入 `/api/imports/{assets|cus|points}:submit` 不设独立权限对象，`resourceOf` 将其映射到对应资源（`resource:assets` / `resource:cus` / `resource:points`）的 `write`。
 
 
 服务启动时（或 CI/CD，**C9 ✅**）以 upsert 方式调用 Casdoor `add-permission` / `update-permission`，把目录同步过去；**绑定哪个角色能用哪个权限**完全在 Casdoor 侧管理，不需要改服务代码。C5 阶段目录与角色绑定通过 `[deploy/casdoor/conf/init_data.json](../deploy/casdoor/conf/init_data.json)` 种子手工落库（见 §九 C5）；C9 另注册细粒度 `catalog-*` 条目（空 Roles，供 UI 绑定），不覆盖种子里的 `vpp-resource-*` 角色绑定。

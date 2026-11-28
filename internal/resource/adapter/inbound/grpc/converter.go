@@ -9,14 +9,13 @@ import (
 
 	resourcepb "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
-	"github.com/mushroomyuan/vpp-backend/resource/application/types"
+	"github.com/mushroomyuan/vpp-backend/resource/application/command"
 	"github.com/mushroomyuan/vpp-backend/resource/domain"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/model"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -30,11 +29,12 @@ func toGRPCError(err error) error {
 		errors.Is(err, domain.ErrCUNotFound),
 		errors.Is(err, domain.ErrCUCapabilityNotFound),
 		errors.Is(err, domain.ErrPointNotFound),
-		errors.Is(err, domain.ErrJobNotFound),
 		errors.Is(err, domain.ErrScopeNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, domain.ErrVersionConflict):
 		return status.Error(codes.Aborted, err.Error())
+	case errors.Is(err, command.ErrImportTooLarge):
+		return status.Error(codes.InvalidArgument, err.Error())
 	default:
 		msg := err.Error()
 		lower := strings.ToLower(msg)
@@ -394,86 +394,11 @@ func PointSafetyConstraintDomainToProto(
 	return out
 }
 
-func JobDomainToProto(j *model.Job) *resourcepb.Job {
-	if j == nil {
-		return nil
-	}
-
-	var startedAt, finishedAt, nextRetryAt *timestamppb.Timestamp
-	if j.StartedAt != nil {
-		startedAt = timestamppb.New(*j.StartedAt)
-	}
-	if j.FinishedAt != nil {
-		finishedAt = timestamppb.New(*j.FinishedAt)
-	}
-	if j.NextRetryAt != nil {
-		nextRetryAt = timestamppb.New(*j.NextRetryAt)
-	}
-
-	var createdAt, updatedAt *timestamppb.Timestamp
-	if !j.CreatedAt.IsZero() {
-		createdAt = timestamppb.New(j.CreatedAt)
-	}
-	if !j.UpdatedAt.IsZero() {
-		updatedAt = timestamppb.New(j.UpdatedAt)
-	}
-
-	var jobType resourcepb.JobType
-	if j.OperationType == model.JobOperationImport {
-		switch j.TargetType {
-		case model.JobTargetAsset:
-			jobType = resourcepb.JobType_IMPORT_JOB_TYPE_ASSET
-		case model.JobTargetCU:
-			jobType = resourcepb.JobType_IMPORT_JOB_TYPE_CU
-		case model.JobTargetPoint:
-			jobType = resourcepb.JobType_IMPORT_JOB_TYPE_POINT
-		default:
-			jobType = resourcepb.JobType_IMPORT_JOB_TYPE_UNSPECIFIED
-		}
-	} else {
-		jobType = resourcepb.JobType_IMPORT_JOB_TYPE_UNSPECIFIED
-	}
-
-	var jobStatus resourcepb.JobStatus
-	switch j.Status {
-	case model.JobStatusPending:
-		jobStatus = resourcepb.JobStatus_IMPORT_JOB_STATUS_PENDING
-	case model.JobStatusRunning:
-		jobStatus = resourcepb.JobStatus_IMPORT_JOB_STATUS_RUNNING
-	case model.JobStatusSuccess:
-		jobStatus = resourcepb.JobStatus_IMPORT_JOB_STATUS_SUCCESS
-	case model.JobStatusFailed:
-		jobStatus = resourcepb.JobStatus_IMPORT_JOB_STATUS_FAILED
-	default:
-		jobStatus = resourcepb.JobStatus_IMPORT_JOB_STATUS_UNSPECIFIED
-	}
-
-	return &resourcepb.Job{
-		ID:          j.ID,
-		TenantID:    j.TenantID,
-		Type:        jobType,
-		Status:      jobStatus,
-		Payload:     j.Payload,
-		Total:       int64(j.Total),
-		Succeeded:   int64(j.Succeeded),
-		FailedCount: int64(j.FailedCount),
-		ErrorMsg:    j.ErrorMsg,
-		ResultJSON:  j.ResultJSON,
-		Attempts:    int64(j.Attempts),
-		MaxAttempts: int64(j.MaxAttempts),
-		CreatedAt:   createdAt,
-		UpdatedAt:   updatedAt,
-		StartedAt:   startedAt,
-		FinishedAt:  finishedAt,
-		NextRetryAt: nextRetryAt,
-	}
-}
-
-// AssetImportItemProtoToCommand converts a proto AssetItem to the
-// domain types.AssetItem used by SubmitBatchImport.
-func AssetImportItemProtoToCommand(p *resourcepb.AssetItem) types.AssetItem {
+// AssetImportItemProtoToCommand converts a proto AssetItem to the command
+// input used by ImportAssets.
+func AssetImportItemProtoToCommand(p *resourcepb.AssetItem) command.AssetImportItem {
 	if p == nil {
-		return types.AssetItem{}
+		return command.AssetImportItem{}
 	}
 	meta, _ := StructPBToMap(p.GetMetadata())
 	subType := strings.TrimSpace(p.GetSubType())
@@ -508,7 +433,7 @@ func AssetImportItemProtoToCommand(p *resourcepb.AssetItem) types.AssetItem {
 		ds = model.DispatchStatusUnknown
 	}
 
-	return types.AssetItem{
+	return command.AssetImportItem{
 		Name:            strings.TrimSpace(p.GetName()),
 		DispatchStatus:  ds,
 		SubType:         subTypePtr,
@@ -522,10 +447,10 @@ func AssetImportItemProtoToCommand(p *resourcepb.AssetItem) types.AssetItem {
 	}
 }
 
-// CUImportItemProtoToCommand converts a proto CUImportItem to types.CUItem.
-func CUImportItemProtoToCommand(p *resourcepb.CUItem) types.CUItem {
+// CUImportItemProtoToCommand converts a proto CUItem to command.CUImportItem.
+func CUImportItemProtoToCommand(p *resourcepb.CUItem) command.CUImportItem {
 	if p == nil {
-		return types.CUItem{}
+		return command.CUImportItem{}
 	}
 	meta, _ := StructPBToMap(p.GetMetadata())
 	protocolConfig, _ := StructPBToMap(p.GetProtocolConfig())
@@ -546,7 +471,7 @@ func CUImportItemProtoToCommand(p *resourcepb.CUItem) types.CUItem {
 		externalID = &v
 	}
 	conn, _ := ConnectionProtoToDomain(p.GetConnection())
-	return types.CUItem{
+	return command.CUImportItem{
 		ParentID:       parentID,
 		Name:           p.GetName(),
 		Type:           p.GetType(),
@@ -559,10 +484,10 @@ func CUImportItemProtoToCommand(p *resourcepb.CUItem) types.CUItem {
 	}
 }
 
-// PointImportItemProtoToCommand converts a proto PointImportItem to types.PointItem.
-func PointImportItemProtoToCommand(p *resourcepb.PointItem) types.PointItem {
+// PointImportItemProtoToCommand converts a proto PointItem to command.PointImportItem.
+func PointImportItemProtoToCommand(p *resourcepb.PointItem) command.PointImportItem {
 	if p == nil {
-		return types.PointItem{}
+		return command.PointImportItem{}
 	}
 	accessMode, _ := PointAccessModeProtoToDomain(p.GetAccessMode())
 	scale := 1.0
@@ -573,7 +498,7 @@ func PointImportItemProtoToCommand(p *resourcepb.PointItem) types.PointItem {
 	if p.GetOffset() != nil {
 		offset = p.GetOffset().GetValue()
 	}
-	return types.PointItem{
+	return command.PointImportItem{
 		MetricID:         p.GetMetricID(),
 		ExternalAddress:  p.GetExternalAddress(),
 		AccessMode:       accessMode,
@@ -584,9 +509,9 @@ func PointImportItemProtoToCommand(p *resourcepb.PointItem) types.PointItem {
 	}
 }
 
-// BatchItemErrorDomainToProto converts a types.BatchItemError to the proto
-// BatchItemError returned in SubmitBatchImportResponse.
-func BatchItemErrorDomainToProto(e types.BatchItemError) *resourcepb.BatchItemError {
+// ImportItemErrorDomainToProto converts a command.ImportItemError to the
+// proto BatchItemError returned by the import RPCs.
+func ImportItemErrorDomainToProto(e command.ImportItemError) *resourcepb.BatchItemError {
 	return &resourcepb.BatchItemError{
 		Index:  int32(e.Index),
 		Name:   e.Name,

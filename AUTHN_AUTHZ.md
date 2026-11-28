@@ -286,7 +286,7 @@ default: // TierInvalid
 
 | 服务 | 协议 | PEP 位置 | 授权范围 | `trust-proxy-headers` 默认 |
 |---|---|---|---|---|
-| **resource**（C3/C7） | HTTP (Gin) | `adapter/inbound/http/auth.go` | 全量 CRUD（sites/assets/cus/points/import-jobs） | `false` |
+| **resource**（C3/C7） | HTTP (Gin) | `adapter/inbound/http/auth.go` | 全量 CRUD + 批量导入（sites/assets/cus/points；导入映射到对应资源 write） | `false` |
 | **gateway**（C10b） | HTTP (Gin) | `adapter/inbound/http/auth.go`，只挂在 `mappings` 路由组 | 仅 `mappings` CRUD；`telemetry:ingest` 走 APISIX `key-auth`，不挂用户 PEP | `false` |
 | **dispatch**（C10a） | gRPC | `platform/middleware/grpcauth` + `dispatch/adapter/inbound/grpc/catalog.go` | `SubmitTask`/`GetTask`/`CancelTask` | `false` |
 | **telemetry**（C10c） | gRPC | `platform/middleware/grpcauth` + `WithMachineBypass` | 4 个只读 RPC；`IngestTelemetry` 跳过用户 PEP（gateway→telemetry 机机） | `false`（且 `IngestTelemetry` 永远旁路，与开关无关） |

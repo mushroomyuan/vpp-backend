@@ -273,18 +273,16 @@ func (r *NodeRepository) SoftDeleteSubtreeTx(ctx context.Context, tx *gorm.DB, t
 		Delete(&NodeModel{}).Error
 }
 
-// BatchSoftDeleteNodesTx sets deleted_at on the nodes identified by
-// tenantID + ids in a single statement; pass a nil tx to run against the pool
-// DB directly. Missing rows are not treated as an error.
-func (r *NodeRepository) BatchSoftDeleteNodesTx(ctx context.Context, tx *gorm.DB, tenantID string, ids []string) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "NodeRepository.BatchSoftDeleteNodesTx", ids)
+// FindExistingNodeIDsTx returns the subset of ids that already exist for the
+// tenant, including soft-deleted rows (their PKs are still occupied). Used by
+// idempotent batch import to skip replayed rows.
+func (r *NodeRepository) FindExistingNodeIDsTx(ctx context.Context, tx *gorm.DB, tenantID string, ids []string) (result []string, err error) {
+	_, deferLog := logging.WhenDB(ctx, "NodeRepository.FindExistingNodeIDsTx", ids)
 	defer func() { deferLog(nil, &err) }()
-	if len(ids) == 0 {
-		return nil
-	}
-	return r.pg.UseTransaction(tx).WithContext(ctx).
+	err = r.pg.UseTransaction(tx).WithContext(ctx).Unscoped().Model(&NodeModel{}).
 		Where("tenant_id = ? AND id IN ?", tenantID, ids).
-		Delete(&NodeModel{}).Error
+		Pluck("id", &result).Error
+	return
 }
 
 // RunInTx starts a database transaction and passes the *gorm.DB handle to f.

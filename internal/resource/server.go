@@ -90,7 +90,6 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	capabilityInfra := postgres.NewCUCapabilityRepository(pg)
 	pointInfra := postgres.NewPointRepository(pg)
 	scopeInfra := postgres.NewScopeRepository(pg)
-	jobInfra := postgres.NewJobRepository(pg, cfg.JobStuckTimeout)
 	nodeInfra := postgres.NewNodeRepository(pg)
 	outboxInfra := postgres.NewOutboxRepository(pg)
 
@@ -101,7 +100,6 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	capabilityRepo := adapter.NewCUCapabilityRepositoryPostgres(capabilityInfra)
 	pointRepo := adapter.NewPointRepositoryPostgres(pointInfra, nodeInfra)
 	scopeRepo := adapter.NewScopeRepositoryPostgres(scopeInfra)
-	jobRepo := adapter.NewJobRepositoryPostgres(jobInfra)
 	nodeRepo := adapter.NewNodeRepositoryPostgres(nodeInfra, pointInfra)
 	outboxRepo := adapter.NewOutboxRepositoryPostgres(outboxInfra)
 
@@ -113,19 +111,17 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 
 	// ── application layer (all CQRS handlers + background workers) ────────────
 	app := application.NewApplication(application.Dependencies{
-		SiteRepo:           siteRepo,
-		AssetRepo:          assetRepo,
-		CURepo:             cuRepo,
-		CUCapabilityRepo:   capabilityRepo,
-		PointRepo:          pointRepo,
-		ScopeRepo:          scopeRepo,
-		JobRepo:            jobRepo,
-		NodeRepo:           nodeRepo,
-		Metrics:            metricsClient,
-		ImportWorkerConfig: cfg.WorkerConfig,
-		OutboxRelayConfig:  cfg.OutboxRelayConfig,
-		EventPublisher:     eventPublisher,
-		OutboxRepo:         outboxRepo,
+		SiteRepo:          siteRepo,
+		AssetRepo:         assetRepo,
+		CURepo:            cuRepo,
+		CUCapabilityRepo:  capabilityRepo,
+		PointRepo:         pointRepo,
+		ScopeRepo:         scopeRepo,
+		NodeRepo:          nodeRepo,
+		Metrics:           metricsClient,
+		OutboxRelayConfig: cfg.OutboxRelayConfig,
+		EventPublisher:    eventPublisher,
+		OutboxRepo:        outboxRepo,
 	})
 
 	// ── gRPC service implementation ───────────────────────────────────────────

@@ -65,6 +65,7 @@ func startResource(ctx context.Context) (resourceapp.Application, func(context.C
 		"../../migrations/resource/000004_drop_cu_conn_status.up.sql",
 		"../../migrations/resource/000005_event_outbox.up.sql",
 		"../../migrations/resource/000006_drop_points_node_id.up.sql",
+		"../../migrations/resource/000007_drop_import_jobs.up.sql",
 	)
 	if err != nil {
 		return fail(fmt.Errorf("start resource postgres: %w", err))
@@ -200,7 +201,6 @@ func newResourceApplication(dsn string) resourceapp.Application {
 		CUCapabilityRepo: resourcepg.NewCUCapabilityRepositoryPostgres(resourceinfra.NewCUCapabilityRepository(pg)),
 		PointRepo:        resourcepg.NewPointRepositoryPostgres(pointInfra, nodeInfra),
 		ScopeRepo:        resourcepg.NewScopeRepositoryPostgres(resourceinfra.NewScopeRepository(pg)),
-		JobRepo:          resourcepg.NewJobRepositoryPostgres(resourceinfra.NewJobRepository(pg, 0)),
 		NodeRepo:         resourcepg.NewNodeRepositoryPostgres(nodeInfra, pointInfra),
 		Metrics:          noopMetrics{},
 	})

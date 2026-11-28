@@ -14,7 +14,7 @@
 | 角色 | 包含什么 | 谁来等它退出 |
 |---|---|---|
 | **被监督的服务**（errgroup 成员） | gRPC、HTTP、metrics 错误监视、信号监视、authz syncer | `eg.Wait()` |
-| **后台 worker**（不进 errgroup） | ImportWorker、OutboxRelay | 各自的 `done` channel |
+| **后台 worker**（不进 errgroup） | OutboxRelay | `relayDone` channel |
 | **关停协调器**（shutdown coordinator） | 收到关停触发后按顺序执行清理动作 | `shutdownDone` channel |
 
 整个设计的核心矛盾是：**关停动作（GracefulStop、Shutdown 等）必须执行，被监督的服务才会退出；而 `eg.Wait()` 又要等这些服务退出后才返回**。所以不能串行写（`eg.Wait()` 之后再做清理会永远等下去），必须让一个独立的 goroutine 并发地执行清理——这就是 shutdown coordinator 存在的唯一理由。
@@ -39,7 +39,7 @@ go func() {
 - `close` 后的 channel 可以无限次接收（都立即返回），所以多个等待方、重复等待都安全；
 - 相比 `ch <- struct{}{}` 的好处：不怕发送时没有接收方而阻塞，也不怕多等一次。
 
-本文件里所有 `xxxDone` channel（`workerDone` / `relayDone` / `shutdownDone`）都是这个用法——**只用作"完成信号"，不传输数据**。
+本文件里所有 `xxxDone` channel（`relayDone` / `shutdownDone`）都是这个用法——**只用作"完成信号"，不传输数据**。
 
 ### 2.2 errgroup 是什么
 
@@ -62,12 +62,7 @@ err := eg.Wait()              // 阻塞，直到所有 eg.Go 的 goroutine 都�
 rootCtx ─── 取消源：信号监视器收到 SIGINT/SIGTERM → rootCancel()
 │
 ├── workerCtx ─── 取消源：rootCancel() 级联；或协调器显式 workerCancel()
-│   │               作用：只停止 ImportWorker/OutboxRelay 的「认领新任务」
-│   │
-│   └── execCtx ─── = WithCancel(WithoutCancel(workerCtx))
-│                     与 workerCtx 的取消【断开】，在途任务不受影响
-│                     取消源：① 任务跑完后的 defer 清理（无副作用）
-│                            ② grace 超时后协调器调 Interrupt()
+│                   作用：停止 OutboxRelay 的轮询循环
 │
 └── egCtx ─── 取消源：rootCancel() 级联；或任一 errgroup 成员返回错误
                   作用：通知所有 errgroup 成员"该退出了"
@@ -93,10 +88,10 @@ rootCtx ─── 取消源：信号监视器收到 SIGINT/SIGTERM → rootCance
 
 ### 3.2 后台 worker（不进 errgroup）
 
-ImportWorker 和 OutboxRelay 故意不放 errgroup，原因有二：
+OutboxRelay 故意不放 errgroup，原因有二：
 
-1. 它们的"错误"（认领失败、发布失败）是**可重试的日常**，不应该像 server 崩溃那样触发整个进程关停；
-2. 它们的停机语义和 server 不同——server 是"被要求停就得停"，worker 是"先停止认领，在途任务给宽限期跑完"。这套等待逻辑放在协调器里用 `workerDone` channel 编排，比塞进 errgroup 的"一刀切取消"更精确。
+1. 它的"错误"（轮询 outbox 表失败、发布失败）是**可重试的日常**，不应该像 server 崩溃那样触发整个进程关停；
+2. 它的停机语义和 server 不同——server 是"被要求停就得停"，relay 是"先停止轮询、等 goroutine 完全退出后才能关 Kafka writer"。这套等待逻辑放在协调器里用 `relayDone` channel 编排，比塞进 errgroup 的"一刀切取消"更精确。
 
 ### 3.3 关停协调器（shutdown coordinator）
 
@@ -111,7 +106,7 @@ go func() {
 
 它是**唯一执行清理动作的地方**，与 `eg.Wait()` 并发运行。这就是"有些关停在 coordinator 里、有些不在"的答案：
 
-- **在 coordinator 里的**：对所有组件的**主动停止动作**——`GracefulStop()`、`httpSrv.Shutdown()`、`workerCancel()`、等 worker 排空、`Interrupt()`、等 relay 退出、`eventPublisher.Close()`、`metricsCancel()`。
+- **在 coordinator 里的**：对所有组件的**主动停止动作**——`GracefulStop()`、`httpSrv.Shutdown()`、`workerCancel()`、等 relay 退出、`eventPublisher.Close()`、`metricsCancel()`。
 - **不在 coordinator 里的（在 errgroup 里的）**：**被动等待退出的逻辑**——各 server 的 `Serve`/`ListenAndServe` 本身就阻塞在自己的 goroutine 里，它们收到协调器的停止指令后自行返回，由 `eg.Wait()` 统一收尸。
 
 一句话：**coordinator 负责"动手停"，errgroup 负责"等着收"**。两者并发，缺一不可。
@@ -126,7 +121,6 @@ sequenceDiagram
     participant SW as 信号监视器<br/>(errgroup 成员)
     participant CO as 关停协调器<br/>(独立 goroutine)
     participant SV as gRPC/HTTP<br/>(errgroup 成员)
-    participant WK as ImportWorker
     participant RL as OutboxRelay
     participant MW as Run() 主流程<br/>(eg.Wait)
 
@@ -137,17 +131,8 @@ sequenceDiagram
     Note over CO: <-egCtx.Done() 被唤醒
     CO->>SV: ① grpcSrv.GracefulStop()<br/>httpSrv.Shutdown(30s ctx)
     SV-->>MW: Serve/ListenAndServe 返回
-    CO->>WK: ② workerCancel()（停止认领新任务）
-
-    alt 在途任务在 grace(默认20s) 内完成
-        WK-->>CO: close(workerDone)
-    else grace 超时或 30s 总 deadline 先到
-        CO->>WK: Interrupt()（取消 execCtx）
-        Note over WK: GORM 调用立即报错<br/>job 留 running，重启后 stuck 回收
-        WK-->>CO: close(workerDone)（兜底再等 5s）
-    end
-
-    RL-->>CO: close(relayDone)（relay 早已因 workerCtx 取消而停）
+    CO->>RL: ② workerCancel()（停止轮询）
+    RL-->>CO: close(relayDone)（goroutine 完全退出）
     CO->>CO: ③ eventPublisher.Close()（flush Kafka）
     CO->>CO: ④ metricsCancel()
     CO-->>MW: close(shutdownDone)
@@ -170,19 +155,15 @@ sequenceDiagram
 
 **Q：为什么不把 worker 也放进 errgroup，统一 `eg.Wait()`？**
 
-两个原因：① worker 的日常错误（DB 抖动导致认领失败等）不该触发进程级关停；② errgroup 的取消是"一刀切"，而 worker 需要"先停止认领、在途任务给宽限、超时才 Interrupt"的三段式语义，这段编排写在协调器里最自然。
-
-**Q：`worker-shutdown-grace`（20s）和 30s 总 deadline 什么关系？**
-
-30s 是协调器的 `shutdownCtx`，覆盖全部 4 步；grace 是第 2 步里专门给在途 import 任务的子预算。设计上 grace 必须小于 30s，否则 Kafka flush 会没时间。两个等待条件是 `select` 并列的，谁先到谁赢。
+两个原因：① relay 的日常错误（DB 抖动导致轮询失败等）不该触发进程级关停；② relay 必须先完全退出才能关 Kafka writer，这段"先停轮询、等退出、再关 writer"的编排写在协调器里最自然。
 
 **Q：重复 cancel 会不会有问题？**
 
 不会。`context.CancelFunc` 是幂等的，调多次安全。所以信号监视器的 `rootCancel()` 和协调器的 `workerCancel()` 可以重叠调用。
 
-**Q：被 Interrupt 的任务会丢吗？**
+**Q：关停时 outbox 里还有没发出去的事件怎么办？**
 
-不会。Interrupt 取消的是 executor 的执行 ctx，当前分片写入失败，job 的最终状态 Save 也因 ctx 取消而写不进去，job 停留在 `running`。重启后（或其它副本）`ClaimPendingJob` 会把超过 `job-stuck-timeout`（默认 10m）未更新的 `running` job 当作崩溃残留重新认领，执行器按分片补偿设计可安全重跑。
+不会丢。outbox 事件与业务写入在同一个事务里落库，relay 只是"搬运工"；关停时没来得及发布的行留在表里，进程重启后 relay 会继续轮询发布。关停流程里"等 relay 退出再 Close writer"只是为了避免 relay 往已关闭的 Kafka writer 里写。
 
 ---
 
@@ -190,9 +171,6 @@ sequenceDiagram
 
 | 配置项（`config/resource.yaml` → `resource.*`） | 默认 | 作用 |
 |---|---|---|
-| `worker-poll-interval` | 5s | ImportWorker 认领任务的轮询间隔 |
-| `worker-shutdown-grace` | 20s | 停机时等在途 import 任务完成的最长时间，超时 `Interrupt()` |
-| `job-stuck-timeout` | 10m | `running` 任务沉默超过该时长被视为崩溃残留，可被回收重领 |
 | `outbox-poll-interval` / `outbox-batch-size` | 1s / 100 | OutboxRelay 轮询间隔与单批大小 |
 
-30s 总 deadline 目前硬编码在 `server.go` 的 `context.WithTimeout(context.Background(), 30*time.Second)`。
+30s 总 deadline 目前硬编码在 `lifecycle.go` 的 `context.WithTimeout(context.Background(), 30*time.Second)`。

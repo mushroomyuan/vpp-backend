@@ -34,9 +34,7 @@ func (s *resourceServer) PrepareRun() *preparedServer {
 //
 // Shutdown order (so metrics stays live the longest):
 //  1. Stop accepting new traffic  — gRPC GracefulStop + HTTP Shutdown
-//  2. Drain background workers    — workerCancel stops claiming new work,
-//     the in-flight import job gets up to WorkerConfig.ShutdownGrace to
-//     finish before it is interrupted (stuck-job reclaim covers the rest)
+//  2. Drain the outbox relay      — workerCancel stops the relay's poll loop
 //  3. Flush + close Kafka publisher
 //  4. Stop metrics server         — metricsCancel
 func (s *preparedServer) Run() error {
@@ -56,7 +54,7 @@ func (s *preparedServer) Run() error {
 	s.startHTTPServer(eg)
 	s.startMetricsWatcher(eg, egCtx)
 	s.startSignalWatcher(eg, egCtx, rootCancel)
-	workerDone, relayDone := s.startWorkers(workerCtx)
+	relayDone := s.startWorkers(workerCtx)
 	s.startAuthzSync(eg, egCtx)
 
 	// ── Shutdown coordinator ──────────────────────────────────────────────────
@@ -71,7 +69,7 @@ func (s *preparedServer) Run() error {
 		defer cancel()
 
 		s.stopTraffic(shutdownCtx)
-		s.drainWorkers(shutdownCtx, workerCancel, workerDone, relayDone)
+		s.drainWorkers(workerCancel, relayDone)
 		s.closeEventPublisher()
 		s.stopMetrics()
 	}()
@@ -147,17 +145,11 @@ func (s *preparedServer) startSignalWatcher(eg *errgroup.Group, egCtx context.Co
 	})
 }
 
-// startWorkers launches the background workers (import worker + transactional
-// outbox relay). They are deliberately not in the errgroup: their transient
-// errors must not kill the process, and their shutdown is a multi-step drain
-// orchestrated by the coordinator. The returned channels close when each
-// worker goroutine has fully exited.
-func (s *preparedServer) startWorkers(workerCtx context.Context) (workerDone, relayDone <-chan struct{}) {
-	wd := make(chan struct{})
-	go func() {
-		defer close(wd)
-		s.app.Workers.ImportWorker.Start(workerCtx)
-	}()
+// startWorkers launches the background worker (transactional outbox relay).
+// It is deliberately not in the errgroup: transient errors must not kill the
+// process, and its shutdown is a drain orchestrated by the coordinator. The
+// returned channel closes when the relay goroutine has fully exited.
+func (s *preparedServer) startWorkers(workerCtx context.Context) (relayDone <-chan struct{}) {
 	rd := make(chan struct{})
 	if s.app.Workers.OutboxRelay != nil {
 		go func() {
@@ -167,13 +159,13 @@ func (s *preparedServer) startWorkers(workerCtx context.Context) (workerDone, re
 	} else {
 		close(rd)
 	}
-	return wd, rd
+	return rd
 }
 
 // startAuthzSync registers the permission catalog (C9) and runs the Casdoor
 // policy syncer (B1 pull). Optional: no-op when authz is not wired.
 func (s *preparedServer) startAuthzSync(eg *errgroup.Group, egCtx context.Context) {
-	if s.authzSyncer == nil && !(s.authzRegisterCatalog && s.authzAdmin != nil) {
+	if s.authzSyncer == nil && (!s.authzRegisterCatalog || s.authzAdmin == nil) {
 		return
 	}
 	eg.Go(func() error {
@@ -207,32 +199,11 @@ func (s *preparedServer) stopTraffic(shutdownCtx context.Context) {
 	}
 }
 
-// drainWorkers stops the background workers after traffic has drained.
-// Cancelling workerCtx only stops claiming new work; the ImportWorker's
-// in-flight job runs on a detached context and is given up to ShutdownGrace
-// to finish. Past that (or if the overall shutdown deadline hits first) the
-// job is interrupted and left for the stuck-job reclaim after restart.
-func (s *preparedServer) drainWorkers(shutdownCtx context.Context, workerCancel context.CancelFunc, workerDone, relayDone <-chan struct{}) {
+// drainWorkers stops the outbox relay after traffic has drained. The relay
+// stops promptly on ctx cancel; wait for it so it cannot publish into a Kafka
+// writer that is already closed by closeEventPublisher.
+func (s *preparedServer) drainWorkers(workerCancel context.CancelFunc, relayDone <-chan struct{}) {
 	workerCancel()
-	select {
-	case <-workerDone:
-		logrus.Info("import worker drained")
-	case <-time.After(s.app.Workers.ImportWorker.ShutdownGrace()):
-		logrus.Warn("import worker shutdown grace expired — interrupting in-flight job")
-		s.app.Workers.ImportWorker.Interrupt()
-	case <-shutdownCtx.Done():
-		logrus.Warn("shutdown deadline reached — interrupting in-flight job")
-		s.app.Workers.ImportWorker.Interrupt()
-	}
-	// After Interrupt the executor's in-flight DB call fails fast; bound the
-	// final wait so a context-ignoring executor cannot block exit.
-	select {
-	case <-workerDone:
-	case <-time.After(5 * time.Second):
-		logrus.Error("import worker did not exit after interrupt — proceeding with shutdown")
-	}
-	// The relay stops promptly on ctx cancel; wait for it so it cannot publish
-	// into a Kafka writer that is already closed by closeEventPublisher.
 	<-relayDone
 }
 

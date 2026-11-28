@@ -83,9 +83,8 @@ func (r *XxxRepository) SomeMethod(ctx context.Context, ...) (result *XxxModel, 
 
 ## 7. 并发与 Worker 规则
 
-- `ImportWorker` 设计为**单 goroutine**，不得在 `processNext` 内部开新 goroutine
+- `OutboxRelay` 设计为**单 goroutine**，不得在轮询循环内部开新 goroutine 发布事件
 - 多节点安全性通过 `SELECT FOR UPDATE SKIP LOCKED` 保证，**禁止**引入 Redis 分布式锁替代（架构决策 ADR-002）
-- 新增 `Executor` 必须注册到 `ExecutorRegistry`，**禁止** switch-case 硬编码在 worker 主流程中
 
 ---
 

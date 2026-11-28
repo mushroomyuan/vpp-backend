@@ -31,16 +31,22 @@ func resourceOf(path string) string {
 
 	// gRPC custom verbs ride the last segment as ":verb".
 	if i := strings.LastIndex(segs[len(segs)-1], ":"); i >= 0 {
-		switch segs[len(segs)-1][i:] {
-		case ":submit", ":retry":
-			return "resource:import-jobs"
+		last := segs[len(segs)-1]
+		switch last[i:] {
+		case ":submit":
+			// /api/imports/{assets|cus|points}:submit — batch import maps to
+			// the same permission object as the resource's plain CRUD.
+			switch last[:i] {
+			case "assets":
+				return "resource:assets"
+			case "cus":
+				return "resource:cus"
+			case "points":
+				return "resource:points"
+			}
 		case ":move", ":batchMove", ":rename", ":changeLifecycle", ":exportTree":
 			return "resource:tree"
 		}
-	}
-
-	if hasSegment(segs, "import-jobs") {
-		return "resource:import-jobs"
 	}
 	if hasSegment(segs, "points") {
 		return "resource:points"

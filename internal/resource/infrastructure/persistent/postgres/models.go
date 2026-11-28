@@ -128,32 +128,6 @@ type CUCapabilityModel struct {
 
 func (CUCapabilityModel) TableName() string { return "cu_capabilities" }
 
-// JobModel is the GORM representation of the import_jobs table.
-// Payload and ResultJSON are stored as JSONB. Status is indexed to support the
-// worker's pending-job poll query efficiently.
-type JobModel struct {
-	ID            string     `gorm:"column:id;primaryKey;type:uuid"`
-	TenantID      string     `gorm:"column:tenant_id;not null;index"`
-	OperationType string     `gorm:"column:operation_type;not null"`
-	TargetType    string     `gorm:"column:target_type;not null"`
-	Status        string     `gorm:"column:status;not null;index;default:'pending'"`
-	Payload       []byte     `gorm:"column:payload;type:jsonb;not null"`
-	Total         int        `gorm:"column:total;default:0"`
-	Succeeded     int        `gorm:"column:succeeded;default:0"`
-	FailedCount   int        `gorm:"column:failed_count;default:0"`
-	ErrorMsg      string     `gorm:"column:error_msg"`
-	ResultJSON    []byte     `gorm:"column:result_json;type:jsonb"`
-	Attempts      int        `gorm:"column:attempts;default:0"`
-	MaxAttempts   int        `gorm:"column:max_attempts;default:3"`
-	CreatedAt     time.Time  `gorm:"column:created_at;autoCreateTime"`
-	UpdatedAt     time.Time  `gorm:"column:updated_at;autoUpdateTime"`
-	StartedAt     *time.Time `gorm:"column:started_at"`
-	FinishedAt    *time.Time `gorm:"column:finished_at"`
-	NextRetryAt   *time.Time `gorm:"column:next_retry_at"`
-}
-
-func (JobModel) TableName() string { return "import_jobs" }
-
 // OutboxEventModel is the GORM representation of the resource_event_outbox
 // table. Rows are inserted in the same transaction as the business write and
 // later published to Kafka by the OutboxRelay (transactional outbox pattern).

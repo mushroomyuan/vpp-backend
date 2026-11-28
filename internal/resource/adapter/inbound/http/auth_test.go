@@ -134,15 +134,15 @@ func TestAuthMiddleware_AdminOK(t *testing.T) {
 	}
 }
 
-func TestAuthMiddleware_ImportJobsNoPathTenant(t *testing.T) {
+func TestAuthMiddleware_ImportsNoPathTenant(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
-	r.GET("/api/import-jobs/abc", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.POST("/api/imports/assets:submit", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/import-jobs/abc", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "viewer"))
+	req := httptest.NewRequest(http.MethodPost, "/api/imports/assets:submit", nil)
+	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "operator"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("code=%d", w.Code)

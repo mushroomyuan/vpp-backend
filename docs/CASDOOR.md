@@ -179,7 +179,7 @@ K8s 后旧 `:8082` 已离开 host；集群内是 ClusterIP。compose APISIX 仍�
 | admin | 允许 | 允许 | 允许 |
 
 路径含 `/api/tenants/{id}/...` 时：`id` 必须等于 `Identity.TenantID`，否则 **403**。  
-`/api/import-jobs...` 无 path tenant：只要求身份有效（本期不做 body 租户深校验）。
+`/api/imports/{assets|cus|points}:submit` 无 path tenant：不做路径租户校验（本期不做 body 租户深校验），但权限上等同于对应资源的 `write`（导入 asset 需要 `resource:assets:write`，其余同理）。
 
 经 APISIX 联调前：`auth.trust-proxy-headers: true`（同时启用 Casdoor 策略同步，见 `auth.authz.*`）。
 

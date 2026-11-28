@@ -8,7 +8,10 @@ import (
 
 type PointRepository interface {
 	Create(ctx context.Context, p *model.Point, events ...ResourceEvent) (*model.Point, error)
-	BatchCreate(ctx context.Context, points []*model.Point) error
+	// BatchCreate inserts all points in a single transaction and returns the
+	// IDs actually inserted. Rows whose ID already exists are skipped
+	// (idempotent import replay); outbox events are written in the same tx.
+	BatchCreate(ctx context.Context, points []*model.Point, events ...ResourceEvent) ([]string, error)
 	Update(ctx context.Context, p *model.Point, events ...ResourceEvent) error
 
 	FindByID(ctx context.Context, tenantID, id string) (*model.Point, error)
@@ -18,5 +21,4 @@ type PointRepository interface {
 	ListActiveByCUIDs(ctx context.Context, tenantID string, cuIDs []string) ([]*model.Point, error)
 
 	SoftDelete(ctx context.Context, tenantID, id string, events ...ResourceEvent) error
-	BatchDelete(ctx context.Context, tenantID string, ids []string) error
 }

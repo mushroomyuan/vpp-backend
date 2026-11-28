@@ -21,15 +21,14 @@ const (
 )
 
 // OutboxRelay drains the resource_event_outbox table onto the event bus.
-// Command handlers and the ImportWorker write event rows in the same
-// transaction as their business change; the relay turns that into
-// at-least-once delivery: rows stay pending until Kafka acknowledges them,
-// so a Kafka outage or a crash after commit can no longer lose events.
+// Command handlers write event rows in the same transaction as their
+// business change; the relay turns that into at-least-once delivery: rows
+// stay pending until Kafka acknowledges them, so a Kafka outage or a crash
+// after commit can no longer lose events.
 //
-// A single goroutine per process is intentional (same rationale as
-// ImportWorker): rows are claimed with FOR UPDATE SKIP LOCKED, so multi-node
-// deployment is safe without an external lock. Delivery is at-least-once —
-// consumers must stay idempotent.
+// A single goroutine per process is intentional: rows are claimed with
+// FOR UPDATE SKIP LOCKED, so multi-node deployment is safe without an
+// external lock. Delivery is at-least-once — consumers must stay idempotent.
 type OutboxRelay struct {
 	repo      port.OutboxRepository
 	publisher port.ResourceEventPublisher

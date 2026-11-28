@@ -23,7 +23,6 @@ type Server struct {
 	batchMoveResource  command.BatchMoveResourcesHandler
 	renameResource     command.RenameResourceHandler
 	changeLifecycle    command.ChangeResourceLifecycleHandler
-	submitBatchImport  command.SubmitBatchImportHandler
 	createCU           command.CreateCUHandler
 	updateCU           command.UpdateCUHandler
 	createCUCapability command.CreateCUCapabilityHandler
@@ -32,7 +31,9 @@ type Server struct {
 	createPoint        command.CreatePointHandler
 	updatePoint        command.UpdatePointHandler
 	deletePoint        command.DeletePointHandler
-	retryJob           command.RetryJobHandler
+	importAssets       command.ImportAssetsHandler
+	importCUs          command.ImportCUsHandler
+	importPoints       command.ImportPointsHandler
 
 	// CQRS handlers (query side)
 	getSite            query.GetSiteHandler
@@ -49,7 +50,6 @@ type Server struct {
 	listCUCapabilities query.ListCUCapabilitiesHandler
 	getPoint           query.GetPointHandler
 	listPoints         query.ListPointsHandler
-	getJob             query.GetJobHandler
 	resolveScope       query.ResolveScopeHandler
 }
 
@@ -66,7 +66,6 @@ func NewServer(app application.Application) *Server {
 		batchMoveResource:  app.Commands.BatchMoveResources,
 		renameResource:     app.Commands.RenameResource,
 		changeLifecycle:    app.Commands.ChangeResourceLifecycle,
-		submitBatchImport:  app.Commands.SubmitBatchImport,
 		createCU:           app.Commands.CreateCU,
 		updateCU:           app.Commands.UpdateCU,
 		createCUCapability: app.Commands.CreateCUCapability,
@@ -75,7 +74,9 @@ func NewServer(app application.Application) *Server {
 		createPoint:        app.Commands.CreatePoint,
 		updatePoint:        app.Commands.UpdatePoint,
 		deletePoint:        app.Commands.DeletePoint,
-		retryJob:           app.Commands.RetryJob,
+		importAssets:       app.Commands.ImportAssets,
+		importCUs:          app.Commands.ImportCUs,
+		importPoints:       app.Commands.ImportPoints,
 
 		// query handlers
 		getSite:            app.Queries.GetSite,
@@ -92,7 +93,6 @@ func NewServer(app application.Application) *Server {
 		listCUCapabilities: app.Queries.ListCUCapabilities,
 		getPoint:           app.Queries.GetPoint,
 		listPoints:         app.Queries.ListPoints,
-		getJob:             app.Queries.GetJob,
 		resolveScope:       app.Queries.ResolveScope,
 	}
 }

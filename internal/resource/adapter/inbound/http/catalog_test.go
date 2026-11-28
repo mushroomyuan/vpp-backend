@@ -30,12 +30,11 @@ func TestAuthzCatalog_CoversMappedObjects(t *testing.T) {
 		t.Fatalf("meta=%+v", cat)
 	}
 	want := map[string]map[string]bool{
-		"resource:sites":       {"read": true, "write": true},
-		"resource:assets":      {"read": true, "write": true, "delete": true},
-		"resource:cus":         {"read": true, "write": true},
-		"resource:points":      {"read": true, "write": true, "delete": true},
-		"resource:tree":        {"read": true, "write": true, "change-lifecycle": true},
-		"resource:import-jobs": {"read": true, "write": true},
+		"resource:sites":  {"read": true, "write": true},
+		"resource:assets": {"read": true, "write": true, "delete": true},
+		"resource:cus":    {"read": true, "write": true},
+		"resource:points": {"read": true, "write": true, "delete": true},
+		"resource:tree":   {"read": true, "write": true, "change-lifecycle": true},
 	}
 	if len(cat.Entries) != len(want) {
 		t.Fatalf("entries=%d want %d", len(cat.Entries), len(want))
@@ -76,9 +75,9 @@ func TestResourceOf(t *testing.T) {
 		{"/api/tenants/default/cus/c1/capabilities", "resource:cus"},
 		{"/api/tenants/default/points", "resource:points"},
 		{"/api/tenants/default/cus/c1/points", "resource:points"},
-		{"/api/import-jobs/abc", "resource:import-jobs"},
-		{"/api/import-jobs:submit", "resource:import-jobs"},
-		{"/api/import-jobs/abc:retry", "resource:import-jobs"},
+		{"/api/imports/assets:submit", "resource:assets"},
+		{"/api/imports/cus:submit", "resource:cus"},
+		{"/api/imports/points:submit", "resource:points"},
 		{"/api/tenants/default/resources/x/breadcrumb", "resource:tree"},
 		{"/api/tenants/default/resources/x:exportTree", "resource:tree"},
 		// Segment-exact matching: segments that merely contain a known word

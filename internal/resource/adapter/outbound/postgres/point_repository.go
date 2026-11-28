@@ -50,24 +50,32 @@ func (r *PointRepositoryPostgres) Create(ctx context.Context, p *model.Point, ev
 	return PointDBToDomain(row)
 }
 
-func (r *PointRepositoryPostgres) BatchCreate(ctx context.Context, points []*model.Point) error {
+// BatchCreate inserts all points in a single transaction and returns the IDs
+// actually inserted. Points whose ID already exists are skipped so idempotent
+// import replays neither fail nor duplicate; outbox events are written in the
+// same transaction when at least one row was inserted.
+func (r *PointRepositoryPostgres) BatchCreate(ctx context.Context, points []*model.Point, events ...port.ResourceEvent) ([]string, error) {
 	rows := make([]*postgres.PointModel, 0, len(points))
 	for _, p := range points {
 		pcopy := *p
 		if pcopy.TenantID == "" {
 			tid, err := r.nodeRepo.TenantIDByNodeID(ctx, pcopy.AssetID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			pcopy.TenantID = tid
 		}
 		row, err := PointDomainToDB(&pcopy)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rows = append(rows, row)
 	}
-	return r.repo.BatchCreatePoint(ctx, rows)
+	outboxRows, err := resourceEventsToOutboxModels(events)
+	if err != nil {
+		return nil, err
+	}
+	return r.repo.BatchCreatePoint(ctx, rows, outboxRows...)
 }
 
 func (r *PointRepositoryPostgres) Update(ctx context.Context, p *model.Point, events ...port.ResourceEvent) error {
@@ -173,8 +181,4 @@ func (r *PointRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id s
 		return domain.ErrPointNotFound
 	}
 	return err
-}
-
-func (r *PointRepositoryPostgres) BatchDelete(ctx context.Context, tenantID string, ids []string) error {
-	return r.repo.BatchDeletePoint(ctx, tenantID, ids)
 }

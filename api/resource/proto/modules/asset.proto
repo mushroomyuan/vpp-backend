@@ -96,17 +96,3 @@ message AssetItem {
   bool MarketEnabled = 9;
   google.protobuf.Struct Metadata = 10;
 }
-
-message BatchCreateAssetsRequest {
-  string TenantID = 1;
-  string SiteID = 2;
-  repeated AssetItem Items = 3;
-  int32 BatchSize = 4;
-}
-
-message BatchCreateAssetsResponse {
-  repeated string AssetIDs = 1;
-  repeated BatchItemError FailedItems = 2;
-  int32 TotalCount = 3;
-  int32 SuccessCount = 4;
-}

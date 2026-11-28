@@ -15,7 +15,6 @@ func AuthzCatalog(owner, model string) authz.Catalog {
 			{Object: "resource:cus", Actions: []string{"read", "write"}},
 			{Object: "resource:points", Actions: []string{"read", "write", "delete"}},
 			{Object: "resource:tree", Actions: []string{"read", "write", "change-lifecycle"}},
-			{Object: "resource:import-jobs", Actions: []string{"read", "write"}},
 		},
 	}
 }

@@ -21,12 +21,8 @@ type Config struct {
 	TelemetryInsecure bool
 	ServiceName       string
 	ConsulAddr        string
-	WorkerConfig      worker.ImportWorkerConfig
 	OutboxRelayConfig worker.OutboxRelayConfig
-	// JobStuckTimeout is forwarded to the infrastructure job repository:
-	// running jobs silent for longer than this are reclaimed as crashed.
-	JobStuckTimeout time.Duration
-	Kafka           KafkaConfig
+	Kafka             KafkaConfig
 	// TrustProxyHeaders enables Resource HTTP auth (X-Userinfo + tenant + RBAC).
 	TrustProxyHeaders bool
 	Authz             AuthzConfig
@@ -78,15 +74,10 @@ func CreateFromOptions(opts *options.Options) *Config {
 		TelemetryInsecure: opts.Tracing.Insecure,
 		ServiceName:       opts.Resource.ServiceName,
 		ConsulAddr:        opts.Resource.ConsulAddr,
-		WorkerConfig: worker.ImportWorkerConfig{
-			PollInterval:  opts.Resource.PollInterval,
-			ShutdownGrace: opts.Resource.WorkerShutdownGrace,
-		},
 		OutboxRelayConfig: worker.OutboxRelayConfig{
 			PollInterval: opts.Resource.OutboxPollInterval,
 			BatchSize:    opts.Resource.OutboxBatchSize,
 		},
-		JobStuckTimeout: opts.Resource.JobStuckTimeout,
 		Kafka: KafkaConfig{
 			Brokers: opts.Kafka.Brokers,
 			Topic:   opts.Kafka.Topic,
