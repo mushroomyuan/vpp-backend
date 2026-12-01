@@ -2,7 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -32,17 +31,14 @@ import (
 )
 
 type telemetryServer struct {
-	grpcSrv              *googlegrpc.Server
-	cfg                  *config.Config
-	metricsClient        *metrics.Client
-	metricsCancel        context.CancelFunc
-	redisClient          *platformredis.Client
-	tsPool               *pgxpool.Pool
-	kafkaPublisher       *kafka.EventPublisher
-	authzSyncer          *authz.Syncer
-	authzAdmin           authz.PermissionAdmin
-	authzCatalog         authz.Catalog
-	authzRegisterCatalog bool
+	grpcSrv        *googlegrpc.Server
+	cfg            *config.Config
+	metricsClient  *metrics.Client
+	metricsCancel  context.CancelFunc
+	redisClient    *platformredis.Client
+	tsPool         *pgxpool.Pool
+	kafkaPublisher *kafka.EventPublisher
+	authzWiring    *authz.Wiring
 }
 
 type preparedServer struct {
@@ -105,25 +101,21 @@ func createServer(
 	})
 
 	var (
-		permissionChecker    authz.PermissionChecker
-		authzSyncer          *authz.Syncer
-		authzAdmin           authz.PermissionAdmin
-		authzCatalog         authz.Catalog
-		authzRegisterCatalog bool
+		permissionChecker authz.PermissionChecker
+		authzWiring       *authz.Wiring
 	)
 	if appCfg.Authz.Enabled {
-		wired, err := wireAuthz(appCfg.Authz, appCfg.ServiceName, metricsClient)
+		wired, err := authz.Wire(appCfg.Authz,
+			grpcpkg.AuthzCatalog(appCfg.Authz.Owner, appCfg.Authz.ModelFilter),
+			appCfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
 			_ = redisClient.Close()
 			tsPool.Close()
 			return nil, fmt.Errorf("wire authz: %w", err)
 		}
-		permissionChecker = wired.checker
-		authzSyncer = wired.syncer
-		authzAdmin = wired.admin
-		authzCatalog = wired.catalog
-		authzRegisterCatalog = appCfg.Authz.RegisterCatalog
+		permissionChecker = wired.Checker
+		authzWiring = wired
 	}
 
 	telemetrySvc := grpcpkg.NewServer(app)
@@ -144,76 +136,15 @@ func createServer(
 	telemetrypb.RegisterTelemetryServiceServer(grpcSrv, telemetrySvc)
 
 	return &telemetryServer{
-		grpcSrv:              grpcSrv,
-		cfg:                  appCfg,
-		metricsClient:        metricsClient,
-		metricsCancel:        metricsCancel,
-		redisClient:          redisClient,
-		tsPool:               tsPool,
-		kafkaPublisher:       eventPublisher,
-		authzSyncer:          authzSyncer,
-		authzAdmin:           authzAdmin,
-		authzCatalog:         authzCatalog,
-		authzRegisterCatalog: authzRegisterCatalog,
+		grpcSrv:        grpcSrv,
+		cfg:            appCfg,
+		metricsClient:  metricsClient,
+		metricsCancel:  metricsCancel,
+		redisClient:    redisClient,
+		tsPool:         tsPool,
+		kafkaPublisher: eventPublisher,
+		authzWiring:    authzWiring,
 	}, nil
-}
-
-type authzWiring struct {
-	checker *authz.Checker
-	syncer  *authz.Syncer
-	admin   authz.PermissionAdmin
-	catalog authz.Catalog
-}
-
-func wireAuthz(cfg config.AuthzConfig, serviceName string, metricsClient *metrics.Client) (authzWiring, error) {
-	var out authzWiring
-	authzMetrics := authz.NewMetrics(serviceName)
-	if metricsClient != nil {
-		if err := metricsClient.RegisterCollector(authzMetrics.Collector()); err != nil {
-			return out, fmt.Errorf("register authz metrics: %w", err)
-		}
-	}
-
-	authzCfg := authz.Config{
-		HealthyAfter:         cfg.HealthyAfter,
-		StaleAfter:           cfg.StaleAfter,
-		AllowReadWhenInvalid: cfg.AllowReadWhenInvalid,
-		SnapshotPath:         cfg.SnapshotPath,
-		SyncInterval:         cfg.SyncInterval,
-		Owner:                cfg.Owner,
-		ModelFilter:          cfg.ModelFilter,
-	}
-	checker, err := authz.NewCheckerWithMetrics(authzCfg, authzMetrics)
-	if err != nil {
-		return out, err
-	}
-	out.checker = checker
-	out.catalog = grpcpkg.AuthzCatalog(cfg.Owner, cfg.ModelFilter)
-
-	if cfg.Sync || cfg.RegisterCatalog {
-		client, err := authz.NewCasdoorClient(authz.CasdoorClientConfig{
-			BaseURL:      cfg.CasdoorURL,
-			Organization: cfg.CasdoorOrg,
-			Application:  cfg.CasdoorApp,
-			Username:     cfg.CasdoorUsername,
-			Password:     cfg.CasdoorPassword,
-		})
-		if err != nil {
-			return out, err
-		}
-		out.admin = client
-		if cfg.Sync {
-			out.syncer = authz.NewSyncerWithMetrics(client, checker, authzCfg, authzMetrics)
-			logrus.Infof("authz syncer configured (casdoor=%s owner=%s interval=%s register-catalog=%v)",
-				cfg.CasdoorURL, cfg.Owner, cfg.SyncInterval, cfg.RegisterCatalog)
-		} else {
-			logrus.Infof("authz catalog register enabled without syncer (casdoor=%s)", cfg.CasdoorURL)
-		}
-	}
-	if out.syncer == nil {
-		logrus.Warn("authz checker enabled without syncer — using snapshot/safety-net only")
-	}
-	return out, nil
 }
 
 func (s *telemetryServer) PrepareRun() *preparedServer {
@@ -247,25 +178,9 @@ func (s *preparedServer) Run() error {
 		}
 	})
 
-	if s.authzSyncer != nil || (s.authzRegisterCatalog && s.authzAdmin != nil) {
+	if s.authzWiring != nil {
 		eg.Go(func() error {
-			if s.authzRegisterCatalog && s.authzAdmin != nil {
-				res, err := authz.RegisterCatalog(egCtx, s.authzAdmin, s.authzCatalog)
-				if err != nil {
-					logrus.WithError(err).Warn("authz catalog register failed (continuing with sync)")
-				} else {
-					logrus.Infof("authz catalog registered: added=%d updated=%d skipped=%d",
-						res.Added, res.Updated, res.Skipped)
-				}
-			}
-			if s.authzSyncer == nil {
-				return nil
-			}
-			err := s.authzSyncer.Run(egCtx)
-			if err != nil && !errors.Is(err, context.Canceled) {
-				logrus.WithError(err).Warn("authz syncer stopped")
-			}
-			return nil
+			return s.authzWiring.Start(egCtx)
 		})
 	}
 

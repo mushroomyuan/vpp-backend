@@ -3,6 +3,7 @@ package config
 import (
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/telemetry/options"
 	"golang.org/x/time/rate"
 )
@@ -19,34 +20,15 @@ type Config struct {
 	ConsulAddr        string
 
 	TrustProxyHeaders bool
-	Authz             AuthzConfig
+	// Authz wires platform/authz (C10c); resolved from the shared options
+	// shape by authz.Resolve.
+	Authz authz.Resolved
 
 	RateLimit RateLimitConfig
 
 	// MetricStaleAge is how long a sample may age before the next ingest
 	// publishes it as stale. Zero is replaced with the domain default.
 	MetricStaleAge time.Duration
-}
-
-// AuthzConfig wires platform/authz for the telemetry service (C10c).
-type AuthzConfig struct {
-	Enabled         bool
-	Sync            bool
-	RegisterCatalog bool
-
-	CasdoorURL      string
-	CasdoorOrg      string
-	CasdoorApp      string
-	CasdoorUsername string
-	CasdoorPassword string
-
-	Owner                string
-	ModelFilter          string
-	SnapshotPath         string
-	SyncInterval         time.Duration
-	HealthyAfter         time.Duration
-	StaleAfter           time.Duration
-	AllowReadWhenInvalid bool
 }
 
 // RateLimitConfig holds ready-to-use limiters resolved from
@@ -60,8 +42,6 @@ type RateLimitConfig struct {
 
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Telemetry.Auth
-	az := a.Authz
-	authzEnabled := a.TrustProxyHeaders && !az.Disabled
 
 	return &Config{
 		GRPCAddr:          opts.Telemetry.GRPCAddr,
@@ -71,23 +51,12 @@ func CreateFromOptions(opts *options.Options) *Config {
 		ServiceName:       opts.Telemetry.ServiceName,
 		ConsulAddr:        opts.Telemetry.ConsulAddr,
 		TrustProxyHeaders: a.TrustProxyHeaders,
-		Authz: AuthzConfig{
-			Enabled:              authzEnabled,
-			Sync:                 authzEnabled,
-			RegisterCatalog:      authzEnabled && !az.DisableRegisterCatalog,
-			CasdoorURL:           defaultStr(az.CasdoorURL, "http://127.0.0.1:8000"),
-			CasdoorOrg:           defaultStr(az.CasdoorOrg, "built-in"),
-			CasdoorApp:           defaultStr(az.CasdoorApp, "app-built-in"),
-			CasdoorUsername:      defaultStr(az.CasdoorUsername, "admin"),
-			CasdoorPassword:      defaultStr(az.CasdoorPassword, "123"),
-			Owner:                defaultStr(az.Owner, "default"),
-			ModelFilter:          defaultStr(az.ModelFilter, "default/vpp-rbac"),
-			SnapshotPath:         az.SnapshotPath,
-			SyncInterval:         parseDuration(az.SyncInterval, 30*time.Second),
-			HealthyAfter:         parseDuration(az.HealthyAfter, 5*time.Minute),
-			StaleAfter:           parseDuration(az.StaleAfter, 30*time.Minute),
-			AllowReadWhenInvalid: az.AllowReadWhenInvalid,
-		},
+		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
+			TrustProxyHeaders:   a.TrustProxyHeaders,
+			ServiceName:         opts.Telemetry.ServiceName,
+			DefaultHealthyAfter: 5 * time.Minute,
+			DefaultStaleAfter:   30 * time.Minute,
+		}),
 		RateLimit: RateLimitConfig{
 			Ingest:           newLimiter(opts.Telemetry.RateLimit.Ingest),
 			QueryAggregation: newLimiter(opts.Telemetry.RateLimit.QueryAggregation),
@@ -104,13 +73,6 @@ func newLimiter(rule options.RateLimitRule) *rate.Limiter {
 		return nil
 	}
 	return rate.NewLimiter(rate.Limit(rule.RPS), rule.Burst)
-}
-
-func defaultStr(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
 }
 
 func parseDuration(s string, def time.Duration) time.Duration {

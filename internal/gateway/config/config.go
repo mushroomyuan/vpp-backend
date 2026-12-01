@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/gateway/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
 // Config is the application-level configuration passed through the wiring layer.
@@ -22,7 +23,9 @@ type Config struct {
 	BindingCacheMaxAge time.Duration
 
 	TrustProxyHeaders bool
-	Authz             AuthzConfig
+	// Authz wires platform/authz (C10b); resolved from the shared options
+	// shape by authz.Resolve.
+	Authz authz.Resolved
 }
 
 // KafkaConfig holds connection parameters for the resource event consumer
@@ -35,31 +38,8 @@ type KafkaConfig struct {
 	CommandTopic string // command completed produce
 }
 
-// AuthzConfig wires platform/authz for the gateway service (C10b).
-type AuthzConfig struct {
-	Enabled         bool
-	Sync            bool
-	RegisterCatalog bool
-
-	CasdoorURL      string
-	CasdoorOrg      string
-	CasdoorApp      string
-	CasdoorUsername string
-	CasdoorPassword string
-
-	Owner                string
-	ModelFilter          string
-	SnapshotPath         string
-	SyncInterval         time.Duration
-	HealthyAfter         time.Duration
-	StaleAfter           time.Duration
-	AllowReadWhenInvalid bool
-}
-
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Gateway.Auth
-	az := a.Authz
-	authzEnabled := a.TrustProxyHeaders && !az.Disabled
 
 	return &Config{
 		GRPCAddr:          opts.Gateway.GRPCAddr,
@@ -78,40 +58,11 @@ func CreateFromOptions(opts *options.Options) *Config {
 		BindingCacheTTL:    opts.BindingCache.TTL,
 		BindingCacheMaxAge: opts.BindingCache.MaxAge,
 		TrustProxyHeaders:  a.TrustProxyHeaders,
-		Authz: AuthzConfig{
-			Enabled:              authzEnabled,
-			Sync:                 authzEnabled,
-			RegisterCatalog:      authzEnabled && !az.DisableRegisterCatalog,
-			CasdoorURL:           defaultStr(az.CasdoorURL, "http://127.0.0.1:8000"),
-			CasdoorOrg:           defaultStr(az.CasdoorOrg, "built-in"),
-			CasdoorApp:           defaultStr(az.CasdoorApp, "app-built-in"),
-			CasdoorUsername:      defaultStr(az.CasdoorUsername, "admin"),
-			CasdoorPassword:      defaultStr(az.CasdoorPassword, "123"),
-			Owner:                defaultStr(az.Owner, "default"),
-			ModelFilter:          defaultStr(az.ModelFilter, "default/vpp-rbac"),
-			SnapshotPath:         az.SnapshotPath,
-			SyncInterval:         parseDuration(az.SyncInterval, 30*time.Second),
-			HealthyAfter:         parseDuration(az.HealthyAfter, 5*time.Minute),
-			StaleAfter:           parseDuration(az.StaleAfter, 30*time.Minute),
-			AllowReadWhenInvalid: az.AllowReadWhenInvalid,
-		},
+		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
+			TrustProxyHeaders:   a.TrustProxyHeaders,
+			ServiceName:         opts.Gateway.ServiceName,
+			DefaultHealthyAfter: 5 * time.Minute,
+			DefaultStaleAfter:   30 * time.Minute,
+		}),
 	}
-}
-
-func defaultStr(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
-}
-
-func parseDuration(s string, def time.Duration) time.Duration {
-	if s == "" {
-		return def
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil || d <= 0 {
-		return def
-	}
-	return d
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/sony/gobreaker/v2"
 
 	"github.com/mushroomyuan/vpp-backend/decision/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 )
 
@@ -48,29 +49,10 @@ type Config struct {
 	// TrustProxyHeaders requires x-userinfo and a permission check.
 	// False bypasses the PEP for local debugging.
 	TrustProxyHeaders bool
-	Authz             AuthzConfig
-}
-
-// AuthzConfig wires platform/authz for the decision service.
-type AuthzConfig struct {
-	Enabled         bool
-	Sync            bool
-	RegisterCatalog bool
-
-	CasdoorURL      string
-	CasdoorOrg      string
-	CasdoorApp      string
-	CasdoorUsername string
-	CasdoorPassword string
-
-	Owner                string
-	ModelFilter          string
-	SnapshotPath         string
-	SyncInterval         time.Duration
-	HealthyAfter         time.Duration
-	StaleAfter           time.Duration
-	AllowReadWhenInvalid bool
-	DenyWritesWhenStale  bool
+	// Authz wires platform/authz; resolved from the shared options shape by
+	// authz.Resolve with control-class defaults (tight tiers, deny writes
+	// when stale).
+	Authz authz.Resolved
 }
 
 // DatabaseConfig is opened at startup for policy storage.
@@ -141,7 +123,6 @@ func CreateFromOptions(opts *options.Options) *Config {
 	if poll <= 0 {
 		poll = time.Second
 	}
-	authz := authzFromOptions(opts.Auth)
 
 	return &Config{
 		HTTPAddr:              opts.Decision.HTTPAddr,
@@ -174,62 +155,16 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Timeout: opts.Dispatch.Timeout,
 			Breaker: newBreaker("decision->dispatch", opts.Dispatch.CircuitBreaker),
 		},
-		TrustProxyHeaders: authz.trust,
-		Authz:             authz.cfg,
+		TrustProxyHeaders: opts.Auth.TrustProxyHeaders,
+		Authz: authz.Resolve(opts.Auth.Authz, authz.ResolveParams{
+			TrustProxyHeaders:          opts.Auth.TrustProxyHeaders,
+			ServiceName:                opts.Decision.ServiceName,
+			DefaultHealthyAfter:        time.Minute,
+			DefaultStaleAfter:          5 * time.Minute,
+			DefaultDenyWritesWhenStale: true,
+			DefaultSnapshotPath:        "./data/decision-authz-snapshot.json",
+		}),
 	}
-}
-
-type resolvedAuthz struct {
-	trust bool
-	cfg   AuthzConfig
-}
-
-func authzFromOptions(auth options.AuthOptions) resolvedAuthz {
-	az := auth.Authz
-	enabled := auth.TrustProxyHeaders && !az.Disabled
-	denyWrites := true
-	if az.DenyWritesWhenStale != nil {
-		denyWrites = *az.DenyWritesWhenStale
-	}
-	return resolvedAuthz{
-		trust: auth.TrustProxyHeaders,
-		cfg: AuthzConfig{
-			Enabled:              enabled,
-			Sync:                 enabled,
-			RegisterCatalog:      enabled && !az.DisableRegisterCatalog,
-			CasdoorURL:           defaultStr(az.CasdoorURL, "http://127.0.0.1:8000"),
-			CasdoorOrg:           defaultStr(az.CasdoorOrg, "built-in"),
-			CasdoorApp:           defaultStr(az.CasdoorApp, "app-built-in"),
-			CasdoorUsername:      defaultStr(az.CasdoorUsername, "admin"),
-			CasdoorPassword:      defaultStr(az.CasdoorPassword, "123"),
-			Owner:                defaultStr(az.Owner, "default"),
-			ModelFilter:          defaultStr(az.ModelFilter, "default/vpp-rbac"),
-			SnapshotPath:         defaultStr(az.SnapshotPath, "./data/decision-authz-snapshot.json"),
-			SyncInterval:         parseDuration(az.SyncInterval, 30*time.Second),
-			HealthyAfter:         parseDuration(az.HealthyAfter, time.Minute),
-			StaleAfter:           parseDuration(az.StaleAfter, 5*time.Minute),
-			AllowReadWhenInvalid: az.AllowReadWhenInvalid,
-			DenyWritesWhenStale:  denyWrites,
-		},
-	}
-}
-
-func defaultStr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
-}
-
-func parseDuration(raw string, fallback time.Duration) time.Duration {
-	if raw == "" {
-		return fallback
-	}
-	parsed, err := time.ParseDuration(raw)
-	if err != nil || parsed <= 0 {
-		return fallback
-	}
-	return parsed
 }
 
 func databaseFromOptions(o options.DatabaseOptions) DatabaseConfig {

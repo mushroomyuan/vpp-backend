@@ -13,8 +13,6 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
-
-	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
 // ─── lifecycle ────────────────────────────────────────────────────────────────
@@ -165,26 +163,11 @@ func (s *preparedServer) startWorkers(workerCtx context.Context) (relayDone <-ch
 // startAuthzSync registers the permission catalog (C9) and runs the Casdoor
 // policy syncer (B1 pull). Optional: no-op when authz is not wired.
 func (s *preparedServer) startAuthzSync(eg *errgroup.Group, egCtx context.Context) {
-	if s.authzSyncer == nil && (!s.authzRegisterCatalog || s.authzAdmin == nil) {
+	if s.authzWiring == nil {
 		return
 	}
 	eg.Go(func() error {
-		if s.authzRegisterCatalog && s.authzAdmin != nil {
-			res, err := authz.RegisterCatalog(egCtx, s.authzAdmin, s.authzCatalog)
-			if err != nil {
-				logrus.WithError(err).Warn("authz catalog register failed (continuing with sync)")
-			} else {
-				logrus.Infof("authz catalog registered: added=%d updated=%d skipped=%d",
-					res.Added, res.Updated, res.Skipped)
-			}
-		}
-		if s.authzSyncer == nil {
-			return nil
-		}
-		if err := s.authzSyncer.Run(egCtx); err != nil && !errors.Is(err, context.Canceled) {
-			logrus.WithError(err).Warn("authz syncer stopped")
-		}
-		return nil
+		return s.authzWiring.Start(egCtx)
 	})
 }
 

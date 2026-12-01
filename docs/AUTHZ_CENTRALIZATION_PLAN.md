@@ -530,7 +530,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | PEP 改用 `PermissionChecker`；移除 `allowRBAC` | `[internal/resource/adapter/inbound/http/auth.go](../internal/resource/adapter/inbound/http/auth.go)`                                                                     |
 | `(method, path)` → 目录映射                   | `[catalog.go](../internal/resource/adapter/inbound/http/catalog.go)`                                                                                                      |
-| 启动接线 Checker + Syncer                     | `[internal/resource/server.go](../internal/resource/server.go)` `wireAuthz`                                                                                               |
+| 启动接线 Checker + Syncer                     | `[internal/platform/authz/wire.go](../internal/platform/authz/wire.go)` `Wire`（原各服务 `wireAuthz` 已收编）                                                                                               |
 | 配置                                        | `[config/resource.yaml](../config/resource.yaml)` `auth.authz.*`；`[options](../internal/resource/options/options.go)` / `[config](../internal/resource/config/config.go)` |
 | 单测                                        | `auth_test.go`（C3 等价矩阵 + 冷启动安全网 + 失效 fail-closed）；`catalog_test.go`                                                                                                       |
 
@@ -545,7 +545,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 | --- | --- |
 | Prometheus 指标（sync / tier / decision） | [`internal/platform/authz/metrics.go`](../internal/platform/authz/metrics.go) |
 | Syncer/Checker 打点 + 档位降级 ERROR 日志 | `syncer.go` / `casbin_checker.go` |
-| resource 注册到 `/metrics` | [`server.go`](../internal/resource/server.go) `wireAuthz` |
+| resource 注册到 `/metrics` | [`internal/platform/authz/wire.go`](../internal/platform/authz/wire.go) `Wire` |
 | 告警规则 | [`config/prometheus-authz-alerts.yaml`](../config/prometheus-authz-alerts.yaml) |
 | Prometheus 加载规则 | [`config/prometheus.yaml`](../config/prometheus.yaml) `rule_files` + [`compose.yaml`](../compose.yaml) volume |
 | 运维 Runbook | [`docs/AUTHZ_RUNBOOK.md`](AUTHZ_RUNBOOK.md) |
@@ -589,7 +589,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 | Gin PEP（仅 mappings） | [`gateway/.../http/auth.go`](../internal/gateway/adapter/inbound/http/auth.go) |
 | catalog / AuthzCatalog | `catalog.go` / `authz_catalog.go`（`gateway:mappings` × read/write/delete） |
 | 路由分组（ingest 不挂用户 PEP） | [`router.go`](../internal/gateway/adapter/inbound/http/router.go) |
-| 配置 + wireAuthz | [`config/gateway.yaml`](../config/gateway.yaml) / [`server.go`](../internal/gateway/server.go) |
+| 配置 + authz.Wire | [`config/gateway.yaml`](../config/gateway.yaml) / [`server.go`](../internal/gateway/server.go) |
 | APISIX 拆分 | `gateway-proxy` key-auth（priority 0）；`gateway-mappings` OIDC（priority 100）— [`init.sh`](../deploy/apisix/init.sh) / [`gateway-mappings.yaml`](../deploy/apisix/routes/gateway-mappings.yaml) |
 | 种子角色绑定 | `vpp-gateway-mappings-read/write/delete` |
 

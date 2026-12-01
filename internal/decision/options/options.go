@@ -3,6 +3,8 @@ package options
 import (
 	"fmt"
 	"time"
+
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
 // Options holds all configurable parameters for the Decision service.
@@ -22,32 +24,10 @@ type Options struct {
 type AuthOptions struct {
 	// TrustProxyHeaders requires valid x-userinfo when true.
 	// When false, auth is bypassed for local direct debugging.
-	TrustProxyHeaders bool         `mapstructure:"trust-proxy-headers"`
-	Authz             AuthzOptions `mapstructure:"authz"`
-}
-
-// AuthzOptions wires the local permission checker and Casdoor sync.
-type AuthzOptions struct {
-	Disabled bool `mapstructure:"disabled"`
-
-	CasdoorURL      string `mapstructure:"casdoor-url"`
-	CasdoorOrg      string `mapstructure:"casdoor-organization"`
-	CasdoorApp      string `mapstructure:"casdoor-application"`
-	CasdoorUsername string `mapstructure:"casdoor-username"`
-	CasdoorPassword string `mapstructure:"casdoor-password"`
-
-	Owner        string `mapstructure:"owner"`
-	ModelFilter  string `mapstructure:"model-filter"`
-	SnapshotPath string `mapstructure:"snapshot-path"`
-
-	SyncInterval         string `mapstructure:"sync-interval"`
-	HealthyAfter         string `mapstructure:"healthy-after"`
-	StaleAfter           string `mapstructure:"stale-after"`
-	AllowReadWhenInvalid bool   `mapstructure:"allow-read-when-invalid"`
-	// DenyWritesWhenStale defaults true when the key is omitted.
-	DenyWritesWhenStale *bool `mapstructure:"deny-writes-when-stale"`
-
-	DisableRegisterCatalog bool `mapstructure:"disable-register-catalog"`
+	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
+	// The shared YAML shape lives in platform/authz.Options (decision adds
+	// service defaults in config.ResolveParams, not in the YAML schema).
+	Authz authz.Options `mapstructure:"authz"`
 }
 
 type DecisionOptions struct {

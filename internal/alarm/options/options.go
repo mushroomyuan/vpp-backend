@@ -1,6 +1,10 @@
 package options
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
+)
 
 // Options holds all configurable parameters for the alarm service.
 type Options struct {
@@ -22,29 +26,9 @@ type AlarmOptions struct {
 type AuthOptions struct {
 	// TrustProxyHeaders requires valid X-Userinfo when true (Path C via APISIX).
 	// When false, auth is bypassed for local direct :8087 debugging.
-	TrustProxyHeaders bool         `mapstructure:"trust-proxy-headers"`
-	Authz             AuthzOptions `mapstructure:"authz"`
-}
-
-type AuthzOptions struct {
-	Disabled bool `mapstructure:"disabled"`
-
-	CasdoorURL      string `mapstructure:"casdoor-url"`
-	CasdoorOrg      string `mapstructure:"casdoor-organization"`
-	CasdoorApp      string `mapstructure:"casdoor-application"`
-	CasdoorUsername string `mapstructure:"casdoor-username"`
-	CasdoorPassword string `mapstructure:"casdoor-password"`
-
-	Owner        string `mapstructure:"owner"`
-	ModelFilter  string `mapstructure:"model-filter"`
-	SnapshotPath string `mapstructure:"snapshot-path"`
-
-	SyncInterval         string `mapstructure:"sync-interval"`
-	HealthyAfter         string `mapstructure:"healthy-after"`
-	StaleAfter           string `mapstructure:"stale-after"`
-	AllowReadWhenInvalid bool   `mapstructure:"allow-read-when-invalid"`
-
-	DisableRegisterCatalog bool `mapstructure:"disable-register-catalog"`
+	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
+	// The shared YAML shape lives in platform/authz.Options.
+	Authz authz.Options `mapstructure:"authz"`
 }
 
 type RulesOptions struct {

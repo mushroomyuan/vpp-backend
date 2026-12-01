@@ -41,21 +41,18 @@ import (
 )
 
 type decisionServer struct {
-	httpSrv              *http.Server
-	grpcSrv              *grpc.Server
-	cfg                  *config.Config
-	metricsClient        *metrics.Client
-	metricsCancel        context.CancelFunc
-	gatewayCancel        context.CancelFunc
-	telemetry            *telemetrygrpc.Client
-	resource             *resourcegrpc.Client
-	dispatch             *dispatchgrpc.Client
-	authzSyncer          *authz.Syncer
-	authzAdmin           authz.PermissionAdmin
-	authzCatalog         authz.Catalog
-	authzRegisterCatalog bool
-	decisionLoop         *command.DecisionLoop
-	executionLoop        *command.PlanExecutionLoop
+	httpSrv       *http.Server
+	grpcSrv       *grpc.Server
+	cfg           *config.Config
+	metricsClient *metrics.Client
+	metricsCancel context.CancelFunc
+	gatewayCancel context.CancelFunc
+	telemetry     *telemetrygrpc.Client
+	resource      *resourcegrpc.Client
+	dispatch      *dispatchgrpc.Client
+	authzWiring   *authz.Wiring
+	decisionLoop  *command.DecisionLoop
+	executionLoop *command.PlanExecutionLoop
 }
 
 type preparedServer struct {
@@ -171,14 +168,13 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	})
 
 	var (
-		permissionChecker    authz.PermissionChecker
-		authzSyncer          *authz.Syncer
-		authzAdmin           authz.PermissionAdmin
-		authzCatalog         authz.Catalog
-		authzRegisterCatalog bool
+		permissionChecker authz.PermissionChecker
+		authzWiring       *authz.Wiring
 	)
 	if cfg.Authz.Enabled {
-		wired, err := wireAuthz(cfg.Authz, cfg.ServiceName, metricsClient)
+		wired, err := authz.Wire(cfg.Authz,
+			grpcpkg.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
+			cfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
 			_ = telClient.Close()
@@ -186,11 +182,8 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 			_ = disClient.Close()
 			return nil, fmt.Errorf("wire authz: %w", err)
 		}
-		permissionChecker = wired.checker
-		authzSyncer = wired.syncer
-		authzAdmin = wired.admin
-		authzCatalog = wired.catalog
-		authzRegisterCatalog = cfg.Authz.RegisterCatalog
+		permissionChecker = wired.Checker
+		authzWiring = wired
 	}
 
 	var extraUnary []grpc.UnaryServerInterceptor
@@ -219,21 +212,18 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	}
 
 	return &decisionServer{
-		httpSrv:              &http.Server{Addr: cfg.HTTPAddr, Handler: ginEngine},
-		grpcSrv:              grpcSrv,
-		cfg:                  cfg,
-		metricsClient:        metricsClient,
-		metricsCancel:        metricsCancel,
-		gatewayCancel:        gwCancel,
-		telemetry:            telClient,
-		resource:             resClient,
-		dispatch:             disClient,
-		authzSyncer:          authzSyncer,
-		authzAdmin:           authzAdmin,
-		authzCatalog:         authzCatalog,
-		authzRegisterCatalog: authzRegisterCatalog,
-		decisionLoop:         decisionLoop,
-		executionLoop:        executionLoop,
+		httpSrv:       &http.Server{Addr: cfg.HTTPAddr, Handler: ginEngine},
+		grpcSrv:       grpcSrv,
+		cfg:           cfg,
+		metricsClient: metricsClient,
+		metricsCancel: metricsCancel,
+		gatewayCancel: gwCancel,
+		telemetry:     telClient,
+		resource:      resClient,
+		dispatch:      disClient,
+		authzWiring:   authzWiring,
+		decisionLoop:  decisionLoop,
+		executionLoop: executionLoop,
 	}, nil
 }
 
@@ -256,68 +246,6 @@ func postgresConfig(c config.DatabaseConfig) platformpostgres.Config {
 		ConnMaxLifetimeSeconds: c.ConnMaxLifetimeSeconds,
 		ConnMaxIdleTimeSeconds: c.ConnMaxIdleTimeSeconds,
 	}
-}
-
-type authzWiring struct {
-	checker *authz.Checker
-	syncer  *authz.Syncer
-	admin   authz.PermissionAdmin
-	catalog authz.Catalog
-}
-
-func wireAuthz(cfg config.AuthzConfig, serviceName string, metricsClient *metrics.Client) (authzWiring, error) {
-	var out authzWiring
-	authzMetrics := authz.NewMetrics(serviceName)
-	if metricsClient != nil {
-		if err := metricsClient.RegisterCollector(authzMetrics.Collector()); err != nil {
-			return out, fmt.Errorf("register authz metrics: %w", err)
-		}
-	}
-	checker, err := authz.NewCheckerWithMetrics(authz.Config{
-		HealthyAfter:         cfg.HealthyAfter,
-		StaleAfter:           cfg.StaleAfter,
-		AllowReadWhenInvalid: cfg.AllowReadWhenInvalid,
-		DenyWritesWhenStale:  cfg.DenyWritesWhenStale,
-		SnapshotPath:         cfg.SnapshotPath,
-		SyncInterval:         cfg.SyncInterval,
-		Owner:                cfg.Owner,
-		ModelFilter:          cfg.ModelFilter,
-	}, authzMetrics)
-	if err != nil {
-		return out, err
-	}
-	out.checker = checker
-	out.catalog = grpcpkg.AuthzCatalog(cfg.Owner, cfg.ModelFilter)
-	if cfg.Sync || cfg.RegisterCatalog {
-		client, err := authz.NewCasdoorClient(authz.CasdoorClientConfig{
-			BaseURL:      cfg.CasdoorURL,
-			Organization: cfg.CasdoorOrg,
-			Application:  cfg.CasdoorApp,
-			Username:     cfg.CasdoorUsername,
-			Password:     cfg.CasdoorPassword,
-		})
-		if err != nil {
-			return out, err
-		}
-		out.admin = client
-		if cfg.Sync {
-			out.syncer = authz.NewSyncerWithMetrics(client, checker, authz.Config{
-				HealthyAfter:         cfg.HealthyAfter,
-				StaleAfter:           cfg.StaleAfter,
-				AllowReadWhenInvalid: cfg.AllowReadWhenInvalid,
-				DenyWritesWhenStale:  cfg.DenyWritesWhenStale,
-				SnapshotPath:         cfg.SnapshotPath,
-				SyncInterval:         cfg.SyncInterval,
-				Owner:                cfg.Owner,
-				ModelFilter:          cfg.ModelFilter,
-			}, authzMetrics)
-			logrus.Infof("authz syncer configured (casdoor=%s owner=%s interval=%s)", cfg.CasdoorURL, cfg.Owner, cfg.SyncInterval)
-		}
-	}
-	if out.syncer == nil {
-		logrus.Warn("authz checker enabled without syncer — using snapshot/safety-net only")
-	}
-	return out, nil
 }
 
 func (s *decisionServer) PrepareRun() *preparedServer {
@@ -369,24 +297,9 @@ func (s *preparedServer) Run() error {
 		}
 	})
 
-	if s.authzSyncer != nil || (s.authzRegisterCatalog && s.authzAdmin != nil) {
+	if s.authzWiring != nil {
 		eg.Go(func() error {
-			if s.authzRegisterCatalog && s.authzAdmin != nil {
-				res, err := authz.RegisterCatalog(egCtx, s.authzAdmin, s.authzCatalog)
-				if err != nil {
-					logrus.WithError(err).Warn("authz catalog register failed (continuing with sync)")
-				} else {
-					logrus.Infof("authz catalog registered: added=%d updated=%d skipped=%d", res.Added, res.Updated, res.Skipped)
-				}
-			}
-			if s.authzSyncer == nil {
-				return nil
-			}
-			err := s.authzSyncer.Run(egCtx)
-			if err != nil && !errors.Is(err, context.Canceled) {
-				logrus.WithError(err).Warn("authz syncer stopped")
-			}
-			return nil
+			return s.authzWiring.Start(egCtx)
 		})
 	}
 

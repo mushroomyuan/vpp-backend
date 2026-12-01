@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/dispatch/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	"github.com/sony/gobreaker/v2"
 	"golang.org/x/time/rate"
@@ -32,7 +33,10 @@ type Config struct {
 	DefaultMaxRetries     int
 
 	TrustProxyHeaders bool
-	Authz             AuthzConfig
+	// Authz wires platform/authz (C10a); resolved from the shared options
+	// shape by authz.Resolve with control-class defaults (tight tiers, deny
+	// writes when stale).
+	Authz authz.Resolved
 
 	RateLimit RateLimitConfig
 }
@@ -42,28 +46,6 @@ type KafkaConfig struct {
 	CommandTopic  string
 	DispatchTopic string
 	GroupID       string
-}
-
-// AuthzConfig wires platform/authz for the dispatch service (C10a).
-type AuthzConfig struct {
-	Enabled         bool
-	Sync            bool
-	RegisterCatalog bool
-
-	CasdoorURL      string
-	CasdoorOrg      string
-	CasdoorApp      string
-	CasdoorUsername string
-	CasdoorPassword string
-
-	Owner                string
-	ModelFilter          string
-	SnapshotPath         string
-	SyncInterval         time.Duration
-	HealthyAfter         time.Duration
-	StaleAfter           time.Duration
-	AllowReadWhenInvalid bool
-	DenyWritesWhenStale  bool
 }
 
 // RateLimitConfig holds ready-to-use limiters resolved from
@@ -76,13 +58,6 @@ type RateLimitConfig struct {
 
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Dispatch.Auth
-	az := a.Authz
-
-	authzEnabled := a.TrustProxyHeaders && !az.Disabled
-	denyWritesWhenStale := true
-	if az.DenyWritesWhenStale != nil {
-		denyWritesWhenStale = *az.DenyWritesWhenStale
-	}
 
 	return &Config{
 		GRPCAddr:              opts.Dispatch.GRPCAddr,
@@ -104,24 +79,13 @@ func CreateFromOptions(opts *options.Options) *Config {
 			GroupID:       opts.Kafka.GroupID,
 		},
 		TrustProxyHeaders: a.TrustProxyHeaders,
-		Authz: AuthzConfig{
-			Enabled:              authzEnabled,
-			Sync:                 authzEnabled,
-			RegisterCatalog:      authzEnabled && !az.DisableRegisterCatalog,
-			CasdoorURL:           defaultStr(az.CasdoorURL, "http://127.0.0.1:8000"),
-			CasdoorOrg:           defaultStr(az.CasdoorOrg, "built-in"),
-			CasdoorApp:           defaultStr(az.CasdoorApp, "app-built-in"),
-			CasdoorUsername:      defaultStr(az.CasdoorUsername, "admin"),
-			CasdoorPassword:      defaultStr(az.CasdoorPassword, "123"),
-			Owner:                defaultStr(az.Owner, "default"),
-			ModelFilter:          defaultStr(az.ModelFilter, "default/vpp-rbac"),
-			SnapshotPath:         az.SnapshotPath,
-			SyncInterval:         parseDuration(az.SyncInterval, 30*time.Second),
-			HealthyAfter:         parseDuration(az.HealthyAfter, 1*time.Minute),
-			StaleAfter:           parseDuration(az.StaleAfter, 5*time.Minute),
-			AllowReadWhenInvalid: az.AllowReadWhenInvalid,
-			DenyWritesWhenStale:  denyWritesWhenStale,
-		},
+		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
+			TrustProxyHeaders:          a.TrustProxyHeaders,
+			ServiceName:                opts.Dispatch.ServiceName,
+			DefaultHealthyAfter:        time.Minute,
+			DefaultStaleAfter:          5 * time.Minute,
+			DefaultDenyWritesWhenStale: true,
+		}),
 		RateLimit: RateLimitConfig{
 			SubmitTask: newLimiter(opts.Dispatch.RateLimit.SubmitTask),
 			CancelTask: newLimiter(opts.Dispatch.RateLimit.CancelTask),
@@ -151,22 +115,4 @@ func newBreaker(name string, o options.CircuitBreakerOptions) *gobreaker.Circuit
 		OpenTimeout:         o.OpenTimeout,
 		IsSuccessful:        resilience.GRPCIsSuccessful,
 	})
-}
-
-func defaultStr(v, def string) string {
-	if v == "" {
-		return def
-	}
-	return v
-}
-
-func parseDuration(s string, def time.Duration) time.Duration {
-	if s == "" {
-		return def
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil || d <= 0 {
-		return def
-	}
-	return d
 }
