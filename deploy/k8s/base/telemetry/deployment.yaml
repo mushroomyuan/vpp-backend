@@ -26,6 +26,8 @@ spec:
           ports:
             - name: grpc
               containerPort: 5003
+            - name: http
+              containerPort: 8090
           envFrom:
             - configMapRef:
                 name: vpp-infra
@@ -38,6 +40,8 @@ spec:
                   fieldPath: status.podIP
             - name: TELEMETRY_GRPC_ADDR
               value: "$(POD_IP):5003"
+            - name: TELEMETRY_HTTP_ADDR
+              value: ":8090"
             - name: TIMESCALEDB_PASSWORD
               valueFrom:
                 secretKeyRef:

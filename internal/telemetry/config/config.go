@@ -3,6 +3,7 @@ package config
 import (
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/telemetry/options"
 	"golang.org/x/time/rate"
@@ -13,6 +14,7 @@ import (
 // in the composition root (server.go) and never leak into this type.
 type Config struct {
 	GRPCAddr          string
+	HTTPAddr          string
 	MetricsAddr       string
 	TelemetryEndpoint string
 	TelemetryInsecure bool
@@ -20,6 +22,9 @@ type Config struct {
 	ConsulAddr        string
 
 	TrustProxyHeaders bool
+	// Authn wires service-side user JWT verification and the east-west
+	// caller allowlist; resolved from the shared options shape by authn.Resolve.
+	Authn authn.Resolved
 	// Authz wires platform/authz (C10c); resolved from the shared options
 	// shape by authz.Resolve.
 	Authz authz.Resolved
@@ -43,16 +48,25 @@ type RateLimitConfig struct {
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Telemetry.Auth
 
+	authnResolved := authn.Resolve(authn.Options{
+		Mode:         opts.Telemetry.Auth.Mode,
+		JWT:          opts.Telemetry.Auth.JWT,
+		RPCAllowlist: opts.Telemetry.Auth.RPCAllowlist,
+	})
+	authEnabled := opts.Telemetry.Auth.TrustProxyHeaders || authnResolved.Enabled()
+
 	return &Config{
 		GRPCAddr:          opts.Telemetry.GRPCAddr,
+		HTTPAddr:          opts.Telemetry.HTTPAddr,
 		MetricsAddr:       opts.Telemetry.MetricsAddr,
 		TelemetryEndpoint: opts.Tracing.Endpoint,
 		TelemetryInsecure: opts.Tracing.Insecure,
 		ServiceName:       opts.Telemetry.ServiceName,
 		ConsulAddr:        opts.Telemetry.ConsulAddr,
 		TrustProxyHeaders: a.TrustProxyHeaders,
+		Authn:             authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   a.TrustProxyHeaders,
+			TrustProxyHeaders:   authEnabled,
 			ServiceName:         opts.Telemetry.ServiceName,
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,

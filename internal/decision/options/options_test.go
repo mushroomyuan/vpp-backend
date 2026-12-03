@@ -27,11 +27,10 @@ func TestNewOptions_ValidatePasses(t *testing.T) {
 func TestValidate_RejectsEmptyAddrs(t *testing.T) {
 	opts := NewOptions()
 	opts.Decision.HTTPAddr = ""
-	opts.Decision.GRPCAddr = ""
 	opts.Telemetry.GRPCAddr = ""
 	errs := opts.Validate()
-	if len(errs) < 3 {
-		t.Fatalf("expected at least 3 errors, got %v", errs)
+	if len(errs) < 2 {
+		t.Fatalf("expected at least 2 errors, got %v", errs)
 	}
 }
 

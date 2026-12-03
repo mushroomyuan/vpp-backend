@@ -2,8 +2,10 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,13 +18,16 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	telemetrypb "github.com/mushroomyuan/vpp-backend/api/telemetry/proto/gen"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	platformredis "github.com/mushroomyuan/vpp-backend/platform/redis"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 	grpcpkg "github.com/mushroomyuan/vpp-backend/telemetry/adapter/inbound/grpc"
+	httpgw "github.com/mushroomyuan/vpp-backend/telemetry/adapter/inbound/http"
 	kafka "github.com/mushroomyuan/vpp-backend/telemetry/adapter/outbound/kafka"
 	redisadapter "github.com/mushroomyuan/vpp-backend/telemetry/adapter/outbound/redis"
 	"github.com/mushroomyuan/vpp-backend/telemetry/adapter/outbound/timescaledb"
@@ -32,6 +37,8 @@ import (
 
 type telemetryServer struct {
 	grpcSrv        *googlegrpc.Server
+	httpSrv        *http.Server
+	gatewayCancel  context.CancelFunc
 	cfg            *config.Config
 	metricsClient  *metrics.Client
 	metricsCancel  context.CancelFunc
@@ -106,7 +113,7 @@ func createServer(
 	)
 	if appCfg.Authz.Enabled {
 		wired, err := authz.Wire(appCfg.Authz,
-			grpcpkg.AuthzCatalog(appCfg.Authz.Owner, appCfg.Authz.ModelFilter),
+			httpgw.AuthzCatalog(appCfg.Authz.Owner, appCfg.Authz.ModelFilter),
 			appCfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
@@ -120,23 +127,80 @@ func createServer(
 
 	telemetrySvc := grpcpkg.NewServer(app)
 
-	var extraUnary []googlegrpc.UnaryServerInterceptor
-	if appCfg.TrustProxyHeaders {
-		pep := grpcauth.UnaryServerInterceptor(
-			grpcauth.Config{TrustProxyHeaders: true},
-			casdoor.ParseUserinfo,
-			permissionChecker,
-			grpcpkg.CatalogOf,
-			grpcauth.ProtoTenantID,
-		)
-		extraUnary = append(extraUnary, grpcpkg.WithMachineBypass(pep))
+	// ── authentication (east-west service tokens + northbound user JWT) ──────
+	authnMetrics := authn.NewMetrics(appCfg.ServiceName)
+	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
+		metricsCancel()
+		_ = redisClient.Close()
+		tsPool.Close()
+		return nil, fmt.Errorf("register authn metrics: %w", err)
 	}
-	grpcSrv := platformserver.NewGRPCServer(extraUnary...)
+
+	var userVerifier, serviceVerifier *jwt.Verifier
+	if appCfg.Authn.JWTEnabled {
+		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      appCfg.Authn.Issuer,
+			Audience:    appCfg.Authn.Audience,
+			JWKSURL:     appCfg.Authn.JWKSURL,
+			JWKSRefresh: appCfg.Authn.JWKSRefresh,
+			ClockSkew:   appCfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			_ = redisClient.Close()
+			tsPool.Close()
+			return nil, fmt.Errorf("init user jwt verifier: %w", err)
+		}
+		serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      appCfg.Authn.Issuer,
+			JWKSURL:     appCfg.Authn.JWKSURL,
+			JWKSRefresh: appCfg.Authn.JWKSRefresh,
+			ClockSkew:   appCfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			_ = redisClient.Close()
+			tsPool.Close()
+			return nil, fmt.Errorf("init service jwt verifier: %w", err)
+		}
+	}
+
+	var serviceResolver grpcauth.ServiceIdentityResolver
+	if serviceVerifier != nil {
+		serviceResolver = grpcauth.NewJWTServiceResolver(serviceVerifier)
+	}
+	grpcSrv := platformserver.NewGRPCServer(
+		grpcauth.ServiceAuthUnaryServerInterceptor(grpcauth.ServiceConfig{
+			Mode:     appCfg.Authn.Mode,
+			Resolver: serviceResolver,
+			Rules:    appCfg.Authn.Rules,
+			Metrics:  authnMetrics,
+		}),
+	)
 	reflection.Register(grpcSrv)
 	telemetrypb.RegisterTelemetryServiceServer(grpcSrv, telemetrySvc)
 
+	logger := logrus.NewEntry(logrus.StandardLogger())
+	ginEngine := platformserver.NewGinEngine(appCfg.ServiceName, logger)
+	ginEngine.Use(httpgw.AuthMiddleware(httpgw.AuthConfig{
+		Mode:              appCfg.Authn.Mode,
+		TrustProxyHeaders: appCfg.TrustProxyHeaders,
+		Verifier:          userVerifier,
+	}, casdoor.ParseUserinfo, permissionChecker))
+
+	gwCtx, gwCancel := context.WithCancel(context.Background())
+	if err := httpgw.Mount(gwCtx, ginEngine, telemetrySvc); err != nil {
+		gwCancel()
+		metricsCancel()
+		_ = redisClient.Close()
+		tsPool.Close()
+		return nil, fmt.Errorf("mount grpc-gateway: %w", err)
+	}
+
 	return &telemetryServer{
 		grpcSrv:        grpcSrv,
+		httpSrv:        &http.Server{Addr: appCfg.HTTPAddr, Handler: ginEngine},
+		gatewayCancel:  gwCancel,
 		cfg:            appCfg,
 		metricsClient:  metricsClient,
 		metricsCancel:  metricsCancel,
@@ -165,6 +229,14 @@ func (s *preparedServer) Run() error {
 		logrus.Infof("gRPC server listening on %s", s.cfg.GRPCAddr)
 		if err := s.grpcSrv.Serve(lis); err != nil {
 			return fmt.Errorf("gRPC server: %w", err)
+		}
+		return nil
+	})
+
+	eg.Go(func() error {
+		logrus.Infof("HTTP server listening on %s", s.cfg.HTTPAddr)
+		if err := s.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("HTTP server: %w", err)
 		}
 		return nil
 	})
@@ -203,10 +275,16 @@ func (s *preparedServer) Run() error {
 		defer close(shutdownDone)
 		<-egCtx.Done()
 
-		_, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer shutdownCancel()
 
 		s.grpcSrv.GracefulStop()
+		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
+			logrus.WithError(err).Error("HTTP graceful shutdown error")
+		}
+		if s.gatewayCancel != nil {
+			s.gatewayCancel()
+		}
 
 		if err := s.redisClient.Close(); err != nil {
 			logrus.WithError(err).Warn("redis close error")

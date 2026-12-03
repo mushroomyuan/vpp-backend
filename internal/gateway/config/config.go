@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/gateway/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -23,7 +24,10 @@ type Config struct {
 	BindingCacheMaxAge time.Duration
 
 	TrustProxyHeaders bool
-	// Authz wires platform/authz (C10b); resolved from the shared options
+	// Authn wires service-side JWT verification + east-west service tokens;
+	// resolved from the shared options shape by authn.Resolve.
+	Authn authn.Resolved
+	// Authz wires platform/authz; resolved from the shared options
 	// shape by authz.Resolve.
 	Authz authz.Resolved
 }
@@ -40,6 +44,15 @@ type KafkaConfig struct {
 
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Gateway.Auth
+	authnResolved := authn.Resolve(authn.Options{
+		Mode:         a.Mode,
+		JWT:          a.JWT,
+		Service:      a.Service,
+		RPCAllowlist: a.RPCAllowlist,
+		External:     a.External,
+	})
+	// Authz PDP is on whenever the legacy PEP or the new verifier is on.
+	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
 
 	return &Config{
 		GRPCAddr:          opts.Gateway.GRPCAddr,
@@ -58,8 +71,9 @@ func CreateFromOptions(opts *options.Options) *Config {
 		BindingCacheTTL:    opts.BindingCache.TTL,
 		BindingCacheMaxAge: opts.BindingCache.MaxAge,
 		TrustProxyHeaders:  a.TrustProxyHeaders,
+		Authn:              authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   a.TrustProxyHeaders,
+			TrustProxyHeaders:   authEnabled,
 			ServiceName:         opts.Gateway.ServiceName,
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,

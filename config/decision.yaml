@@ -4,10 +4,8 @@ tracing:
 
 decision:
   service-name: vpp-decision
-  # /healthz stays on Gin. Policy RPCs are also exposed here by grpc-gateway.
+  # /healthz stays on Gin. Policy RPCs are exposed here by grpc-gateway.
   http-addr: 127.0.0.1:8088
-  # DecisionService (policy CRUD) plus grpc.health.v1.
-  grpc-addr: :5008
   metrics-addr: :9108
 
   # Must stay strictly greater than Telemetry's collection cycle
@@ -29,10 +27,26 @@ decision:
   # How often due plan steps are claimed. This is not a leader election.
   execution-poll-interval: 1s
 
-# auth.trust-proxy-headers false bypasses the gRPC PEP for local debugging.
-# HTTP reaches the same interceptor because the gateway dials this process.
+# auth.mode off falls back to trust-proxy-headers; observe/enforce verify the
+# user JWT in-service. The policy API is HTTP only (no gRPC port), but the
+# outbound gRPC clients carry the decision service identity.
 auth:
   trust-proxy-headers: false
+  mode: observe
+  jwt:
+    issuer: http://host.docker.internal:8000
+    audience: vpp-resource-dev-client
+    jwks-url: http://127.0.0.1:8000/.well-known/jwks
+    jwks-refresh: 15m
+    clock-skew: 30s
+  # Outbound client_credentials source: decision calls resource, telemetry,
+  # and dispatch over gRPC, so every call carries the decision identity.
+  service:
+    token-url: http://127.0.0.1:8000/api/login/oauth/access_token
+    client-id: vpp-decision-svc
+    client-secret: vpp-decision-svc-secret
+    scope: internal
+    refresh-margin: 30s
   authz:
     casdoor-url: http://127.0.0.1:8000
     casdoor-organization: built-in

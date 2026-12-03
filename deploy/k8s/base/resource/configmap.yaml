@@ -4,5 +4,6 @@ metadata:
   name: resource-config
 data:
   RESOURCE_AUTH_AUTHZ_CASDOOR_URL: http://host.docker.internal:8000
+  RESOURCE_AUTH_JWT_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
   RESOURCE_AUTH_AUTHZ_SNAPSHOT_PATH: /tmp/resource-authz-snapshot.json
   DATABASE_DBNAME: resource

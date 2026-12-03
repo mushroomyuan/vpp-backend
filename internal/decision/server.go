@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,9 +12,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/grpc"
 
-	decisionpb "github.com/mushroomyuan/vpp-backend/api/decision/proto/gen"
 	grpcpkg "github.com/mushroomyuan/vpp-backend/decision/adapter/inbound/grpc"
 	httpgw "github.com/mushroomyuan/vpp-backend/decision/adapter/inbound/http"
 	approvalstub "github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/approval_stub"
@@ -31,18 +28,19 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/planning"
 	decisionmetrics "github.com/mushroomyuan/vpp-backend/decision/metrics"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/idgen"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
-	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
 
 type decisionServer struct {
 	httpSrv       *http.Server
-	grpcSrv       *grpc.Server
 	cfg           *config.Config
 	metricsClient *metrics.Client
 	metricsCancel context.CancelFunc
@@ -78,6 +76,46 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	}
 	logrus.Infof("metrics server listening on %s", cfg.MetricsAddr)
 
+	// ── authentication (service-side user JWT verification) ──────────────────
+	authnMetrics := authn.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	var userVerifier *jwt.Verifier
+	if cfg.Authn.JWTEnabled {
+		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			Audience:    cfg.Authn.Audience,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init user jwt verifier: %w", err)
+		}
+	}
+
+	// East-west identity: one cached client_credentials source shared by the
+	// resource / telemetry / dispatch clients below.
+	var tokenSrc token.Provider
+	if cfg.Authn.ServiceEnabled {
+		src, srcErr := token.NewSource(token.Config{
+			TokenURL:      cfg.Authn.TokenURL,
+			ClientID:      cfg.Authn.ClientID,
+			ClientSecret:  cfg.Authn.ClientSecret,
+			Scope:         cfg.Authn.Scope,
+			RefreshMargin: cfg.Authn.RefreshMargin,
+		}, authnMetrics)
+		if srcErr != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init service token source: %w", srcErr)
+		}
+		tokenSrc = src
+	}
+
 	pg := platformpostgres.NewPostgres(postgresConfig(cfg.Database))
 	if sqlDB, err := pg.SQLDb(); err != nil {
 		logrus.WithError(err).Warn("skipping DB metrics: could not obtain sql.DB")
@@ -86,18 +124,20 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	}
 
 	telClient, err := telemetrygrpc.NewClient(telemetrygrpc.Config{
-		Addr:    cfg.Telemetry.Addr,
-		Timeout: cfg.Telemetry.Timeout,
-		Breaker: cfg.Telemetry.Breaker,
+		Addr:          cfg.Telemetry.Addr,
+		TokenProvider: tokenSrc,
+		Timeout:       cfg.Telemetry.Timeout,
+		Breaker:       cfg.Telemetry.Breaker,
 	})
 	if err != nil {
 		metricsCancel()
 		return nil, fmt.Errorf("init telemetry gRPC client: %w", err)
 	}
 	resClient, err := resourcegrpc.NewClient(resourcegrpc.Config{
-		Addr:    cfg.Resource.Addr,
-		Timeout: cfg.Resource.Timeout,
-		Breaker: cfg.Resource.Breaker,
+		Addr:          cfg.Resource.Addr,
+		TokenProvider: tokenSrc,
+		Timeout:       cfg.Resource.Timeout,
+		Breaker:       cfg.Resource.Breaker,
 	})
 	if err != nil {
 		metricsCancel()
@@ -105,9 +145,10 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 		return nil, fmt.Errorf("init resource gRPC client: %w", err)
 	}
 	disClient, err := dispatchgrpc.NewClient(dispatchgrpc.Config{
-		Addr:    cfg.Dispatch.Addr,
-		Timeout: cfg.Dispatch.Timeout,
-		Breaker: cfg.Dispatch.Breaker,
+		Addr:          cfg.Dispatch.Addr,
+		TokenProvider: tokenSrc,
+		Timeout:       cfg.Dispatch.Timeout,
+		Breaker:       cfg.Dispatch.Breaker,
 	})
 	if err != nil {
 		metricsCancel()
@@ -173,7 +214,7 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	)
 	if cfg.Authz.Enabled {
 		wired, err := authz.Wire(cfg.Authz,
-			grpcpkg.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
+			httpgw.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
 			cfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
@@ -186,23 +227,16 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 		authzWiring = wired
 	}
 
-	var extraUnary []grpc.UnaryServerInterceptor
-	if cfg.TrustProxyHeaders {
-		extraUnary = append(extraUnary, grpcauth.UnaryServerInterceptor(
-			grpcauth.Config{TrustProxyHeaders: true},
-			casdoor.ParseUserinfo,
-			permissionChecker,
-			grpcpkg.CatalogOf,
-			grpcauth.ProtoTenantID,
-		))
-	}
-	grpcSrv := platformserver.NewGRPCServer(extraUnary...)
-	decisionpb.RegisterDecisionServiceServer(grpcSrv, decisionSvc)
-
 	logger := logrus.NewEntry(logrus.StandardLogger())
 	ginEngine := platformserver.NewGinEngine(cfg.ServiceName, logger)
+	ginEngine.Use(httpgw.AuthMiddleware(httpgw.AuthConfig{
+		Mode:              cfg.Authn.Mode,
+		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		Verifier:          userVerifier,
+	}, casdoor.ParseUserinfo, permissionChecker))
+
 	gwCtx, gwCancel := context.WithCancel(context.Background())
-	if err := httpgw.Mount(gwCtx, ginEngine, httpgw.DialTarget(cfg.GRPCAddr)); err != nil {
+	if err := httpgw.Mount(gwCtx, ginEngine, decisionSvc); err != nil {
 		gwCancel()
 		metricsCancel()
 		_ = telClient.Close()
@@ -213,7 +247,6 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 
 	return &decisionServer{
 		httpSrv:       &http.Server{Addr: cfg.HTTPAddr, Handler: ginEngine},
-		grpcSrv:       grpcSrv,
 		cfg:           cfg,
 		metricsClient: metricsClient,
 		metricsCancel: metricsCancel,
@@ -257,19 +290,6 @@ func (s *preparedServer) Run() error {
 	defer rootCancel()
 
 	eg, egCtx := errgroup.WithContext(rootCtx)
-
-	lis, err := net.Listen("tcp", s.cfg.GRPCAddr)
-	if err != nil {
-		s.shutdownClients()
-		return fmt.Errorf("listen gRPC on %s: %w", s.cfg.GRPCAddr, err)
-	}
-	eg.Go(func() error {
-		logrus.Infof("gRPC server listening on %s", s.cfg.GRPCAddr)
-		if err := s.grpcSrv.Serve(lis); err != nil {
-			return fmt.Errorf("gRPC server: %w", err)
-		}
-		return nil
-	})
 
 	eg.Go(func() error {
 		logrus.Infof("decision loop interval %s; execution poll %s", s.cfg.DecisionInterval, s.cfg.ExecutionPollInterval)
@@ -325,7 +345,6 @@ func (s *preparedServer) Run() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		s.grpcSrv.GracefulStop()
 		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
 			logrus.WithError(err).Error("HTTP graceful shutdown error")
 		}

@@ -7,10 +7,19 @@ alarm:
   http-addr: 127.0.0.1:8087
   metrics-addr: 127.0.0.1:9107
 
-  # When true: require X-Userinfo + Casbin (Path C). APISIX /alarm/* is later.
-  # When false: auth bypass for local direct :8087 debugging.
+  # auth.mode off falls back to trust-proxy-headers (legacy Path C); observe
+  # and enforce verify the user JWT in-service instead. Northbound entry is
+  # APISIX /alarm/* (OIDC). Alarm has no gRPC ingress, so there is no
+  # east-west allowlist here.
   auth:
     trust-proxy-headers: false
+    mode: observe
+    jwt:
+      issuer: http://host.docker.internal:8000
+      audience: vpp-resource-dev-client
+      jwks-url: http://127.0.0.1:8000/.well-known/jwks
+      jwks-refresh: 15m
+      clock-skew: 30s
     authz:
       casdoor-url: http://127.0.0.1:8000
       casdoor-organization: built-in

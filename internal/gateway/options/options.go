@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -26,16 +27,29 @@ type GatewayOptions struct {
 	ServiceName string `mapstructure:"service-name"`
 	ConsulAddr  string `mapstructure:"consul-addr"`
 
-	// Auth configures HTTP identity middleware for mappings (C10b).
+	// Auth configures HTTP identity middleware for mappings plus
+	// service-side JWT verification and east-west tokens.
 	Auth AuthOptions `mapstructure:"auth"`
 }
 
-// AuthOptions configures Gateway HTTP identity middleware (APISIX X-Userinfo / Casdoor).
+// AuthOptions configures Gateway HTTP identity middleware (APISIX X-Userinfo /
+// Casdoor) plus service-side JWT verification and east-west service tokens.
 type AuthOptions struct {
 	// TrustProxyHeaders requires valid X-Userinfo when true (mappings via APISIX OIDC).
 	// When false, auth is bypassed for local direct :8083 debugging.
 	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Authz configures local Casbin PDP + Casdoor policy sync (C10b).
+	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	Mode authn.Mode `mapstructure:"mode"`
+	// JWT verifies northbound user tokens.
+	JWT authn.JWTConfig `mapstructure:"jwt"`
+	// Service is the outbound client_credentials source (empty disabled).
+	Service authn.ServiceConfig `mapstructure:"service"`
+	// RPCAllowlist maps inbound gRPC methods to allowed caller azp names.
+	RPCAllowlist []authn.RPCAllow `mapstructure:"rpc-allowlist"`
+	// External configures inbound API-key verification for the EMS ingest
+	// endpoint. The shared YAML shape lives in platform/authn.ExternalConfig.
+	External authn.ExternalConfig `mapstructure:"external"`
+	// Authz configures local Casbin PDP + Casdoor policy sync.
 	// The shared YAML shape lives in platform/authz.Options.
 	Authz authz.Options `mapstructure:"authz"`
 }

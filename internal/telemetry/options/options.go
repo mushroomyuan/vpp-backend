@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -20,6 +21,7 @@ type Options struct {
 
 type TelemetryOptions struct {
 	GRPCAddr    string `mapstructure:"grpc-addr"`
+	HTTPAddr    string `mapstructure:"http-addr"`
 	MetricsAddr string `mapstructure:"metrics-addr"`
 	ServiceName string `mapstructure:"service-name"`
 	ConsulAddr  string `mapstructure:"consul-addr"`
@@ -54,11 +56,19 @@ type RateLimitRule struct {
 	Burst   int     `mapstructure:"burst"`
 }
 
-// AuthOptions configures gRPC identity middleware for telemetry read APIs (C10c).
+// AuthOptions configures HTTP user-JWT verification and the east-west caller
+// allowlist for telemetry.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid x-userinfo when true.
+	// TrustProxyHeaders requires valid X-Userinfo when true.
 	// When false, auth is bypassed for local direct :5003 debugging.
 	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
+	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	// off falls back to the legacy trust-proxy-headers path.
+	Mode authn.Mode `mapstructure:"mode"`
+	// JWT verifies northbound user tokens.
+	JWT authn.JWTConfig `mapstructure:"jwt"`
+	// RPCAllowlist maps inbound gRPC methods to allowed caller azp names.
+	RPCAllowlist []authn.RPCAllow `mapstructure:"rpc-allowlist"`
 	// Authz configures local Casbin PDP + Casdoor policy sync.
 	// The shared YAML shape lives in platform/authz.Options.
 	Authz authz.Options `mapstructure:"authz"`
@@ -108,6 +118,7 @@ func NewOptions() *Options {
 	return &Options{
 		Telemetry: TelemetryOptions{
 			GRPCAddr:       ":9092",
+			HTTPAddr:       ":8090",
 			MetricsAddr:    ":9093",
 			ServiceName:    "vpp-telemetry",
 			MetricStaleAge: "90s",
@@ -141,6 +152,9 @@ func (o *Options) Validate() []error {
 	var errs []error
 	if o.Telemetry.GRPCAddr == "" {
 		errs = append(errs, fmt.Errorf("telemetry.grpc-addr must not be empty"))
+	}
+	if o.Telemetry.HTTPAddr == "" {
+		errs = append(errs, fmt.Errorf("telemetry.http-addr must not be empty"))
 	}
 	if o.Telemetry.ServiceName == "" {
 		errs = append(errs, fmt.Errorf("telemetry.service-name must not be empty"))

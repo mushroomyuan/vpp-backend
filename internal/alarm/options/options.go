@@ -3,6 +3,7 @@ package options
 import (
 	"fmt"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -24,9 +25,13 @@ type AlarmOptions struct {
 }
 
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when true (Path C via APISIX).
-	// When false, auth is bypassed for local direct :8087 debugging.
+	// TrustProxyHeaders requires valid X-Userinfo when Mode is off (Path C
+	// via APISIX). When off and false, auth is bypassed for local :8087 debug.
 	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
+	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	Mode authn.Mode `mapstructure:"mode"`
+	// JWT verifies northbound user tokens.
+	JWT authn.JWTConfig `mapstructure:"jwt"`
 	// The shared YAML shape lives in platform/authz.Options.
 	Authz authz.Options `mapstructure:"authz"`
 }

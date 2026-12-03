@@ -5,12 +5,15 @@ metadata:
   labels:
     app.kubernetes.io/name: alarm
 spec:
-  # ClusterIP only. v1 does not add kind extraPortMappings.
+  # NodePort so compose APISIX can reach the management API via
+  # host.docker.internal:30087 (/alarm/*). In-cluster callers use
+  # alarm.vpp.svc.cluster.local:8087.
   # Local: kubectl -n vpp port-forward svc/alarm 8087:8087
-  type: ClusterIP
+  type: NodePort
   selector:
     app.kubernetes.io/name: alarm
   ports:
     - name: http
       port: 8087
       targetPort: http
+      nodePort: 30087

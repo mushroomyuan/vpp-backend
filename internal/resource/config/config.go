@@ -3,6 +3,7 @@ package config
 import (
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/resource/application/worker"
 	"github.com/mushroomyuan/vpp-backend/resource/options"
@@ -26,7 +27,10 @@ type Config struct {
 	Kafka             KafkaConfig
 	// TrustProxyHeaders enables Resource HTTP auth (X-Userinfo + tenant + RBAC).
 	TrustProxyHeaders bool
-	// Authz wires platform/authz for the resource service (C7); resolved from
+	// Authn wires service-side JWT verification + east-west service tokens;
+	// resolved from the shared options shape by authn.Resolve.
+	Authn authn.Resolved
+	// Authz wires platform/authz for the resource service; resolved from
 	// the shared options shape by authz.Resolve.
 	Authz authz.Resolved
 }
@@ -40,6 +44,14 @@ type KafkaConfig struct {
 
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Resource.Auth
+	authnResolved := authn.Resolve(authn.Options{
+		Mode:         a.Mode,
+		JWT:          a.JWT,
+		Service:      a.Service,
+		RPCAllowlist: a.RPCAllowlist,
+	})
+	// Authz PDP is on whenever the legacy PEP or the new verifier is on.
+	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
 
 	return &Config{
 		GRPCAddr:          opts.Resource.GRPCAddr,
@@ -58,8 +70,9 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Topic:   opts.Kafka.Topic,
 		},
 		TrustProxyHeaders: a.TrustProxyHeaders,
+		Authn:             authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   a.TrustProxyHeaders,
+			TrustProxyHeaders:   authEnabled,
 			ServiceName:         opts.Resource.ServiceName,
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,

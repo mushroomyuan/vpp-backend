@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -18,6 +19,7 @@ type Options struct {
 
 type DispatchOptions struct {
 	GRPCAddr              string        `mapstructure:"grpc-addr"`
+	HTTPAddr              string        `mapstructure:"http-addr"`
 	MetricsAddr           string        `mapstructure:"metrics-addr"`
 	ServiceName           string        `mapstructure:"service-name"`
 	ConsulAddr            string        `mapstructure:"consul-addr"`
@@ -50,11 +52,23 @@ type RateLimitRule struct {
 	Burst   int     `mapstructure:"burst"`
 }
 
-// AuthOptions configures gRPC identity middleware (APISIX-equivalent metadata).
+// AuthOptions configures HTTP user-JWT verification and the east-west caller
+// allowlist for dispatch.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid x-userinfo when true.
+	// TrustProxyHeaders requires valid X-Userinfo when true.
 	// When false, auth is bypassed for local direct :5006 debugging.
 	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
+	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	// off falls back to the legacy trust-proxy-headers path.
+	Mode authn.Mode `mapstructure:"mode"`
+	// JWT verifies northbound user tokens.
+	JWT authn.JWTConfig `mapstructure:"jwt"`
+	// Service is the outbound client_credentials source used for east-west
+	// gRPC calls (gateway ExecuteCommand). Empty client-id disables outbound
+	// token injection.
+	Service authn.ServiceConfig `mapstructure:"service"`
+	// RPCAllowlist maps inbound gRPC methods to allowed caller azp names.
+	RPCAllowlist []authn.RPCAllow `mapstructure:"rpc-allowlist"`
 	// Authz configures local Casbin PDP + Casdoor policy sync (C10a).
 	// The shared YAML shape lives in platform/authz.Options (dispatch adds
 	// service defaults via config.ResolveParams).
@@ -119,6 +133,7 @@ func NewOptions() *Options {
 	return &Options{
 		Dispatch: DispatchOptions{
 			GRPCAddr:              ":5006",
+			HTTPAddr:              ":8089",
 			MetricsAddr:           ":9105",
 			ServiceName:           "vpp-dispatch",
 			TimeoutScanInterval:   10 * time.Second,
@@ -156,6 +171,9 @@ func (o *Options) Validate() []error {
 	var errs []error
 	if o.Dispatch.GRPCAddr == "" {
 		errs = append(errs, fmt.Errorf("dispatch.grpc-addr must not be empty"))
+	}
+	if o.Dispatch.HTTPAddr == "" {
+		errs = append(errs, fmt.Errorf("dispatch.http-addr must not be empty"))
 	}
 	if o.Dispatch.ServiceName == "" {
 		errs = append(errs, fmt.Errorf("dispatch.service-name must not be empty"))

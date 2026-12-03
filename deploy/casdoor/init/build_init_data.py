@@ -28,6 +28,7 @@ TELEMETRY_RESOURCES = [
     "telemetry:snapshots",
     "telemetry:aggregation",
 ]
+ALARM_RESOURCES = ["alarm:alerts"]
 CREATED = "2026-01-01T00:00:00Z"
 
 ACCOUNT_ITEMS = [
@@ -77,6 +78,40 @@ def _permission(
         "approver": "admin",
         "approveTime": CREATED,
         "state": "Approved",
+    }
+
+
+SERVICE_CLIENTS = ["resource", "gateway", "telemetry", "dispatch", "decision"]
+
+
+def _service_app(svc: str) -> dict:
+    client_id = f"vpp-{svc}-svc"
+    return {
+        "owner": "admin",
+        "name": client_id,
+        "createdTime": CREATED,
+        "displayName": f"VPP {svc.title()} Service Client",
+        "logo": "",
+        "homepageUrl": "",
+        "description": f"East-west client_credentials identity for {svc}.",
+        "organization": "default",
+        "cert": "cert-vpp",
+        "enablePassword": False,
+        "enableSignUp": False,
+        "disableSignin": False,
+        "clientId": client_id,
+        "clientSecret": f"{client_id}-secret",
+        "providers": [],
+        "signinMethods": [],
+        "signupItems": [],
+        "grantTypes": ["client_credentials"],
+        "redirectUris": [],
+        "tokenFormat": "JWT-Custom",
+        "tokenFields": ["Owner", "Name", "Id", "IsAdmin", "Roles"],
+        "expireInHours": 24,
+        "refreshExpireInHours": 168,
+        "failedSigninLimit": 20,
+        "failedSigninFrozenTime": 15,
     }
 
 
@@ -178,6 +213,30 @@ def main() -> int:
             ["default/viewer", "default/operator", "default/admin"],
             ["read"],
             TELEMETRY_RESOURCES,
+        ),
+        _permission(
+            "vpp-alarm-read",
+            "VPP Alarm Read",
+            "viewer/operator/admin: list and read alarms",
+            ["default/viewer", "default/operator", "default/admin"],
+            ["read"],
+            ALARM_RESOURCES,
+        ),
+        _permission(
+            "vpp-alarm-ack",
+            "VPP Alarm Ack",
+            "operator/admin: acknowledge alarms",
+            ["default/operator", "default/admin"],
+            ["ack"],
+            ALARM_RESOURCES,
+        ),
+        _permission(
+            "vpp-alarm-close",
+            "VPP Alarm Close",
+            "operator/admin: close alarms",
+            ["default/operator", "default/admin"],
+            ["close"],
+            ALARM_RESOURCES,
         ),
     ]
 
@@ -293,7 +352,8 @@ def main() -> int:
                 "refreshExpireInHours": 168,
                 "failedSigninLimit": 20,
                 "failedSigninFrozenTime": 15,
-            }
+            },
+            *[_service_app(s) for s in SERVICE_CLIENTS],
         ],
         "users": [
             {

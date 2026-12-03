@@ -11,10 +11,34 @@ gateway:
   consul-addr: ""
 
   # When true: require X-Userinfo + Casbin on mappings routes (AUTHZ C10b).
-  # EMS telemetry:ingest stays on APISIX key-auth and is not covered by this PEP.
   # When false: auth bypass for local direct :8083 debugging.
   auth:
     trust-proxy-headers: false
+    # Service-side JWT verification + east-west service token.
+    mode: observe
+    jwt:
+      issuer: http://host.docker.internal:8000
+      audience: vpp-resource-dev-client
+      jwks-url: http://127.0.0.1:8000/.well-known/jwks
+      jwks-refresh: 15m
+      clock-skew: 30s
+    # Outbound client_credentials source: gateway calls resource + telemetry.
+    service:
+      token-url: http://127.0.0.1:8000/api/login/oauth/access_token
+      client-id: vpp-gateway-svc
+      client-secret: vpp-gateway-svc-secret
+      scope: internal
+      refresh-margin: 30s
+    rpc-allowlist:
+      - method: /gatewaypb.GatewayService/ExecuteCommand
+        callers: [vpp-dispatch-svc]
+        enforce: false   # dispatch now sends service tokens; flip once observed clean
+    # Inbound API-key verification for the EMS ingest endpoint (external systems).
+    # Pilot: static keys; production moves to a hashed registry.
+    external:
+      keys:
+        - name: vpp-simulator
+          key: vpp-dev-simulator-key
     authz:
       casdoor-url: http://127.0.0.1:8000
       casdoor-organization: built-in

@@ -2,11 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
@@ -15,6 +18,7 @@ import (
 
 	dispatchpb "github.com/mushroomyuan/vpp-backend/api/dispatch/proto/gen"
 	grpcpkg "github.com/mushroomyuan/vpp-backend/dispatch/adapter/inbound/grpc"
+	httpgw "github.com/mushroomyuan/vpp-backend/dispatch/adapter/inbound/http"
 	kafkasub "github.com/mushroomyuan/vpp-backend/dispatch/adapter/inbound/kafka"
 	gatewaygrpc "github.com/mushroomyuan/vpp-backend/dispatch/adapter/outbound/gateway_grpc"
 	kafkapub "github.com/mushroomyuan/vpp-backend/dispatch/adapter/outbound/kafka"
@@ -23,7 +27,10 @@ import (
 	"github.com/mushroomyuan/vpp-backend/dispatch/application/command"
 	"github.com/mushroomyuan/vpp-backend/dispatch/config"
 	infrapg "github.com/mushroomyuan/vpp-backend/dispatch/infrastructure/persistent/postgres"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
@@ -33,6 +40,7 @@ import (
 
 type dispatchServer struct {
 	grpcSrv               *googlegrpc.Server
+	httpSrv               *http.Server
 	cfg                   *config.Config
 	metricsClient         *metrics.Client
 	metricsCancel         context.CancelFunc
@@ -64,6 +72,31 @@ func createServer(
 		return nil, fmt.Errorf("start metrics server: %w", err)
 	}
 	logrus.Infof("metrics server listening on %s", cfg.MetricsAddr)
+
+	// ── authentication (east-west service tokens + northbound user JWT) ──────
+	authnMetrics := authn.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	// Outbound identity for the dispatch→gateway ExecuteCommand call.
+	var tokenSrc token.Provider
+	if cfg.Authn.ServiceEnabled {
+		src, srcErr := token.NewSource(token.Config{
+			TokenURL:      cfg.Authn.TokenURL,
+			ClientID:      cfg.Authn.ClientID,
+			ClientSecret:  cfg.Authn.ClientSecret,
+			Scope:         cfg.Authn.Scope,
+			RefreshMargin: cfg.Authn.RefreshMargin,
+		}, authnMetrics)
+		if srcErr != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init service token source: %w", srcErr)
+		}
+		tokenSrc = src
+	}
+	gatewayCfg.TokenProvider = tokenSrc
 
 	pg := infrapg.NewPostgres(dbCfg)
 	if sqlDB, err := pg.SQLDb(); err != nil {
@@ -122,7 +155,7 @@ func createServer(
 	)
 	if cfg.Authz.Enabled {
 		wired, err := authz.Wire(cfg.Authz,
-			grpcpkg.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
+			httpgw.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
 			cfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
@@ -135,22 +168,61 @@ func createServer(
 
 	dispatchSvc := grpcpkg.NewServer(app)
 
-	var extraUnary []googlegrpc.UnaryServerInterceptor
-	if cfg.TrustProxyHeaders {
-		extraUnary = append(extraUnary, grpcauth.UnaryServerInterceptor(
-			grpcauth.Config{TrustProxyHeaders: true},
-			casdoor.ParseUserinfo,
-			permissionChecker,
-			grpcpkg.CatalogOf,
-			grpcauth.ProtoTenantID,
-		))
+	// ── northbound user JWT + east-west caller verification ──────────────────
+	var userVerifier, serviceVerifier *jwt.Verifier
+	if cfg.Authn.JWTEnabled {
+		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			Audience:    cfg.Authn.Audience,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			_ = gatewayClient.Close()
+			return nil, fmt.Errorf("init user jwt verifier: %w", err)
+		}
+		serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			_ = gatewayClient.Close()
+			return nil, fmt.Errorf("init service jwt verifier: %w", err)
+		}
 	}
-	grpcSrv := platformserver.NewGRPCServer(extraUnary...)
+
+	var serviceResolver grpcauth.ServiceIdentityResolver
+	if serviceVerifier != nil {
+		serviceResolver = grpcauth.NewJWTServiceResolver(serviceVerifier)
+	}
+	grpcSrv := platformserver.NewGRPCServer(
+		grpcauth.ServiceAuthUnaryServerInterceptor(grpcauth.ServiceConfig{
+			Mode:     cfg.Authn.Mode,
+			Resolver: serviceResolver,
+			Rules:    cfg.Authn.Rules,
+			Metrics:  authnMetrics,
+		}),
+	)
 	reflection.Register(grpcSrv)
 	dispatchpb.RegisterDispatchServiceServer(grpcSrv, dispatchSvc)
 
+	logger := logrus.NewEntry(logrus.StandardLogger())
+	ginEngine := platformserver.NewGinEngine(cfg.ServiceName, logger)
+	userAuth := httpgw.AuthMiddleware(httpgw.AuthConfig{
+		Mode:              cfg.Authn.Mode,
+		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		Verifier:          userVerifier,
+	}, casdoor.ParseUserinfo, permissionChecker)
+	httpgw.RegisterRoutes(ginEngine, dispatchSvc, userAuth)
+
 	return &dispatchServer{
 		grpcSrv:               grpcSrv,
+		httpSrv:               &http.Server{Addr: cfg.HTTPAddr, Handler: ginEngine},
 		cfg:                   cfg,
 		metricsClient:         metricsClient,
 		metricsCancel:         metricsCancel,
@@ -180,6 +252,14 @@ func (s *preparedServer) Run() error {
 		logrus.Infof("gRPC server listening on %s", s.cfg.GRPCAddr)
 		if err := s.grpcSrv.Serve(lis); err != nil {
 			return fmt.Errorf("gRPC server: %w", err)
+		}
+		return nil
+	})
+
+	eg.Go(func() error {
+		logrus.Infof("HTTP server listening on %s", s.cfg.HTTPAddr)
+		if err := s.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("HTTP server: %w", err)
 		}
 		return nil
 	})
@@ -233,6 +313,11 @@ func (s *preparedServer) Run() error {
 		<-egCtx.Done()
 
 		s.grpcSrv.GracefulStop()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
+			logrus.WithError(err).Error("HTTP graceful shutdown error")
+		}
 		if err := s.gatewayClient.Close(); err != nil {
 			logrus.WithError(err).Warn("gateway gRPC client close error")
 		}

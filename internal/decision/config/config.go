@@ -6,6 +6,7 @@ import (
 	"github.com/sony/gobreaker/v2"
 
 	"github.com/mushroomyuan/vpp-backend/decision/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 )
@@ -15,7 +16,6 @@ import (
 // (cmd → cobra/viper → options → here).
 type Config struct {
 	HTTPAddr    string
-	GRPCAddr    string
 	MetricsAddr string
 	ServiceName string
 
@@ -46,9 +46,12 @@ type Config struct {
 	Resource  ClientConfig
 	Dispatch  ClientConfig
 
-	// TrustProxyHeaders requires x-userinfo and a permission check.
+	// TrustProxyHeaders requires X-Userinfo and a permission check.
 	// False bypasses the PEP for local debugging.
 	TrustProxyHeaders bool
+	// Authn wires service-side user JWT verification; resolved from the
+	// shared options shape by authn.Resolve.
+	Authn authn.Resolved
 	// Authz wires platform/authz; resolved from the shared options shape by
 	// authz.Resolve with control-class defaults (tight tiers, deny writes
 	// when stale).
@@ -124,9 +127,15 @@ func CreateFromOptions(opts *options.Options) *Config {
 		poll = time.Second
 	}
 
+	authnResolved := authn.Resolve(authn.Options{
+		Mode:    opts.Auth.Mode,
+		JWT:     opts.Auth.JWT,
+		Service: opts.Auth.Service,
+	})
+	authEnabled := opts.Auth.TrustProxyHeaders || authnResolved.Enabled()
+
 	return &Config{
 		HTTPAddr:              opts.Decision.HTTPAddr,
-		GRPCAddr:              opts.Decision.GRPCAddr,
 		MetricsAddr:           opts.Decision.MetricsAddr,
 		ServiceName:           opts.Decision.ServiceName,
 		TelemetryEndpoint:     opts.Tracing.Endpoint,
@@ -156,8 +165,9 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Breaker: newBreaker("decision->dispatch", opts.Dispatch.CircuitBreaker),
 		},
 		TrustProxyHeaders: opts.Auth.TrustProxyHeaders,
+		Authn:             authnResolved,
 		Authz: authz.Resolve(opts.Auth.Authz, authz.ResolveParams{
-			TrustProxyHeaders:          opts.Auth.TrustProxyHeaders,
+			TrustProxyHeaders:          authEnabled,
 			ServiceName:                opts.Decision.ServiceName,
 			DefaultHealthyAfter:        time.Minute,
 			DefaultStaleAfter:          5 * time.Minute,

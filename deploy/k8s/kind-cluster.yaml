@@ -18,12 +18,16 @@
 #   30082  resource HTTP
 #   30083  gateway HTTP
 #   30003  telemetry gRPC
+#   30004  telemetry HTTP (user reads)
 #   30006  dispatch gRPC
+#   30005  dispatch HTTP (user reads)
+#   30087  alarm HTTP (management API)
 # simulator 只被集群内 gateway 调用，不映射到 host。
-# alarm 是 ClusterIP；联调：kubectl -n vpp port-forward svc/alarm 8087:8087
-# decision 是 ClusterIP（gRPC :5008 + HTTP :8088）；Policy API 不挂 APISIX，不映射到 host。
+# decision 是 ClusterIP（HTTP :8088）；Policy API 不挂 APISIX，不映射到 host。
 # forecast 是 ClusterIP（gRPC :5007 + HTTP /healthz :8089）；v1 无外部调用方，不映射、不挂 APISIX。
-# v1 不新增 extraPortMappings / APISIX /alarm/*。
+#
+# 新增 extraPortMappings 后必须重建集群才生效（kind 的端口映射是节点容器的 -p）：
+#   kind delete cluster --name vpp && kind create cluster --config deploy/k8s/kind-cluster.yaml
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: vpp
@@ -42,6 +46,15 @@ nodes:
       - containerPort: 30003
         hostPort: 30003
         protocol: TCP
+      - containerPort: 30004
+        hostPort: 30004
+        protocol: TCP
       - containerPort: 30006
         hostPort: 30006
+        protocol: TCP
+      - containerPort: 30005
+        hostPort: 30005
+        protocol: TCP
+      - containerPort: 30087
+        hostPort: 30087
         protocol: TCP

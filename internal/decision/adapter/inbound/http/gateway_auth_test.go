@@ -6,16 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"google.golang.org/grpc"
 
-	decisionpb "github.com/mushroomyuan/vpp-backend/api/decision/proto/gen"
 	grpcinbound "github.com/mushroomyuan/vpp-backend/decision/adapter/inbound/grpc"
 	"github.com/mushroomyuan/vpp-backend/decision/adapter/outbound/memory"
 	"github.com/mushroomyuan/vpp-backend/decision/application"
@@ -24,17 +21,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
-	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 )
-
-func TestDialTarget(t *testing.T) {
-	if got := DialTarget(":5008"); got != "127.0.0.1:5008" {
-		t.Fatalf("DialTarget = %s", got)
-	}
-	if got := DialTarget("10.0.0.8:5008"); got != "10.0.0.8:5008" {
-		t.Fatalf("DialTarget = %s", got)
-	}
-}
 
 func TestGateway_AuthAndEnablePrecheck(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -48,29 +35,12 @@ func TestGateway_AuthAndEnablePrecheck(t *testing.T) {
 		Evaluators: evaluators,
 		Metrics:    nopMetrics{},
 	})
-	interceptor := grpcauth.UnaryServerInterceptor(
-		grpcauth.Config{TrustProxyHeaders: true},
-		casdoor.ParseUserinfo,
-		gatewayChecker(t),
-		grpcinbound.CatalogOf,
-		grpcauth.ProtoTenantID,
-	)
-	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(interceptor))
-	decisionpb.RegisterDecisionServiceServer(grpcSrv, grpcinbound.NewServer(app))
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = grpcSrv.Serve(lis) }()
-	t.Cleanup(func() {
-		grpcSrv.Stop()
-		_ = lis.Close()
-	})
 
 	engine := gin.New()
+	engine.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, gatewayChecker(t)))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := Mount(ctx, engine, lis.Addr().String()); err != nil {
+	if err := Mount(ctx, engine, grpcinbound.NewServer(app)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -131,24 +101,15 @@ func (s *staticResource) ResolveScope(context.Context, port.ScopeQuery) (port.Re
 }
 
 func do(engine *gin.Engine, method, path string, header map[string]string, body []byte) (int, []byte) {
-	var lastStatus int
-	var lastBody []byte
-	for i := 0; i < 20; i++ {
-		req := httptest.NewRequest(method, path, bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		for k, v := range header {
-			req.Header.Set(k, v)
-		}
-		rec := httptest.NewRecorder()
-		engine.ServeHTTP(rec, req)
-		lastStatus = rec.Code
-		lastBody, _ = io.ReadAll(rec.Body)
-		if lastStatus != http.StatusServiceUnavailable {
-			return lastStatus, lastBody
-		}
-		time.Sleep(20 * time.Millisecond)
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		req.Header.Set(k, v)
 	}
-	return lastStatus, lastBody
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	raw, _ := io.ReadAll(rec.Body)
+	return rec.Code, raw
 }
 
 func gatewayChecker(t *testing.T) *authz.Checker {

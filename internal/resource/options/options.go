@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -29,13 +30,23 @@ type ResourceOptions struct {
 	Auth               AuthOptions   `mapstructure:"auth"`
 }
 
-// AuthOptions configures HTTP identity middleware (APISIX X-Userinfo / Casdoor).
+// AuthOptions configures HTTP identity middleware (APISIX X-Userinfo / Casdoor)
+// plus service-side JWT verification and east-west service tokens.
 type AuthOptions struct {
 	// TrustProxyHeaders requires valid X-Userinfo when true (behind APISIX).
 	// When false, auth is bypassed for local direct :8082 debugging.
 	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Authz configures local Casbin PDP + Casdoor policy sync (C7).
-	// Enabled automatically when TrustProxyHeaders is true (unless authz.disabled).
+	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	// off falls back to the legacy trust-proxy-headers path.
+	Mode authn.Mode `mapstructure:"mode"`
+	// JWT verifies northbound user tokens.
+	JWT authn.JWTConfig `mapstructure:"jwt"`
+	// Service is the outbound client_credentials source (empty disabled).
+	Service authn.ServiceConfig `mapstructure:"service"`
+	// RPCAllowlist maps inbound gRPC methods to allowed caller azp names.
+	RPCAllowlist []authn.RPCAllow `mapstructure:"rpc-allowlist"`
+	// Authz configures local Casbin PDP + Casdoor policy sync.
+	// Enabled automatically when trust-proxy-headers or auth.mode is on.
 	// The shared YAML shape lives in platform/authz.Options.
 	Authz authz.Options `mapstructure:"authz"`
 }

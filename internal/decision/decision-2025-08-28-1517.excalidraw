@@ -1,7 +1,7 @@
 {
   "type": "excalidraw",
   "version": 2,
-  "source": "https://excalidraw.com",
+  "source": "https://marketplace.visualstudio.com/items?itemName=pomdtr.excalidraw-editor",
   "elements": [
     {
       "type": "text",
@@ -45,88 +45,6 @@
       "baseFontSize": null
     },
     {
-      "type": "text",
-      "version": 391,
-      "versionNonce": 365706022,
-      "isDeleted": true,
-      "id": "text-9004",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "angle": 0,
-      "x": -1341.7213907041016,
-      "y": -756.9643880920164,
-      "strokeColor": "#868e96",
-      "backgroundColor": "transparent",
-      "width": 666.5547485351562,
-      "height": 18.75,
-      "seed": 9005,
-      "groupIds": [],
-      "frameId": null,
-      "roundness": null,
-      "boundElements": [],
-      "updated": 1795426966374,
-      "link": null,
-      "locked": false,
-      "fontSize": 15,
-      "fontFamily": 1,
-      "text": "Evaluation 只产生目标。Planner 调用 Allocation，再把结果装成 Plan。没落库的计划不能执行。",
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "originalText": "Evaluation 只产生目标。Planner 调用 Allocation，再把结果装成 Plan。没落库的计划不能执行。",
-      "lineHeight": 1.25,
-      "baseline": 13,
-      "index": "a1",
-      "created": null,
-      "autoResize": true,
-      "labelPosition": null,
-      "baseFontSize": null
-    },
-    {
-      "type": "text",
-      "version": 391,
-      "versionNonce": 1717476090,
-      "isDeleted": true,
-      "id": "text-9007",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "angle": 0,
-      "x": -1341.7213907041016,
-      "y": -730.9643880920164,
-      "strokeColor": "#868e96",
-      "backgroundColor": "transparent",
-      "width": 752.2799072265625,
-      "height": 18.75,
-      "seed": 9008,
-      "groupIds": [],
-      "frameId": null,
-      "roundness": null,
-      "boundElements": [],
-      "updated": 1795426967235,
-      "link": null,
-      "locked": false,
-      "fontSize": 15,
-      "fontFamily": 1,
-      "text": "进这条链之前，储能范围和 SOC 已经收在同一份上下文里。这两个模块自己不再去问 Resource / Telemetry。",
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "originalText": "进这条链之前，储能范围和 SOC 已经收在同一份上下文里。这两个模块自己不再去问 Resource / Telemetry。",
-      "lineHeight": 1.25,
-      "baseline": 13,
-      "index": "a2",
-      "created": null,
-      "autoResize": true,
-      "labelPosition": null,
-      "baseFontSize": null
-    },
-    {
       "type": "rectangle",
       "version": 1630,
       "versionNonce": 1311225446,
@@ -150,12 +68,7 @@
       "roundness": {
         "type": 3
       },
-      "boundElements": [
-        {
-          "id": "N3-PBuRVQaDusMp6-TBV9",
-          "type": "arrow"
-        }
-      ],
+      "boundElements": [],
       "updated": 1795421517638,
       "link": null,
       "locked": false,
@@ -184,12 +97,7 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "boundElements": [
-        {
-          "id": "N3-PBuRVQaDusMp6-TBV9",
-          "type": "arrow"
-        }
-      ],
+      "boundElements": [],
       "updated": 1795423597479,
       "link": null,
       "locked": false,
@@ -688,7 +596,8 @@
         "fixedPoint": [
           0,
           0.5001
-        ]
+        ],
+        "focus": 0
       },
       "lastCommittedPoint": null,
       "startArrowhead": null,
@@ -748,43 +657,6 @@
       "baseFontSize": null
     },
     {
-      "id": "c4rnRF_QzYY1YoCAU5C-U",
-      "type": "stickynote",
-      "x": 1496.0962067707,
-      "y": 821.0796221556876,
-      "width": 358.49182626777394,
-      "height": 256.06559019126723,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b0J",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 1621185455,
-      "version": 1165,
-      "versionNonce": 1036580602,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "GKhB4mPZRCKItlt4f9BCr"
-        }
-      ],
-      "updated": 1795423511172,
-      "created": 1794905374704,
-      "link": null,
-      "locked": false,
-      "baseHeight": 256.06559019126723
-    },
-    {
       "id": "GKhB4mPZRCKItlt4f9BCr",
       "type": "text",
       "x": 1517.0321528635714,
@@ -818,48 +690,11 @@
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "c4rnRF_QzYY1YoCAU5C-U",
+      "containerId": null,
       "originalText": "启发式算法（Heuristic Algorithm）\n简单来说，就是当一个问题很难通过精确计算快速得到最优解时，利用经验、规则或策略，在有限时间内寻找一个足够好的解。\n它追求的通常不是数学意义上的最优解，而是以可接受的计算成本，找到一个质量较高的近似解",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
-    },
-    {
-      "id": "PM-lzQamFFI4Ry41YdtaE",
-      "type": "stickynote",
-      "x": -420.57865984540047,
-      "y": 830.7119324711757,
-      "width": 316.9732351896113,
-      "height": 259.82068193333646,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b0L",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 2100045967,
-      "version": 898,
-      "versionNonce": 1970909882,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "yssGinByl7aHPlUqLgD48"
-        }
-      ],
-      "updated": 1795423832778,
-      "created": 1794908168538,
-      "link": null,
-      "locked": false,
-      "baseHeight": 259.82068193333646
     },
     {
       "id": "yssGinByl7aHPlUqLgD48",
@@ -895,7 +730,7 @@
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "PM-lzQamFFI4Ry41YdtaE",
+      "containerId": null,
       "originalText": "plan已经做了plan→step→commands三级抽象，step 间有序、step 内并发。已经为多步计划（比如削峰→填谷两段、或者带时序的调度曲线）预留了完整骨架：存储、序约束、outbox、幂等键都是 per-step 的，领域模型不需要动。",
       "autoResize": true,
       "lineHeight": 1.25,
@@ -972,59 +807,6 @@
       "autoResize": true,
       "labelPosition": null,
       "baseFontSize": null
-    },
-    {
-      "type": "arrow",
-      "version": 1424,
-      "versionNonce": 774115558,
-      "isDeleted": true,
-      "id": "N3-PBuRVQaDusMp6-TBV9",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "angle": 0,
-      "x": -110.60595783070829,
-      "y": -34.083502479599275,
-      "strokeColor": "#2f9e44",
-      "backgroundColor": "transparent",
-      "width": 0.6268291460267505,
-      "height": 80.63482572598869,
-      "seed": 2049382383,
-      "groupIds": [],
-      "frameId": null,
-      "roundness": {
-        "type": 2
-      },
-      "boundElements": [],
-      "updated": 1795421544414,
-      "link": null,
-      "locked": false,
-      "startBinding": {
-        "elementId": "nEJptY8GIT9qdeZY7qTz3",
-        "mode": "inside",
-        "fixedPoint": [
-          0.4652592868788456,
-          0.9705316886225221
-        ]
-      },
-      "endBinding": null,
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          0.6268291460267505,
-          80.63482572598869
-        ]
-      ],
-      "index": "b0P",
-      "created": 1794911499914
     },
     {
       "type": "rectangle",
@@ -1783,7 +1565,8 @@
         "fixedPoint": [
           0.5071393241949715,
           0.9859806626956338
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": null,
       "lastCommittedPoint": null,
@@ -2222,7 +2005,8 @@
         "fixedPoint": [
           0.8923726770731704,
           0.10762732292682939
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": {
         "elementId": "rect-9034",
@@ -2230,7 +2014,8 @@
         "fixedPoint": [
           0.015360724315316763,
           0.2031929433131847
-        ]
+        ],
+        "focus": 0
       },
       "lastCommittedPoint": null,
       "startArrowhead": null,
@@ -2327,7 +2112,8 @@
         "fixedPoint": [
           0.09989442446833358,
           0.900105575531667
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": {
         "elementId": "BVbEYy-mtsUIMAvuYZiFj",
@@ -2335,7 +2121,8 @@
         "fixedPoint": [
           0.9480186066337594,
           0.9667695765379584
-        ]
+        ],
+        "focus": 0
       },
       "lastCommittedPoint": null,
       "startArrowhead": null,
@@ -2477,8 +2264,8 @@
     },
     {
       "type": "text",
-      "version": 1081,
-      "versionNonce": 1212393146,
+      "version": 1085,
+      "versionNonce": 1734137810,
       "isDeleted": false,
       "id": "OCjzqC_j5Z-B0P78t1gsw",
       "fillStyle": "solid",
@@ -2491,23 +2278,23 @@
       "y": 1168.9136523699265,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
-      "width": 230.4070561681837,
-      "height": 130.93991353144673,
+      "width": 230.44996643066406,
+      "height": 130.93991353144676,
       "seed": 1597847047,
       "groupIds": [],
       "frameId": null,
       "roundness": null,
       "boundElements": [],
-      "updated": 1795423511172,
+      "updated": 1795431707247,
       "link": null,
       "locked": false,
       "fontSize": 20.95038616503148,
       "fontFamily": 1,
-      "text": "同一事务落库\n目标、计划、步骤、命令\n同时占住这个方向的冷却\n并写下 outbox\n",
+      "text": "同一事务落库\n目标、计划、步骤、命令\n同时占住该策略的冷却槽\n并写下 outbox\n",
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": null,
-      "originalText": "同一事务落库\n目标、计划、步骤、命令\n同时占住这个方向的冷却\n并写下 outbox\n",
+      "originalText": "同一事务落库\n目标、计划、步骤、命令\n同时占住该策略的冷却槽\n并写下 outbox\n",
       "lineHeight": 1.25,
       "baseline": 88,
       "index": "b1N",
@@ -2550,7 +2337,8 @@
         "fixedPoint": [
           0.3157579668531614,
           0.9700373291986554
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": null,
       "lastCommittedPoint": null,
@@ -2872,7 +2660,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "yYxOynLuQrIo0mA1IlY1W",
@@ -2932,7 +2721,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "uKWe8NdNGQa8ajHrIHBf2",
@@ -2992,7 +2782,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "ZF9g3Lk79Cn3hkREFAsSM",
@@ -3052,7 +2843,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "mf2Rh0Wr9anoyZjVKs9FF",
@@ -3095,43 +2887,6 @@
       "labelPosition": null
     },
     {
-      "id": "cQrTZ_vPPHVbNQgFGkdcL",
-      "type": "stickynote",
-      "x": -374.77364632538695,
-      "y": 1478.7067212238073,
-      "width": 316.9732351896113,
-      "height": 259.82068193333646,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b1g",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 906211273,
-      "version": 817,
-      "versionNonce": 518822010,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "8leZO0P_XJPYU0dC6-jeh"
-        }
-      ],
-      "updated": 1795423511172,
-      "created": 1794991096686,
-      "link": null,
-      "locked": false,
-      "baseHeight": 259.82068193333646
-    },
-    {
       "id": "8leZO0P_XJPYU0dC6-jeh",
       "type": "text",
       "x": -357.16697257823756,
@@ -3165,48 +2920,11 @@
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "cQrTZ_vPPHVbNQgFGkdcL",
+      "containerId": null,
       "originalText": "过期机制：\n执行循环会周期性扫描outbox，查找状态为Pending，和Claimed的记录，检查是否达到可执行时间或者是否已过期。pending 行随时可领，对于标记为Claimed并且租约过期的任务（活死人）会重新认领。",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
-    },
-    {
-      "id": "zpul7FlwMLxIMAcxC_lDj",
-      "type": "stickynote",
-      "x": -834.9734628304386,
-      "y": 1474.343375926445,
-      "width": 336.46544220769886,
-      "height": 275.79830388238133,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b1i",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 816691011,
-      "version": 1321,
-      "versionNonce": 560480762,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "5-cPVY-bH9yftEVTYnyEE"
-        }
-      ],
-      "updated": 1795423511172,
-      "created": 1795091500944,
-      "link": null,
-      "locked": false,
-      "baseHeight": 275.79830388238133
     },
     {
       "id": "5-cPVY-bH9yftEVTYnyEE",
@@ -3242,48 +2960,11 @@
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "zpul7FlwMLxIMAcxC_lDj",
+      "containerId": null,
       "originalText": "CAS乐观锁：“抢活”模型，每次成功认领LeaseToken+1，worker 想落结果必须出示三件套：OutboxID + WorkerID + LeaseToken，且行必须仍是 claimed、token 匹配、租约未过期。冲突会重试5次再返回claim contended。",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
-    },
-    {
-      "id": "1COlUcwYlg65yWXmPPQ2f",
-      "type": "stickynote",
-      "x": -1285.9186981730254,
-      "y": 1474.3394735229483,
-      "width": 336.46544220769886,
-      "height": 275.79830388238133,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b1m",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 625771245,
-      "version": 1362,
-      "versionNonce": 1294437242,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "f2tyINBAM0Fhy1YespNj8"
-        }
-      ],
-      "updated": 1795423511172,
-      "created": 1795092044704,
-      "link": null,
-      "locked": false,
-      "baseHeight": 275.79830388238133
     },
     {
       "id": "f2tyINBAM0Fhy1YespNj8",
@@ -3319,48 +3000,11 @@
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "1COlUcwYlg65yWXmPPQ2f",
+      "containerId": null,
       "originalText": "IdempotencyKey幂等键：由step_id派生，同step不变\n",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
-    },
-    {
-      "id": "Of0E9LkhfinKN1yoR5loI",
-      "type": "stickynote",
-      "x": 1962.3359864680017,
-      "y": 820.9025744903147,
-      "width": 413.0414103519908,
-      "height": 292,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b1o",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 1994141517,
-      "version": 1295,
-      "versionNonce": 499283194,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "TyJd2TgOtjUk0P9LS8rhD"
-        }
-      ],
-      "updated": 1795423511172,
-      "created": 1795094782030,
-      "link": null,
-      "locked": false,
-      "baseHeight": 256.06559019126723
     },
     {
       "id": "TyJd2TgOtjUk0P9LS8rhD",
@@ -3382,22 +3026,22 @@
       "index": "b1p",
       "roundness": null,
       "seed": 261275053,
-      "version": 836,
-      "versionNonce": 1180550586,
+      "version": 837,
+      "versionNonce": 160455950,
       "isDeleted": false,
       "boundElements": [],
-      "updated": 1795423511172,
+      "updated": 1795431568636,
       "created": 1795094782030,
       "link": null,
       "locked": false,
-      "text": "HeuristicAllocator 怎么分功率：\n放电 usable×SOC%｜充电 usable×(100−SOC)%\n上限 = min(方向额定功率, binding 安全包络)\n水位法迭代：按权重比例分，饱和者锁上限，\n余量在未饱和者间再分\nsetpoint 再经 safety 夹取，被夹到 0 的剔除。\n结果三档：\ndelivered = 0 → infeasible（计划 rejected）\n有缺口 → partially_feasible（仍执行，\n差额记 UnmetPowerKW）\n全部分到 → feasible\n命令按 CUCode 排序，记录 binding 版本快照",
+      "text": "HeuristicAllocator 怎么分功率：\n放电 usable×SOC%｜充电 usable×(100−SOC)%\n上限 = min(方向额定功率, binding 安全包络)\n水位法迭代：按权重比例分，饱和者锁上限，\n余量在未饱和者间再分\nsetpoint 再经 safety 夹取，被夹到 0 的剔除。\n结果三档：\ndelivered = 0 → infeasible（计划 rejected）\n有缺口 → partially_feasible（仍执行，\n差额记 UnmetValue）\n全部分到 → feasible\n命令按 CUCode 排序，记录 binding 版本快照",
       "fontSize": 16,
       "baseFontSize": 17.599198335630835,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "Of0E9LkhfinKN1yoR5loI",
-      "originalText": "HeuristicAllocator 怎么分功率：\n放电 usable×SOC%｜充电 usable×(100−SOC)%\n上限 = min(方向额定功率, binding 安全包络)\n水位法迭代：按权重比例分，饱和者锁上限，\n余量在未饱和者间再分\nsetpoint 再经 safety 夹取，被夹到 0 的剔除。\n结果三档：\ndelivered = 0 → infeasible（计划 rejected）\n有缺口 → partially_feasible（仍执行，\n差额记 UnmetPowerKW）\n全部分到 → feasible\n命令按 CUCode 排序，记录 binding 版本快照",
+      "containerId": null,
+      "originalText": "HeuristicAllocator 怎么分功率：\n放电 usable×SOC%｜充电 usable×(100−SOC)%\n上限 = min(方向额定功率, binding 安全包络)\n水位法迭代：按权重比例分，饱和者锁上限，\n余量在未饱和者间再分\nsetpoint 再经 safety 夹取，被夹到 0 的剔除。\n结果三档：\ndelivered = 0 → infeasible（计划 rejected）\n有缺口 → partially_feasible（仍执行，\n差额记 UnmetValue）\n全部分到 → feasible\n命令按 CUCode 排序，记录 binding 版本快照",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -3467,7 +3111,7 @@
       "version": 124,
       "versionNonce": 307083002,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795421606818,
       "created": 1795421547106,
       "link": null,
@@ -3486,53 +3130,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": null,
-      "polygon": false
-    },
-    {
-      "id": "4tjD07LvxuKG5nY7U3OdR",
-      "type": "line",
-      "x": -113.9807841771181,
-      "y": 44.80760107472173,
-      "width": 397.77777777777777,
-      "height": 1.1111111111110858,
-      "angle": 0,
-      "strokeColor": "#f08c00",
-      "backgroundColor": "#fd7e14",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b1s",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 1743082918,
-      "version": 176,
-      "versionNonce": 264470438,
-      "isDeleted": true,
-      "boundElements": null,
-      "updated": 1795421581213,
-      "created": 1795421556151,
-      "link": null,
-      "locked": false,
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          397.77777777777777,
-          1.1111111111110858
-        ]
-      ],
-      "startBinding": null,
-      "endBinding": null,
-      "startArrowhead": null,
-      "endArrowhead": null,
-      "polygon": false
+      "polygon": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "zWtvtL3NC8taoS8-TbVXe",
@@ -3578,7 +3177,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": null,
-      "polygon": false
+      "polygon": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "cya8AFQ2IRDPV05IRmx7E",
@@ -3605,7 +3205,7 @@
       "version": 158,
       "versionNonce": 1271451046,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795421606818,
       "created": 1795421571100,
       "link": null,
@@ -3624,7 +3224,8 @@
       "endBinding": null,
       "startArrowhead": null,
       "endArrowhead": null,
-      "polygon": false
+      "polygon": false,
+      "lastCommittedPoint": null
     },
     {
       "type": "text",
@@ -3702,7 +3303,8 @@
         "fixedPoint": [
           0.5001,
           0
-        ]
+        ],
+        "focus": 0
       },
       "lastCommittedPoint": null,
       "startArrowhead": null,
@@ -3757,52 +3359,6 @@
       "locked": false
     },
     {
-      "type": "arrow",
-      "version": 805,
-      "versionNonce": 2059816442,
-      "isDeleted": true,
-      "id": "CgkhmNZ0ASAO_IjalPY75",
-      "fillStyle": "solid",
-      "strokeWidth": 2,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "angle": 0,
-      "x": 990.1714267395921,
-      "y": -409.56829411182133,
-      "strokeColor": "#2f9e44",
-      "backgroundColor": "transparent",
-      "width": 4.4363529555505465,
-      "height": 103.8094289005918,
-      "seed": 543032550,
-      "groupIds": [],
-      "frameId": null,
-      "roundness": {
-        "type": 2
-      },
-      "boundElements": [],
-      "updated": 1795421854927,
-      "link": null,
-      "locked": false,
-      "startBinding": null,
-      "endBinding": null,
-      "lastCommittedPoint": null,
-      "startArrowhead": null,
-      "endArrowhead": "arrow",
-      "points": [
-        [
-          0,
-          0
-        ],
-        [
-          4.4363529555505465,
-          103.8094289005918
-        ]
-      ],
-      "index": "b1y",
-      "created": 1795421853974
-    },
-    {
       "id": "C8DlE62FYbfq4-WAluvL5",
       "type": "rectangle",
       "x": 869.3646256114134,
@@ -3837,46 +3393,6 @@
       "created": 1795421856542,
       "link": null,
       "locked": false
-    },
-    {
-      "id": "y8v3XkssZf9YsrkZX6pgE",
-      "type": "text",
-      "x": 1017.087870341087,
-      "y": -427.68555807039326,
-      "width": 11.199996948242188,
-      "height": 35,
-      "angle": 0,
-      "strokeColor": "#2f9e44",
-      "backgroundColor": "#fd7e14",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b1zV",
-      "roundness": null,
-      "seed": 110770554,
-      "version": 3,
-      "versionNonce": 1615720486,
-      "isDeleted": true,
-      "boundElements": null,
-      "updated": 1795421969394,
-      "created": 1795421968411,
-      "link": null,
-      "locked": false,
-      "text": "",
-      "fontSize": 28,
-      "baseFontSize": null,
-      "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "C8DlE62FYbfq4-WAluvL5",
-      "originalText": "",
-      "autoResize": true,
-      "lineHeight": 1.25,
-      "labelPosition": null
     },
     {
       "type": "text",
@@ -3985,7 +3501,7 @@
       "version": 248,
       "versionNonce": 1859881126,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795422273091,
       "created": 1795422027312,
       "link": null,
@@ -4010,7 +3526,8 @@
         "fixedPoint": [
           0.4934600362314213,
           0.9967485493301762
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": {
         "elementId": "3TLVlBusAqXQJYDipN_Nm",
@@ -4018,11 +3535,13 @@
         "fixedPoint": [
           0.5269504534522815,
           0.09477097534574716
-        ]
+        ],
+        "focus": 0
       },
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "id": "_0DaiKDk2iy_OgAFuh-K-",
@@ -4049,7 +3568,7 @@
       "version": 216,
       "versionNonce": 519887398,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795422057019,
       "created": 1795422034037,
       "link": null,
@@ -4070,7 +3589,8 @@
         "fixedPoint": [
           0.5001,
           1
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": {
         "elementId": "3TLVlBusAqXQJYDipN_Nm",
@@ -4078,11 +3598,13 @@
         "fixedPoint": [
           0.5597974440828624,
           0.017409571095029396
-        ]
+        ],
+        "focus": 0
       },
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "type": "text",
@@ -4167,43 +3689,6 @@
       "baseFontSize": null
     },
     {
-      "id": "iwAENzFYwuc_eCc6FyERH",
-      "type": "stickynote",
-      "x": 133.42626795235753,
-      "y": -916.1245883797483,
-      "width": 740.4092570020158,
-      "height": 353.7681995641426,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffdf6b",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b26",
-      "roundness": {
-        "type": 2
-      },
-      "seed": 1120589370,
-      "version": 686,
-      "versionNonce": 2092038118,
-      "isDeleted": false,
-      "boundElements": [
-        {
-          "type": "text",
-          "id": "QahRQYPLdv55hG9xU7LHD"
-        }
-      ],
-      "updated": 1795422684520,
-      "created": 1795422290714,
-      "link": null,
-      "locked": false,
-      "baseHeight": 353.7681995641426
-    },
-    {
       "id": "QahRQYPLdv55hG9xU7LHD",
       "type": "text",
       "x": 151.8855961603967,
@@ -4226,7 +3711,7 @@
       "version": 755,
       "versionNonce": 1756760870,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795422684520,
       "created": 1795422322773,
       "link": null,
@@ -4237,48 +3722,8 @@
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
-      "containerId": "iwAENzFYwuc_eCc6FyERH",
+      "containerId": null,
       "originalText": "基于查询条件的内存缓存：\n根据 ScopeQuery 生成 scopeCacheKey，内存 Map 中没有对应记录，于是调用 resource.ResolveScope()。如果查询成功将解析结果存入 r.cache[key]，同时记录缓存时间 storedAt。之后的查询如果命中缓存且缓存未过期则直接返回数据，如果缓存过期尝试调用resource服务刷新缓存。\n\nttl ：缓存正常有效期，未过期直接使用\nmaxAge ：缓存最大容忍年龄，资源查询失败时允许使用旧缓存",
-      "autoResize": true,
-      "lineHeight": 1.25,
-      "labelPosition": null
-    },
-    {
-      "id": "AQLCzGAZLI5z-O8isBhwK",
-      "type": "text",
-      "x": 1593.3503150196375,
-      "y": -367.4300280086394,
-      "width": 11.199996948242188,
-      "height": 35,
-      "angle": 0,
-      "strokeColor": "#1e1e1e",
-      "backgroundColor": "#fd7e14",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b27",
-      "roundness": null,
-      "seed": 693804646,
-      "version": 3,
-      "versionNonce": 1179475834,
-      "isDeleted": true,
-      "boundElements": null,
-      "updated": 1795422321980,
-      "created": 1795422291940,
-      "link": null,
-      "locked": false,
-      "text": "",
-      "fontSize": 28,
-      "baseFontSize": 28,
-      "fontFamily": 5,
-      "textAlign": "center",
-      "verticalAlign": "middle",
-      "containerId": "iwAENzFYwuc_eCc6FyERH",
-      "originalText": "",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -4364,37 +3809,6 @@
       "labelPosition": null
     },
     {
-      "id": "dR1Da0GViEuudkoAS7T5-",
-      "type": "rectangle",
-      "x": -74.45010268566028,
-      "y": 672.9280594059205,
-      "width": 39.88701097618019,
-      "height": 38.67831367387157,
-      "angle": 0,
-      "strokeColor": "#f08c00",
-      "backgroundColor": "#fd7e14",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "solid",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b2A",
-      "roundness": {
-        "type": 3
-      },
-      "seed": 790227686,
-      "version": 450,
-      "versionNonce": 1484632934,
-      "isDeleted": true,
-      "boundElements": null,
-      "updated": 1795423460303,
-      "created": 1795423393288,
-      "link": null,
-      "locked": false
-    },
-    {
       "id": "J9dIQmyPWR-Nfqwn6Dbjr",
       "type": "rectangle",
       "x": -39.18504403179156,
@@ -4453,7 +3867,7 @@
       "version": 67,
       "versionNonce": 874812326,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795425231813,
       "created": 1795423586699,
       "link": null,
@@ -4495,7 +3909,7 @@
       "version": 619,
       "versionNonce": 129768634,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [],
       "updated": 1795424193131,
       "created": 1795423643997,
       "link": null,
@@ -4520,7 +3934,8 @@
         "fixedPoint": [
           0.5001,
           1.0000000000000002
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": {
         "elementId": "J9dIQmyPWR-Nfqwn6Dbjr",
@@ -4528,11 +3943,13 @@
         "fixedPoint": [
           0.3210940972961961,
           0.3210940972961959
-        ]
+        ],
+        "focus": 0
       },
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "type": "rectangle",
@@ -4664,7 +4081,8 @@
         "fixedPoint": [
           0.996377426457954,
           0.5441881959401084
-        ]
+        ],
+        "focus": 0
       },
       "endBinding": {
         "elementId": "0Ivh96T02ADWStjnegvu-",
@@ -4672,51 +4090,13 @@
         "fixedPoint": [
           0.7933903703375669,
           0.7933903703375667
-        ]
+        ],
+        "focus": 0
       },
       "startArrowhead": null,
       "endArrowhead": "arrow",
-      "elbowed": false
-    },
-    {
-      "id": "JWibxVB5wAkKBPxWXvELN",
-      "type": "text",
-      "x": -159.99873066431837,
-      "y": 1333.965760796414,
-      "width": 11.199996948242188,
-      "height": 35,
-      "angle": 0,
-      "strokeColor": "#ced4da",
-      "backgroundColor": "transparent",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b2H",
-      "roundness": null,
-      "seed": 214540646,
-      "version": 3,
-      "versionNonce": 1405868410,
-      "isDeleted": true,
-      "boundElements": null,
-      "updated": 1795423902822,
-      "created": 1795423902350,
-      "link": null,
-      "locked": false,
-      "text": "",
-      "fontSize": 28,
-      "baseFontSize": null,
-      "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "originalText": "",
-      "autoResize": true,
-      "lineHeight": 1.25,
-      "labelPosition": null
+      "elbowed": false,
+      "lastCommittedPoint": null
     },
     {
       "type": "rectangle",
@@ -4872,46 +4252,6 @@
       "locked": false
     },
     {
-      "id": "QFD674cljBxAUdCgzEAc-",
-      "type": "text",
-      "x": 119.24057982204977,
-      "y": 1959.090837768329,
-      "width": 313.431884765625,
-      "height": 35,
-      "angle": 0,
-      "strokeColor": "#ced4da",
-      "backgroundColor": "transparent",
-      "fillStyle": "solid",
-      "strokeWidth": 4,
-      "strokeStyle": "dashed",
-      "roughness": 1,
-      "opacity": 100,
-      "groupIds": [],
-      "frameId": null,
-      "index": "b2M",
-      "roundness": null,
-      "seed": 1381223674,
-      "version": 3,
-      "versionNonce": 54960934,
-      "isDeleted": true,
-      "boundElements": null,
-      "updated": 1795427142632,
-      "created": 1795427137613,
-      "link": null,
-      "locked": false,
-      "text": "Resource.ResolveScope",
-      "fontSize": 28,
-      "baseFontSize": null,
-      "fontFamily": 5,
-      "textAlign": "left",
-      "verticalAlign": "top",
-      "containerId": null,
-      "originalText": "Resource.ResolveScope",
-      "autoResize": true,
-      "lineHeight": 1.25,
-      "labelPosition": null
-    },
-    {
       "type": "text",
       "version": 1587,
       "versionNonce": 113435386,
@@ -4957,8 +4297,7 @@
     "gridSize": 20,
     "gridStep": 5,
     "gridModeEnabled": false,
-    "viewBackgroundColor": "#ffffff",
-    "lockedMultiSelections": {}
+    "viewBackgroundColor": "#ffffff"
   },
   "files": {}
 }

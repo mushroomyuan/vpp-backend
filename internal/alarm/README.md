@@ -182,15 +182,25 @@ ingest 侧不要先 load 再 `Touch()` 写回。乱序：较新的 SOE 先写、
 | `POST` | `/:id/ack` | `ack` |
 | `POST` | `/:id/close` | `close` |
 
-Catalog：`alarm:alerts` + `read` / `ack` / `close`。占位角色：viewer=`read`，operator=`read+ack+close`，admin=全部。Actor 来自 PEP，不从 body 取。路径 `tenant_id` 必须等于 `X-Userinfo` 的 owner。
+Catalog：`alarm:alerts` + `read` / `ack` / `close`。占位角色：viewer=`read`，operator=`read+ack+close`，admin=全部。Actor 来自 PEP，不从 body 取。路径 `tenant_id` 必须等于已验证身份的 owner。
 
 ack / close 带期望 `version`，冲突 → **409** 并返回当前 `version`。
 
-`auth.trust-proxy-headers` 默认 **false**（本机直连 `:8087` 调试）。APISIX `/alarm/*` **v1 不接**；代码侧 Path C PEP 已写好。kind 联调：
+alarm 自身验签用户 JWT：`auth.mode` 三态 `off`（回退 `trust-proxy-headers`）/ `observe`（只记指标）/ `enforce`（拒绝），默认 **observe**；`auth.jwt.*` 配 issuer / JWKS。alarm 无 gRPC 入站（事件走 Kafka），因此没有东西向白名单。
+
+北向入口是 APISIX `/alarm/*`（OIDC + `proxy-rewrite` 剥前缀，放行 `GET` / `POST` / `OPTIONS`），
+upstream 走 kind NodePort `:30087`（`ALARM_HTTP_UPSTREAM`）：
 
 ```bash
-kubectl -n vpp port-forward svc/alarm 8087:8087
+# 无 token → 401（OIDC）
+curl --noproxy '*' -o /dev/null -w '%{http_code}\n' \
+  http://127.0.0.1:9080/alarm/api/v1/tenants/default/alarms
+# 带 Casdoor token → 服务内再判 RBAC（alarm:alerts）
+curl --noproxy '*' -H "Authorization: Bearer $(make -s casdoor-token)" \
+  http://127.0.0.1:9080/alarm/api/v1/tenants/default/alarms
 ```
+
+绕过 APISIX 直连（调试）：`kubectl -n vpp port-forward svc/alarm 8087:8087`。
 
 ---
 
@@ -249,7 +259,7 @@ internal/alarm/
 |---|---|
 | Postgres `alarm` 库 | 告警 + 去重表 |
 | Kafka | `vpp.dispatch.events` / `vpp.soe.events` |
-| Casdoor（可选） | `trust-proxy-headers=true` 时 Path C PEP |
+| Casdoor（可选） | `auth.mode` ≠ off 时的 JWT 验签与 PDP 策略同步 |
 | Prometheus `:9107` | 指标 |
 
 ---

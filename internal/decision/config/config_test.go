@@ -23,8 +23,8 @@ func TestDefault_DecisionIntervalExceedsTelemetryCycle(t *testing.T) {
 
 func TestDefault_ListenAddrs(t *testing.T) {
 	cfg := Default()
-	if cfg.HTTPAddr == "" || cfg.GRPCAddr == "" || cfg.MetricsAddr == "" {
-		t.Fatalf("listen addrs must be set, got http=%q grpc=%q metrics=%q", cfg.HTTPAddr, cfg.GRPCAddr, cfg.MetricsAddr)
+	if cfg.HTTPAddr == "" || cfg.MetricsAddr == "" {
+		t.Fatalf("listen addrs must be set, got http=%q metrics=%q", cfg.HTTPAddr, cfg.MetricsAddr)
 	}
 	if cfg.Telemetry.Addr == "" || cfg.Resource.Addr == "" || cfg.Dispatch.Addr == "" {
 		t.Fatal("upstream gRPC addrs must be set")
@@ -100,8 +100,8 @@ func TestRepoYAML_UnmarshalsAndValidates(t *testing.T) {
 	if cfg.ScopeCacheTTL != 30*time.Second || cfg.ScopeCacheMaxAge != 5*time.Minute || cfg.TelemetryStaleAge != 90*time.Second {
 		t.Errorf("cache ttl=%s max=%s stale=%s", cfg.ScopeCacheTTL, cfg.ScopeCacheMaxAge, cfg.TelemetryStaleAge)
 	}
-	if cfg.HTTPAddr != "127.0.0.1:8088" || cfg.GRPCAddr != ":5008" || cfg.MetricsAddr != ":9108" {
-		t.Errorf("listen addrs http=%q grpc=%q metrics=%q", cfg.HTTPAddr, cfg.GRPCAddr, cfg.MetricsAddr)
+	if cfg.HTTPAddr != "127.0.0.1:8088" || cfg.MetricsAddr != ":9108" {
+		t.Errorf("listen addrs http=%q metrics=%q", cfg.HTTPAddr, cfg.MetricsAddr)
 	}
 	if cfg.Database.DBName != "decision" || cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 {
 		t.Errorf("database host=%q port=%d dbname=%q", cfg.Database.Host, cfg.Database.Port, cfg.Database.DBName)
@@ -118,7 +118,14 @@ func TestRepoYAML_UnmarshalsAndValidates(t *testing.T) {
 	if cfg.TrustProxyHeaders {
 		t.Fatal("repo YAML must leave auth.trust-proxy-headers false")
 	}
-	if !cfg.Authz.DenyWritesWhenStale || cfg.Authz.Enabled {
+	if !cfg.Authn.Enabled() {
+		t.Fatal("repo YAML must enable service-side auth.mode")
+	}
+	if !cfg.Authn.ServiceEnabled || cfg.Authn.ClientID != "vpp-decision-svc" {
+		t.Fatalf("repo YAML must configure the outbound service credentials, got enabled=%v client=%q",
+			cfg.Authn.ServiceEnabled, cfg.Authn.ClientID)
+	}
+	if !cfg.Authz.DenyWritesWhenStale || !cfg.Authz.Enabled {
 		t.Fatalf("authz enabled=%v denyWrites=%v", cfg.Authz.Enabled, cfg.Authz.DenyWritesWhenStale)
 	}
 }

@@ -1,0 +1,53 @@
+package config
+
+import (
+	"testing"
+
+	"github.com/mushroomyuan/vpp-backend/gateway/options"
+	"github.com/spf13/viper"
+)
+
+func TestLoadAuthConfig(t *testing.T) {
+	v := viper.New()
+	v.SetConfigFile("../../../config/gateway.yaml")
+	if err := v.ReadInConfig(); err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	opts := options.NewOptions()
+	if err := v.Unmarshal(opts); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	cfg := CreateFromOptions(opts)
+
+	if cfg.Authn.Mode != "observe" {
+		t.Fatalf("mode=%q", cfg.Authn.Mode)
+	}
+	if !cfg.Authn.JWTEnabled {
+		t.Fatal("JWTEnabled should be true")
+	}
+	if !cfg.Authn.ServiceEnabled {
+		t.Fatal("ServiceEnabled should be true (gateway is an outbound caller)")
+	}
+	if cfg.Authn.ClientID != "vpp-gateway-svc" {
+		t.Fatalf("client-id=%q", cfg.Authn.ClientID)
+	}
+	if cfg.Authn.Scope != "internal" {
+		t.Fatalf("scope=%q", cfg.Authn.Scope)
+	}
+	if len(cfg.Authn.Rules) != 1 {
+		t.Fatalf("rules=%d", len(cfg.Authn.Rules))
+	}
+	rule := cfg.Authn.Rules["/gatewaypb.GatewayService/ExecuteCommand"]
+	if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-dispatch-svc" || rule.Enforce {
+		t.Fatalf("ExecuteCommand rule=%+v", rule)
+	}
+	if !cfg.Authn.ExternalEnabled {
+		t.Fatal("ExternalEnabled should be true (gateway verifies EMS ingest API keys)")
+	}
+	if cfg.Authn.ExternalKeys["vpp-dev-simulator-key"] != "vpp-simulator" {
+		t.Fatalf("external keys=%v", cfg.Authn.ExternalKeys)
+	}
+	if !cfg.Authz.Enabled {
+		t.Fatal("Authz should be enabled when auth.mode=observe")
+	}
+}

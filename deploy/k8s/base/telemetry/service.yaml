@@ -16,3 +16,7 @@ spec:
       port: 5003
       targetPort: grpc
       nodePort: 30003
+    - name: http
+      port: 8090
+      targetPort: http
+      nodePort: 30004

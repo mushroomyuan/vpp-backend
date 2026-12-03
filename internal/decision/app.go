@@ -30,7 +30,7 @@ func NewApp(basename string) *App {
 		Use:   basename,
 		Short: "VPP Decision Service",
 		Long: `VPP Decision Service owns policy, objective, and plan execution.
-This process serves /healthz, /metrics, and the policy API over gRPC and HTTP.
+This process serves /healthz, /metrics, and the policy API over HTTP.
 The decision loop reads enabled policies, persists a plan, and the execution
 loop submits one Dispatch task per due step.`,
 		SilenceUsage:  true,

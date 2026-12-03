@@ -5,15 +5,34 @@ tracing:
 telemetry:
   service-name: telemetry
   grpc-addr: 127.0.0.1:5003
+  http-addr: 127.0.0.1:8090
   metrics-addr: 127.0.0.1:9103
   # Empty: skip Consul. Discovery is YAML / K8s Service DNS.
   consul-addr: ""
 
-  # When true: require x-userinfo + Casbin on read RPCs (AUTHZ C10c).
-  # IngestTelemetry stays machine-auth (gateway→telemetry) and skips user PEP.
-  # When false: auth bypass for local direct :5003 debugging.
+  # Reads are exposed over HTTP (user JWT) and gRPC (service token);
+  # IngestTelemetry is gRPC-only (machine).
   auth:
     trust-proxy-headers: false
+    mode: observe
+    jwt:
+      issuer: http://host.docker.internal:8000
+      audience: vpp-resource-dev-client
+      jwks-url: http://127.0.0.1:8000/.well-known/jwks
+      jwks-refresh: 15m
+      clock-skew: 30s
+    rpc-allowlist:
+      - method: /telemetrypb.TelemetryService/IngestTelemetry
+        callers: [vpp-gateway-svc]
+        enforce: false   # gateway now sends tokens; flip once observed clean
+      - method: /telemetrypb.TelemetryService/GetSnapshots
+        callers: [vpp-decision-svc]
+        enforce: false   # decision now sends tokens; flip once observed clean
+      - method: /telemetrypb.TelemetryService/QueryAggregation
+        # forecast has no Casdoor client yet, so it still calls anonymously:
+        # this pair cannot be enforced until forecast ships service tokens.
+        callers: [vpp-forecast-svc]
+        enforce: false
     authz:
       casdoor-url: http://127.0.0.1:8000
       casdoor-organization: built-in

@@ -14,6 +14,7 @@ import (
 	gatewaypb "github.com/mushroomyuan/vpp-backend/api/gateway/proto/gen"
 	appport "github.com/mushroomyuan/vpp-backend/dispatch/application/port"
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain/model"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
@@ -30,6 +31,9 @@ type Config struct {
 	// Timeout bounds outbound ExecuteCommand calls that don't already carry
 	// a context deadline. 0 disables (no timeout added).
 	Timeout time.Duration
+	// TokenProvider injects a service bearer token on outbound calls.
+	// nil leaves calls anonymous (local debugging only).
+	TokenProvider token.Provider
 	// Breaker short-circuits ExecuteCommand once too many failures accumulate.
 	// nil disables (no circuit breaking). See platform/resilience.NewBreaker.
 	Breaker *gobreaker.CircuitBreaker[any]
@@ -51,6 +55,9 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("gateway_grpc: addr is required")
 	}
 	var interceptors []grpc.UnaryClientInterceptor
+	if cfg.TokenProvider != nil {
+		interceptors = append(interceptors, token.ServiceTokenUnaryClientInterceptor(cfg.TokenProvider))
+	}
 	if cfg.Timeout > 0 {
 		interceptors = append(interceptors, resilience.UnaryClientTimeoutInterceptor(cfg.Timeout))
 	}

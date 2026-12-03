@@ -9,9 +9,12 @@ import (
 	googlegrpc "google.golang.org/grpc"
 
 	resourcepb "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
+	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 	grpcpkg "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/grpc"
@@ -69,6 +72,38 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	}
 	logrus.Infof("metrics server listening on %s", cfg.MetricsAddr)
 
+	// ── authentication (service-side JWT verify + east-west service token) ────
+	authnMetrics := authn.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	var userVerifier, serviceVerifier *jwt.Verifier
+	if cfg.Authn.JWTEnabled {
+		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			Audience:    cfg.Authn.Audience,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init user jwt verifier: %w", err)
+		}
+		serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init service jwt verifier: %w", err)
+		}
+	}
+
 	// ── infrastructure layer ──────────────────────────────────────────────────
 	pg := postgres.NewPostgres(dbCfg)
 
@@ -124,7 +159,18 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	// ── gRPC service implementation ───────────────────────────────────────────
 	resourceSvc := grpcpkg.NewServer(app)
 
-	grpcSrv := platformserver.NewGRPCServer()
+	var serviceResolver grpcauth.ServiceIdentityResolver
+	if serviceVerifier != nil {
+		serviceResolver = grpcauth.NewJWTServiceResolver(serviceVerifier)
+	}
+	grpcSrv := platformserver.NewGRPCServer(
+		grpcauth.ServiceAuthUnaryServerInterceptor(grpcauth.ServiceConfig{
+			Mode:     cfg.Authn.Mode,
+			Resolver: serviceResolver,
+			Rules:    cfg.Authn.Rules,
+			Metrics:  authnMetrics,
+		}),
+	)
 	resourcepb.RegisterResourceServiceServer(grpcSrv, resourceSvc)
 
 	// ── HTTP layer (gin + grpc-gateway in-process) ────────────────────────────
@@ -146,7 +192,9 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	}
 
 	ginEngine.Use(httpgateway.AuthMiddleware(httpgateway.AuthConfig{
+		Mode:              cfg.Authn.Mode,
 		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		Verifier:          userVerifier,
 	}, casdoor.ParseUserinfo, permissionChecker))
 
 	if err := httpgateway.MountGateway(context.Background(), ginEngine, resourceSvc); err != nil {

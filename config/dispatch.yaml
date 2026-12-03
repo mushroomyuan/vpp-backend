@@ -5,6 +5,7 @@ tracing:
 dispatch:
   service-name: dispatch
   grpc-addr: 127.0.0.1:5006
+  http-addr: 127.0.0.1:8089
   metrics-addr: 127.0.0.1:9105
   # Empty: skip Consul. Discovery is YAML / K8s Service DNS.
   consul-addr: ""
@@ -12,10 +13,36 @@ dispatch:
   default-command-timeout: 30s
   default-max-retries: 3
 
-  # When true: require x-userinfo metadata + local Casbin PDP (AUTHZ C10a).
-  # When false: auth bypass for local direct :5006 debugging.
+  # Reads are exposed over HTTP (user JWT) and gRPC (service token).
+  # SubmitTask/CancelTask stay gRPC-only (decision).
   auth:
     trust-proxy-headers: false
+    mode: observe
+    jwt:
+      issuer: http://host.docker.internal:8000
+      audience: vpp-resource-dev-client
+      jwks-url: http://127.0.0.1:8000/.well-known/jwks
+      jwks-refresh: 15m
+      clock-skew: 30s
+    # Outbound client_credentials source: dispatch calls gateway ExecuteCommand.
+    service:
+      token-url: http://127.0.0.1:8000/api/login/oauth/access_token
+      client-id: vpp-dispatch-svc
+      client-secret: vpp-dispatch-svc-secret
+      scope: internal
+      refresh-margin: 30s
+    # All three gRPC methods are called only by decision, which now sends
+    # service tokens; flip these to enforce once observed clean.
+    rpc-allowlist:
+      - method: /dispatchpb.DispatchService/SubmitTask
+        callers: [vpp-decision-svc]
+        enforce: false
+      - method: /dispatchpb.DispatchService/CancelTask
+        callers: [vpp-decision-svc]
+        enforce: false
+      - method: /dispatchpb.DispatchService/GetTask
+        callers: [vpp-decision-svc]
+        enforce: false
     authz:
       casdoor-url: http://127.0.0.1:8000
       casdoor-organization: built-in

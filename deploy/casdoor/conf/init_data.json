@@ -208,6 +208,181 @@
       "refreshExpireInHours": 168,
       "failedSigninLimit": 20,
       "failedSigninFrozenTime": 15
+    },
+    {
+      "owner": "admin",
+      "name": "vpp-resource-svc",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Resource Service Client",
+      "logo": "",
+      "homepageUrl": "",
+      "description": "East-west client_credentials identity for resource.",
+      "organization": "default",
+      "cert": "cert-vpp",
+      "enablePassword": false,
+      "enableSignUp": false,
+      "disableSignin": false,
+      "clientId": "vpp-resource-svc",
+      "clientSecret": "vpp-resource-svc-secret",
+      "providers": [],
+      "signinMethods": [],
+      "signupItems": [],
+      "grantTypes": [
+        "client_credentials"
+      ],
+      "redirectUris": [],
+      "tokenFormat": "JWT-Custom",
+      "tokenFields": [
+        "Owner",
+        "Name",
+        "Id",
+        "IsAdmin",
+        "Roles"
+      ],
+      "expireInHours": 24,
+      "refreshExpireInHours": 168,
+      "failedSigninLimit": 20,
+      "failedSigninFrozenTime": 15
+    },
+    {
+      "owner": "admin",
+      "name": "vpp-gateway-svc",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Gateway Service Client",
+      "logo": "",
+      "homepageUrl": "",
+      "description": "East-west client_credentials identity for gateway.",
+      "organization": "default",
+      "cert": "cert-vpp",
+      "enablePassword": false,
+      "enableSignUp": false,
+      "disableSignin": false,
+      "clientId": "vpp-gateway-svc",
+      "clientSecret": "vpp-gateway-svc-secret",
+      "providers": [],
+      "signinMethods": [],
+      "signupItems": [],
+      "grantTypes": [
+        "client_credentials"
+      ],
+      "redirectUris": [],
+      "tokenFormat": "JWT-Custom",
+      "tokenFields": [
+        "Owner",
+        "Name",
+        "Id",
+        "IsAdmin",
+        "Roles"
+      ],
+      "expireInHours": 24,
+      "refreshExpireInHours": 168,
+      "failedSigninLimit": 20,
+      "failedSigninFrozenTime": 15
+    },
+    {
+      "owner": "admin",
+      "name": "vpp-telemetry-svc",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Telemetry Service Client",
+      "logo": "",
+      "homepageUrl": "",
+      "description": "East-west client_credentials identity for telemetry.",
+      "organization": "default",
+      "cert": "cert-vpp",
+      "enablePassword": false,
+      "enableSignUp": false,
+      "disableSignin": false,
+      "clientId": "vpp-telemetry-svc",
+      "clientSecret": "vpp-telemetry-svc-secret",
+      "providers": [],
+      "signinMethods": [],
+      "signupItems": [],
+      "grantTypes": [
+        "client_credentials"
+      ],
+      "redirectUris": [],
+      "tokenFormat": "JWT-Custom",
+      "tokenFields": [
+        "Owner",
+        "Name",
+        "Id",
+        "IsAdmin",
+        "Roles"
+      ],
+      "expireInHours": 24,
+      "refreshExpireInHours": 168,
+      "failedSigninLimit": 20,
+      "failedSigninFrozenTime": 15
+    },
+    {
+      "owner": "admin",
+      "name": "vpp-dispatch-svc",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Dispatch Service Client",
+      "logo": "",
+      "homepageUrl": "",
+      "description": "East-west client_credentials identity for dispatch.",
+      "organization": "default",
+      "cert": "cert-vpp",
+      "enablePassword": false,
+      "enableSignUp": false,
+      "disableSignin": false,
+      "clientId": "vpp-dispatch-svc",
+      "clientSecret": "vpp-dispatch-svc-secret",
+      "providers": [],
+      "signinMethods": [],
+      "signupItems": [],
+      "grantTypes": [
+        "client_credentials"
+      ],
+      "redirectUris": [],
+      "tokenFormat": "JWT-Custom",
+      "tokenFields": [
+        "Owner",
+        "Name",
+        "Id",
+        "IsAdmin",
+        "Roles"
+      ],
+      "expireInHours": 24,
+      "refreshExpireInHours": 168,
+      "failedSigninLimit": 20,
+      "failedSigninFrozenTime": 15
+    },
+    {
+      "owner": "admin",
+      "name": "vpp-decision-svc",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Decision Service Client",
+      "logo": "",
+      "homepageUrl": "",
+      "description": "East-west client_credentials identity for decision.",
+      "organization": "default",
+      "cert": "cert-vpp",
+      "enablePassword": false,
+      "enableSignUp": false,
+      "disableSignin": false,
+      "clientId": "vpp-decision-svc",
+      "clientSecret": "vpp-decision-svc-secret",
+      "providers": [],
+      "signinMethods": [],
+      "signupItems": [],
+      "grantTypes": [
+        "client_credentials"
+      ],
+      "redirectUris": [],
+      "tokenFormat": "JWT-Custom",
+      "tokenFields": [
+        "Owner",
+        "Name",
+        "Id",
+        "IsAdmin",
+        "Roles"
+      ],
+      "expireInHours": 24,
+      "refreshExpireInHours": 168,
+      "failedSigninLimit": 20,
+      "failedSigninFrozenTime": 15
     }
   ],
   "users": [
@@ -615,6 +790,94 @@
       ],
       "actions": [
         "read"
+      ],
+      "effect": "Allow",
+      "isEnabled": true,
+      "submitter": "admin",
+      "approver": "admin",
+      "approveTime": "2026-01-01T00:00:00Z",
+      "state": "Approved"
+    },
+    {
+      "owner": "default",
+      "name": "vpp-alarm-read",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Alarm Read",
+      "description": "viewer/operator/admin: list and read alarms",
+      "users": [],
+      "groups": [],
+      "roles": [
+        "default/viewer",
+        "default/operator",
+        "default/admin"
+      ],
+      "domains": [],
+      "model": "default/vpp-rbac",
+      "adapter": "",
+      "resourceType": "Custom",
+      "resources": [
+        "alarm:alerts"
+      ],
+      "actions": [
+        "read"
+      ],
+      "effect": "Allow",
+      "isEnabled": true,
+      "submitter": "admin",
+      "approver": "admin",
+      "approveTime": "2026-01-01T00:00:00Z",
+      "state": "Approved"
+    },
+    {
+      "owner": "default",
+      "name": "vpp-alarm-ack",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Alarm Ack",
+      "description": "operator/admin: acknowledge alarms",
+      "users": [],
+      "groups": [],
+      "roles": [
+        "default/operator",
+        "default/admin"
+      ],
+      "domains": [],
+      "model": "default/vpp-rbac",
+      "adapter": "",
+      "resourceType": "Custom",
+      "resources": [
+        "alarm:alerts"
+      ],
+      "actions": [
+        "ack"
+      ],
+      "effect": "Allow",
+      "isEnabled": true,
+      "submitter": "admin",
+      "approver": "admin",
+      "approveTime": "2026-01-01T00:00:00Z",
+      "state": "Approved"
+    },
+    {
+      "owner": "default",
+      "name": "vpp-alarm-close",
+      "createdTime": "2026-01-01T00:00:00Z",
+      "displayName": "VPP Alarm Close",
+      "description": "operator/admin: close alarms",
+      "users": [],
+      "groups": [],
+      "roles": [
+        "default/operator",
+        "default/admin"
+      ],
+      "domains": [],
+      "model": "default/vpp-rbac",
+      "adapter": "",
+      "resourceType": "Custom",
+      "resources": [
+        "alarm:alerts"
+      ],
+      "actions": [
+        "close"
       ],
       "effect": "Allow",
       "isEnabled": true,

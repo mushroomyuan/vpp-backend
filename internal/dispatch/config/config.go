@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/dispatch/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	"github.com/sony/gobreaker/v2"
@@ -13,6 +14,7 @@ import (
 // Config is the application-level configuration passed through the wiring layer.
 type Config struct {
 	GRPCAddr    string
+	HTTPAddr    string
 	MetricsAddr string
 	ServiceName string
 	ConsulAddr  string
@@ -33,6 +35,9 @@ type Config struct {
 	DefaultMaxRetries     int
 
 	TrustProxyHeaders bool
+	// Authn wires service-side user JWT verification and the east-west
+	// caller allowlist; resolved from the shared options shape by authn.Resolve.
+	Authn authn.Resolved
 	// Authz wires platform/authz (C10a); resolved from the shared options
 	// shape by authz.Resolve with control-class defaults (tight tiers, deny
 	// writes when stale).
@@ -59,8 +64,17 @@ type RateLimitConfig struct {
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Dispatch.Auth
 
+	authnResolved := authn.Resolve(authn.Options{
+		Mode:         a.Mode,
+		JWT:          a.JWT,
+		Service:      a.Service,
+		RPCAllowlist: a.RPCAllowlist,
+	})
+	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
+
 	return &Config{
 		GRPCAddr:              opts.Dispatch.GRPCAddr,
+		HTTPAddr:              opts.Dispatch.HTTPAddr,
 		MetricsAddr:           opts.Dispatch.MetricsAddr,
 		ServiceName:           opts.Dispatch.ServiceName,
 		ConsulAddr:            opts.Dispatch.ConsulAddr,
@@ -79,8 +93,9 @@ func CreateFromOptions(opts *options.Options) *Config {
 			GroupID:       opts.Kafka.GroupID,
 		},
 		TrustProxyHeaders: a.TrustProxyHeaders,
+		Authn:             authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:          a.TrustProxyHeaders,
+			TrustProxyHeaders:          authEnabled,
 			ServiceName:                opts.Dispatch.ServiceName,
 			DefaultHealthyAfter:        time.Minute,
 			DefaultStaleAfter:          5 * time.Minute,

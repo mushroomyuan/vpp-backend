@@ -13,6 +13,7 @@ import (
 	telemetrypb "github.com/mushroomyuan/vpp-backend/api/telemetry/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/model"
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/port"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
@@ -32,6 +33,9 @@ type Config struct {
 	// accumulate. nil disables (no circuit breaking). See
 	// platform/resilience.NewBreaker.
 	Breaker *gobreaker.CircuitBreaker[any]
+	// TokenProvider injects a service bearer token on outbound calls.
+	// nil disables injection.
+	TokenProvider token.Provider
 }
 
 // TelemetryGRPCClient implements port.TelemetryClient by forwarding to the
@@ -52,6 +56,9 @@ func NewTelemetryGRPCClient(cfg Config) (*TelemetryGRPCClient, error) {
 		return nil, fmt.Errorf("telemetry_grpc: addr is required")
 	}
 	var interceptors []grpc.UnaryClientInterceptor
+	if cfg.TokenProvider != nil {
+		interceptors = append(interceptors, token.ServiceTokenUnaryClientInterceptor(cfg.TokenProvider))
+	}
 	if cfg.Timeout > 0 {
 		interceptors = append(interceptors, resilience.UnaryClientTimeoutInterceptor(cfg.Timeout))
 	}

@@ -4,6 +4,8 @@ metadata:
   name: gateway-config
 data:
   GATEWAY_AUTH_AUTHZ_CASDOOR_URL: http://host.docker.internal:8000
+  GATEWAY_AUTH_JWT_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
+  GATEWAY_AUTH_SERVICE_TOKEN_URL: http://host.docker.internal:8000/api/login/oauth/access_token
   GATEWAY_AUTH_AUTHZ_SNAPSHOT_PATH: /tmp/gateway-authz-snapshot.json
   TELEMETRY_GRPC_ADDR: telemetry.vpp.svc.cluster.local:5003
   RESOURCE_GRPC_ADDR: resource.vpp.svc.cluster.local:5002

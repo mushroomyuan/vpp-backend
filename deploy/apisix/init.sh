@@ -5,7 +5,8 @@
 # Phase 1: key-auth + limit-req on /gateway/* (EMS / simulator)
 # Phase 2: openid-connect bearer_only on /resource/* (Casdoor OIDC)
 # Phase 2b / C10b: openid-connect on /gateway/.../mappings* (human-managed mappings)
-# Gate 0: plaintext HTTP/2 :9081 + dispatch/telemetry-read gRPC + openid-connect
+# User reads: dispatch/telemetry over HTTP (+OIDC); control writes stay gRPC-only.
+# Alarm management API (list/read + ack/close) over HTTP (+OIDC).
 #
 # Requires APISIX Admin API (default host :9181 → container :9180).
 # Casdoor should be reachable from the APISIX container at host.docker.internal:8000.
@@ -36,11 +37,15 @@ OIDC_DISCOVERY="${OIDC_DISCOVERY:-http://host.docker.internal:8000/.well-known/o
 #   RESOURCE_UPSTREAM=host.docker.internal:8082 \
 #   DISPATCH_UPSTREAM=host.docker.internal:5006 \
 #   TELEMETRY_UPSTREAM=host.docker.internal:5003 \
+#   ALARM_HTTP_UPSTREAM=host.docker.internal:8087 \
 #   make apisix-init
 GATEWAY_UPSTREAM="${GATEWAY_UPSTREAM:-host.docker.internal:30083}"
 RESOURCE_UPSTREAM="${RESOURCE_UPSTREAM:-host.docker.internal:30082}"
 DISPATCH_UPSTREAM="${DISPATCH_UPSTREAM:-host.docker.internal:30006}"
 TELEMETRY_UPSTREAM="${TELEMETRY_UPSTREAM:-host.docker.internal:30003}"
+DISPATCH_HTTP_UPSTREAM="${DISPATCH_HTTP_UPSTREAM:-host.docker.internal:30005}"
+TELEMETRY_HTTP_UPSTREAM="${TELEMETRY_HTTP_UPSTREAM:-host.docker.internal:30004}"
+ALARM_HTTP_UPSTREAM="${ALARM_HTTP_UPSTREAM:-host.docker.internal:30087}"
 
 if [[ -z "${APISIX_ADMIN_KEY}" && -f "${SCRIPT_DIR}/conf/config.yaml" ]]; then
   APISIX_ADMIN_KEY="$(awk '/key:/{print $2; exit}' "${SCRIPT_DIR}/conf/config.yaml")"
@@ -257,50 +262,74 @@ print(json.dumps({
 PY
 }
 
-put_dispatch_grpc_route() {
-  # Northbound DispatchService via plaintext HTTP/2 :9081.
-  # Relies on openid-connect set_userinfo_header overwrite (no proxy-rewrite remove).
+put_dispatch_route() {
+  # User-facing dispatch read API over HTTP (GetTask). SubmitTask/CancelTask
+  # stay gRPC-only (in-cluster). OIDC forwards the user JWT to the service PEP.
   local plugins body
   plugins="$(put_oidc_plugins_json)"
   body="$(PLUGINS="${plugins}" python3 - <<'PY'
 import json, os
+plugins = json.loads(os.environ["PLUGINS"])
+plugins["proxy-rewrite"] = {"regex_uri": ["^/dispatch/(.*)", "/$1"]}
 doc = {
-  "uri": "/dispatchpb.DispatchService/*",
-  "methods": ["POST", "GET"],
-  "upstream_id": "dispatch-grpc",
-  "plugins": json.loads(os.environ["PLUGINS"]),
+  "uri": "/dispatch/*",
+  "methods": ["GET"],
+  "upstream_id": "dispatch-backend",
+  "plugins": plugins,
 }
 print(json.dumps(doc))
 PY
 )"
-  admin_curl -X PUT "${APISIX_ADMIN_URL}/apisix/admin/routes/dispatch-grpc" -d "${body}"
+  admin_curl -X PUT "${APISIX_ADMIN_URL}/apisix/admin/routes/dispatch-http" -d "${body}"
   echo
-  echo "Route dispatch-grpc: /dispatchpb.DispatchService/* -> dispatch-grpc (OIDC)"
+  echo "Route dispatch-http: /dispatch/* -> dispatch-backend (OIDC, GET only)"
 }
 
-put_telemetry_grpc_read_route() {
-  # User-facing read RPCs only. IngestTelemetry stays machine→:5003 (no OIDC route).
+put_telemetry_route() {
+  # User-facing telemetry read APIs over HTTP. Ingest stays gRPC-only.
   local plugins body
   plugins="$(put_oidc_plugins_json)"
   body="$(PLUGINS="${plugins}" python3 - <<'PY'
 import json, os
+plugins = json.loads(os.environ["PLUGINS"])
+plugins["proxy-rewrite"] = {"regex_uri": ["^/telemetry/(.*)", "/$1"]}
 doc = {
-  "uris": [
-    "/telemetrypb.TelemetryService/QueryTelemetry",
-    "/telemetrypb.TelemetryService/GetSnapshot",
-    "/telemetrypb.TelemetryService/GetFleetSnapshot",
-    "/telemetrypb.TelemetryService/QueryAggregation",
-  ],
-  "methods": ["POST", "GET"],
-  "upstream_id": "telemetry-grpc",
-  "plugins": json.loads(os.environ["PLUGINS"]),
+  "uri": "/telemetry/*",
+  "methods": ["GET"],
+  "upstream_id": "telemetry-backend",
+  "plugins": plugins,
 }
 print(json.dumps(doc))
 PY
 )"
-  admin_curl -X PUT "${APISIX_ADMIN_URL}/apisix/admin/routes/telemetry-grpc-read" -d "${body}"
+  admin_curl -X PUT "${APISIX_ADMIN_URL}/apisix/admin/routes/telemetry-http" -d "${body}"
   echo
-  echo "Route telemetry-grpc-read: TelemetryService read RPCs -> telemetry-grpc (OIDC; Ingest excluded)"
+  echo "Route telemetry-http: /telemetry/* -> telemetry-backend (OIDC, GET only)"
+}
+
+put_alarm_route() {
+  # Alarm management API: reads (GET) plus ack/close (POST). Alarms are
+  # produced by the Kafka ingress, never by HTTP, so there is no write
+  # endpoint other than the two lifecycle actions. OPTIONS keeps browser
+  # preflight reachable (the service PEP skips it too).
+  local plugins body
+  plugins="$(put_oidc_plugins_json)"
+  body="$(PLUGINS="${plugins}" python3 - <<'PY'
+import json, os
+plugins = json.loads(os.environ["PLUGINS"])
+plugins["proxy-rewrite"] = {"regex_uri": ["^/alarm/(.*)", "/$1"]}
+doc = {
+  "uri": "/alarm/*",
+  "methods": ["GET", "POST", "OPTIONS"],
+  "upstream_id": "alarm-backend",
+  "plugins": plugins,
+}
+print(json.dumps(doc))
+PY
+)"
+  admin_curl -X PUT "${APISIX_ADMIN_URL}/apisix/admin/routes/alarm-http" -d "${body}"
+  echo
+  echo "Route alarm-http: /alarm/* -> alarm-backend (OIDC, GET+POST+OPTIONS)"
 }
 
 main() {
@@ -308,24 +337,28 @@ main() {
 
   put_upstream "gateway-backend" "${GATEWAY_UPSTREAM}"
   put_upstream "resource-backend" "${RESOURCE_UPSTREAM}"
-  put_upstream "dispatch-grpc" "${DISPATCH_UPSTREAM}" "grpc"
-  put_upstream "telemetry-grpc" "${TELEMETRY_UPSTREAM}" "grpc"
+  put_upstream "dispatch-backend" "${DISPATCH_HTTP_UPSTREAM}"
+  put_upstream "telemetry-backend" "${TELEMETRY_HTTP_UPSTREAM}"
+  put_upstream "alarm-backend" "${ALARM_HTTP_UPSTREAM}"
 
   put_consumer_key_auth "${SIMULATOR_CONSUMER}" "${SIMULATOR_API_KEY}"
 
   put_gateway_route
   put_gateway_mappings_route
   put_resource_route
-  put_dispatch_grpc_route
-  put_telemetry_grpc_read_route
+  put_dispatch_route
+  put_telemetry_route
+  put_alarm_route
 
-  # Drop Gate 0 temporary route id if it still exists from earlier init.
-  "${CURL[@]}" -s -o /dev/null -w '' \
-    -X DELETE "${APISIX_ADMIN_URL}/apisix/admin/routes/dispatch-grpc-gate0" \
-    -H "X-API-KEY: ${APISIX_ADMIN_KEY}" || true
+  # Remove the old northbound gRPC routes (superseded by HTTP reads).
+  for old in dispatch-grpc telemetry-grpc-read dispatch-grpc-gate0; do
+    "${CURL[@]}" -s -o /dev/null -w '' \
+      -X DELETE "${APISIX_ADMIN_URL}/apisix/admin/routes/${old}" \
+      -H "X-API-KEY: ${APISIX_ADMIN_KEY}" || true
+  done
 
   echo ""
-  echo "Phase 0+1+2(+C10b)+gRPC-OIDC routes installed."
+  echo "Phase 0+1+2(+C10b)+read/alarm HTTP routes installed."
   echo ""
   echo "Smoke test:"
   echo "  # EMS ingest still needs API key (not OIDC)"
@@ -341,8 +374,20 @@ main() {
   echo "  # resource 401 without Bearer"
   echo "  curl --noproxy '*' -s -o /dev/null -w '%{http_code}\\n' \\"
   echo "    http://127.0.0.1:9080/resource/api/tenants/default/sites"
-  echo "  # gRPC GetTask without Bearer (expect reject on :9081)"
-  echo "  grpcurl -plaintext 127.0.0.1:9081 dispatchpb.DispatchService/GetTask"
+  echo "  # dispatch read without Bearer → 401 (OIDC)"
+  echo "  curl --noproxy '*' -s -o /dev/null -w '%{http_code}\\n' \\"
+  echo "    http://127.0.0.1:9080/dispatch/api/tenants/default/tasks/t1"
+  echo "  # telemetry read with Casdoor token"
+  echo "  curl --noproxy '*' -s -o /dev/null -w '%{http_code}\\n' \\"
+  echo "    -H \"Authorization: Bearer \$(make -s casdoor-token)\" \\"
+  echo "    http://127.0.0.1:9080/telemetry/api/tenants/default/snapshots"
+  echo "  # alarm list without Bearer → 401 (OIDC)"
+  echo "  curl --noproxy '*' -s -o /dev/null -w '%{http_code}\\n' \\"
+  echo "    http://127.0.0.1:9080/alarm/api/v1/tenants/default/alarms"
+  echo "  # alarm list with Casdoor token"
+  echo "  curl --noproxy '*' -s -o /dev/null -w '%{http_code}\\n' \\"
+  echo "    -H \"Authorization: Bearer \$(make -s casdoor-token)\" \\"
+  echo "    http://127.0.0.1:9080/alarm/api/v1/tenants/default/alarms"
   echo "  # Gate 0 / gRPC OIDC probe: make apisix-gate0-probe"
 }
 

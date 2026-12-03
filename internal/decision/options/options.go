@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -20,11 +21,21 @@ type Options struct {
 	Auth      AuthOptions     `mapstructure:"auth"`
 }
 
-// AuthOptions configures gRPC identity middleware.
+// AuthOptions configures HTTP identity middleware (service-side user JWT
+// verification) plus the local Casbin PDP.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid x-userinfo when true.
-	// When false, auth is bypassed for local direct debugging.
+	// TrustProxyHeaders requires valid X-Userinfo when true.
+	// When false, auth is bypassed for local direct :8088 debugging.
 	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
+	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	// off falls back to the legacy trust-proxy-headers path.
+	Mode authn.Mode `mapstructure:"mode"`
+	// JWT verifies northbound user tokens.
+	JWT authn.JWTConfig `mapstructure:"jwt"`
+	// Service is the outbound client_credentials source for east-west gRPC
+	// calls (resource, telemetry, dispatch). Empty client-id disables
+	// outbound token injection.
+	Service authn.ServiceConfig `mapstructure:"service"`
 	// The shared YAML shape lives in platform/authz.Options (decision adds
 	// service defaults in config.ResolveParams, not in the YAML schema).
 	Authz authz.Options `mapstructure:"authz"`
@@ -32,7 +43,6 @@ type AuthOptions struct {
 
 type DecisionOptions struct {
 	HTTPAddr    string `mapstructure:"http-addr"`
-	GRPCAddr    string `mapstructure:"grpc-addr"`
 	MetricsAddr string `mapstructure:"metrics-addr"`
 	ServiceName string `mapstructure:"service-name"`
 
@@ -108,7 +118,6 @@ func NewOptions() *Options {
 	return &Options{
 		Decision: DecisionOptions{
 			HTTPAddr:         "127.0.0.1:8088",
-			GRPCAddr:         ":5008",
 			MetricsAddr:      ":9108",
 			ServiceName:      "vpp-decision",
 			DecisionInterval: interval,
@@ -159,9 +168,6 @@ func (o *Options) Validate() []error {
 	var errs []error
 	if o.Decision.HTTPAddr == "" {
 		errs = append(errs, fmt.Errorf("decision.http-addr must not be empty"))
-	}
-	if o.Decision.GRPCAddr == "" {
-		errs = append(errs, fmt.Errorf("decision.grpc-addr must not be empty"))
 	}
 	if o.Decision.MetricsAddr == "" {
 		errs = append(errs, fmt.Errorf("decision.metrics-addr must not be empty"))

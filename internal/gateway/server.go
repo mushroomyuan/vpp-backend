@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 	googlegrpc "google.golang.org/grpc"
@@ -31,9 +32,14 @@ import (
 	"github.com/mushroomyuan/vpp-backend/gateway/config"
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/binding"
 	infrapg "github.com/mushroomyuan/vpp-backend/gateway/infrastructure/persistent/postgres"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
+	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
+	"github.com/mushroomyuan/vpp-backend/platform/middleware/keyauth"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
@@ -74,6 +80,56 @@ func createServer(
 		return nil, fmt.Errorf("start metrics server: %w", err)
 	}
 	logrus.Infof("metrics server listening on %s", cfg.MetricsAddr)
+
+	// ── authentication (service-side JWT verify + east-west service token) ────
+	authnMetrics := authn.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	var userVerifier, serviceVerifier *jwt.Verifier
+	if cfg.Authn.JWTEnabled {
+		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			Audience:    cfg.Authn.Audience,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init user jwt verifier: %w", err)
+		}
+		serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init service jwt verifier: %w", err)
+		}
+	}
+
+	var tokenSrc token.Provider
+	if cfg.Authn.ServiceEnabled {
+		src, srcErr := token.NewSource(token.Config{
+			TokenURL:      cfg.Authn.TokenURL,
+			ClientID:      cfg.Authn.ClientID,
+			ClientSecret:  cfg.Authn.ClientSecret,
+			Scope:         cfg.Authn.Scope,
+			RefreshMargin: cfg.Authn.RefreshMargin,
+		}, authnMetrics)
+		if srcErr != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init service token source: %w", srcErr)
+		}
+		tokenSrc = src
+	}
+	telemetryCfg.TokenProvider = tokenSrc
+	resourceCfg.TokenProvider = tokenSrc
 
 	pg := infrapg.NewPostgres(dbCfg)
 	if sqlDB, err := pg.SQLDb(); err != nil {
@@ -143,7 +199,18 @@ func createServer(
 	)
 
 	gatewaySvc := grpcpkg.NewServer(app)
-	grpcSrv := platformserver.NewGRPCServer()
+	var serviceResolver grpcauth.ServiceIdentityResolver
+	if serviceVerifier != nil {
+		serviceResolver = grpcauth.NewJWTServiceResolver(serviceVerifier)
+	}
+	grpcSrv := platformserver.NewGRPCServer(
+		grpcauth.ServiceAuthUnaryServerInterceptor(grpcauth.ServiceConfig{
+			Mode:     cfg.Authn.Mode,
+			Resolver: serviceResolver,
+			Rules:    cfg.Authn.Rules,
+			Metrics:  authnMetrics,
+		}),
+	)
 	reflection.Register(grpcSrv)
 	gatewaypb.RegisterGatewayServiceServer(grpcSrv, gatewaySvc)
 
@@ -167,10 +234,21 @@ func createServer(
 
 	logger := logrus.NewEntry(logrus.StandardLogger())
 	ginEngine := platformserver.NewGinEngine(cfg.ServiceName, logger)
-	authMW := httppkg.AuthMiddleware(httppkg.AuthConfig{
+	userAuth := httppkg.AuthMiddleware(httppkg.AuthConfig{
+		Mode:              cfg.Authn.Mode,
 		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		Verifier:          userVerifier,
 	}, casdoor.ParseUserinfo, permissionChecker)
-	httppkg.RegisterRoutes(ginEngine, app, authMW)
+
+	var externalAuth gin.HandlerFunc
+	if cfg.Authn.ExternalEnabled {
+		externalAuth = keyauth.Middleware(keyauth.Config{
+			Mode:     cfg.Authn.Mode,
+			Resolver: keyauth.StaticKeys(cfg.Authn.ExternalKeys),
+			Metrics:  authnMetrics,
+		})
+	}
+	httppkg.RegisterRoutes(ginEngine, app, userAuth, externalAuth)
 
 	httpSrv := &http.Server{
 		Addr:    cfg.HTTPAddr,

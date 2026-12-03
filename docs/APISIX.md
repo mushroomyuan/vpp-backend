@@ -186,12 +186,16 @@ services:
 
 ### 6.3 `init.sh` — 路由初始化
 
-通过 Admin API 创建 2 个 upstream + 2 个 route：
+通过 Admin API 创建 6 个 upstream + 6 个 route：
 
-| Route ID | 对外路径 | 剥离前缀后 | Upstream |
-|----------|---------|-----------|----------|
-| `gateway-proxy` | `/gateway/*` | `/*` | `host.docker.internal:30083`（kind NodePort） |
-| `resource-proxy` | `/resource/*` | `/*` | `host.docker.internal:30082`（kind NodePort） |
+| Route ID | 对外路径 | 方法 | 认证 | Upstream |
+|----------|---------|------|------|----------|
+| `gateway-proxy` | `/gateway/*` | 全方法 | key-auth | `host.docker.internal:30083`（kind NodePort） |
+| `gateway-mappings`（priority 100） | `/gateway/api/v1/tenants/*/mappings*` | 全方法 | OIDC | `host.docker.internal:30083` |
+| `resource-proxy` | `/resource/*` | 全方法 | OIDC | `host.docker.internal:30082` |
+| `dispatch-http` | `/dispatch/*` | GET | OIDC | `host.docker.internal:30005`（dispatch HTTP） |
+| `telemetry-http` | `/telemetry/*` | GET | OIDC | `host.docker.internal:30004`（telemetry HTTP） |
+| `alarm-http` | `/alarm/*` | GET / POST / OPTIONS | OIDC | `host.docker.internal:30087`（alarm HTTP） |
 
 `proxy-rewrite` 插件负责剥离前缀：
 

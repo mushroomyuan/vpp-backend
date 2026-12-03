@@ -23,7 +23,28 @@ resource:
   # When false: auth bypass for local direct :8082 debugging (do not trust client-forged headers).
   auth:
     trust-proxy-headers: false
-    # Local Casbin PDP + Casdoor policy sync (AUTHZ C7). Ignored when trust-proxy-headers is false.
+    # Service-side JWT verification + east-west service token.
+    # mode: off (legacy trust-proxy-headers) | observe (verify, never reject) | enforce.
+    mode: observe
+    jwt:
+      # iss claim is Casdoor's configured origin (host.docker.internal), not 127.0.0.1.
+      issuer: http://host.docker.internal:8000
+      # aud = the user-facing OIDC client_id (APISIX openid-connect client).
+      audience: vpp-resource-dev-client
+      jwks-url: http://127.0.0.1:8000/.well-known/jwks
+      jwks-refresh: 15m
+      clock-skew: 30s
+    # resource does not call out (no service.*); inbound gRPC allowlist only.
+    rpc-allowlist:
+      - method: /resourcepb.ResourceService/ListPoints
+        callers: [vpp-gateway-svc]
+        # gateway sends tokens, but the simulator still calls ListPoints
+        # anonymously — add its identity before enforcing.
+        enforce: false
+      - method: /resourcepb.ResourceService/ResolveScope
+        callers: [vpp-decision-svc]
+        enforce: false   # decision now sends tokens; flip once observed clean
+    # Local Casbin PDP + Casdoor policy sync (AUTHZ C7).
     authz:
       # When trust-proxy-headers is true, Casdoor B1 sync starts automatically.
       casdoor-url: http://127.0.0.1:8000

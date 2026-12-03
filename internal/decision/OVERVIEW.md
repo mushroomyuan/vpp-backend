@@ -1,14 +1,8 @@
 # vpp-decision
 
-> 能力与架构简介。策略 API、决策循环和执行循环的装配见 `server.go` 与 [`config/decision.yaml`](../../config/decision.yaml)。内部流程图见同目录 `decision-2025-08-28-1517.excalidraw`（含同名 PNG 导出）。
-
 ## 服务定位
 
-Decision 是自动决策引擎：周期性评估启用的策略，结合资源目录与遥测状态判断是否触发；触发后把调节目标规划成可执行计划（Plan），经持久化、冷却管理与下发前复验，交给 Dispatch 执行。
-
-它决定"为了目标应如何控制"，不直接下发命令。一条自动策略必须经过 Policy → Objective → Plan → 执行循环；评估不直接产出 Dispatch 命令，人工即时命令也不经本服务。
-
-gRPC `:5008` 提供 Policy CRUD、Enable、Disable。HTTP `:8088` 是同一套 RPC 的 grpc-gateway 与 `/healthz`。不经 APISIX。metrics `:9108`。
+Decision 是自动决策引擎：周期性评估启用的策略，结合资源目录与遥测状态判断是否触发；触发后把调节目标规划成可执行计划（Plan），经持久化、冷却管理与下发前复验，交给 Dispatch 执行。当前只实现储能 SOC 阈值一种业务，但并非soc专用服务，代码层面上，框架与业务是分离的：每个关键节点都定义了按类型分发的接口与注册点，新增业务类型以插件方式接入，减小改动，符合开闭原则。
 
 ## 功能亮点
 

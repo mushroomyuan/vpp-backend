@@ -13,6 +13,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/api/contracts"
 	telemetrypb "github.com/mushroomyuan/vpp-backend/api/telemetry/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
@@ -26,6 +27,9 @@ type Config struct {
 
 	// Timeout bounds calls that do not already carry a deadline. 0 disables it.
 	Timeout time.Duration
+	// TokenProvider injects a service bearer token on outbound calls.
+	// nil leaves calls anonymous (local debugging only).
+	TokenProvider token.Provider
 	// Breaker short-circuits calls after repeated failures. nil disables it.
 	Breaker *gobreaker.CircuitBreaker[any]
 }
@@ -43,7 +47,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.Addr == "" {
 		return nil, fmt.Errorf("telemetry_grpc: addr is required")
 	}
-	conn, err := dial(cfg.Addr, cfg.DialOptions, cfg.Timeout, cfg.Breaker)
+	conn, err := dial(cfg.Addr, cfg.DialOptions, cfg.Timeout, cfg.Breaker, cfg.TokenProvider)
 	if err != nil {
 		return nil, fmt.Errorf("telemetry_grpc: %w", err)
 	}
@@ -136,8 +140,11 @@ func qualityFromProto(q telemetrypb.QualityStatus) port.Quality {
 	}
 }
 
-func dial(addr string, extra []grpc.DialOption, timeout time.Duration, breaker *gobreaker.CircuitBreaker[any]) (*grpc.ClientConn, error) {
+func dial(addr string, extra []grpc.DialOption, timeout time.Duration, breaker *gobreaker.CircuitBreaker[any], tokenProvider token.Provider) (*grpc.ClientConn, error) {
 	var interceptors []grpc.UnaryClientInterceptor
+	if tokenProvider != nil {
+		interceptors = append(interceptors, token.ServiceTokenUnaryClientInterceptor(tokenProvider))
+	}
 	if timeout > 0 {
 		interceptors = append(interceptors, resilience.UnaryClientTimeoutInterceptor(timeout))
 	}

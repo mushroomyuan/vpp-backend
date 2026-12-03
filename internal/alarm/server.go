@@ -20,7 +20,9 @@ import (
 	"github.com/mushroomyuan/vpp-backend/alarm/application"
 	"github.com/mushroomyuan/vpp-backend/alarm/config"
 	alarmmetrics "github.com/mushroomyuan/vpp-backend/alarm/metrics"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
+	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
@@ -54,6 +56,28 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*alarmS
 		return nil, fmt.Errorf("start metrics server: %w", err)
 	}
 	logrus.Infof("metrics server listening on %s", cfg.MetricsAddr)
+
+	// ── authentication (service-side user JWT verification) ──────────────────
+	authnMetrics := authn.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	var userVerifier *jwt.Verifier
+	if cfg.Authn.JWTEnabled {
+		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Issuer:      cfg.Authn.Issuer,
+			Audience:    cfg.Authn.Audience,
+			JWKSURL:     cfg.Authn.JWKSURL,
+			JWKSRefresh: cfg.Authn.JWKSRefresh,
+			ClockSkew:   cfg.Authn.ClockSkew,
+		}, authnMetrics)
+		if err != nil {
+			metricsCancel()
+			return nil, fmt.Errorf("init user jwt verifier: %w", err)
+		}
+	}
 
 	pg := platformpostgres.NewPostgres(dbCfg)
 	if sqlDB, err := pg.SQLDb(); err != nil {
@@ -117,7 +141,9 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*alarmS
 	logger := logrus.NewEntry(logrus.StandardLogger())
 	ginEngine := platformserver.NewGinEngine(cfg.ServiceName, logger)
 	authMW := httppkg.AuthMiddleware(httppkg.AuthConfig{
+		Mode:              cfg.Authn.Mode,
 		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		Verifier:          userVerifier,
 	}, casdoor.ParseUserinfo, permissionChecker)
 	httppkg.RegisterRoutes(ginEngine, app, authMW)
 

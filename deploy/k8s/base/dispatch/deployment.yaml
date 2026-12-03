@@ -26,6 +26,8 @@ spec:
           ports:
             - name: grpc
               containerPort: 5006
+            - name: http
+              containerPort: 8089
           envFrom:
             - configMapRef:
                 name: vpp-infra
@@ -38,6 +40,8 @@ spec:
                   fieldPath: status.podIP
             - name: DISPATCH_GRPC_ADDR
               value: "$(POD_IP):5006"
+            - name: DISPATCH_HTTP_ADDR
+              value: ":8089"
             - name: DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:

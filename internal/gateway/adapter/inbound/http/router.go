@@ -7,17 +7,22 @@ import (
 )
 
 // RegisterRoutes mounts gateway HTTP endpoints.
-// authMiddleware is applied only to mappings routes so EMS telemetry:ingest
-// stays machine-auth (APISIX key-auth) and is not forced through user RBAC.
-func RegisterRoutes(r *gin.Engine, app application.Application, authMiddleware gin.HandlerFunc) {
+// userAuth is applied only to mappings routes (human console → user JWT);
+// externalAuth is applied only to external-system routes (EMS ingest → API key).
+// Each trust domain authenticates with its own PEP.
+func RegisterRoutes(r *gin.Engine, app application.Application, userAuth, externalAuth gin.HandlerFunc) {
 	h := NewHandler(app)
 	v1 := r.Group("/api/v1/tenants/:tenant_id")
 	{
-		v1.POST("/telemetry:ingest", h.IngestTelemetry)
+		external := v1.Group("")
+		if externalAuth != nil {
+			external.Use(externalAuth)
+		}
+		external.POST("/telemetry:ingest", h.IngestTelemetry)
 
 		mappings := v1.Group("")
-		if authMiddleware != nil {
-			mappings.Use(authMiddleware)
+		if userAuth != nil {
+			mappings.Use(userAuth)
 		}
 		mappings.POST("/mappings", h.CreateMapping)
 		mappings.GET("/mappings", h.ListMappings)

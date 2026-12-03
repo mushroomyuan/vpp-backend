@@ -1,14 +1,24 @@
 # AI_CONTEXT — AI 助手的项目上下文笔记
 
 > 用途：跨会话恢复上下文。每次深入探索后**必须更新**本文件，修正错误、补充新知。
-> ⚠️ 当前状态：**初始浅扫版本（2026-10-23）**。以下内容仅基于目录结构、文档和极少代码抽样，
-> 未经逐文件验证，可能不准确。后续每次探索都应核实并修订对应小节。
+> ⚠️ 当前状态：**持续维护中（最近更新 2026-12-01）**。以下内容仅基于目录结构、文档和极少代码抽样，
+> 各小节按段标注的可信度使用（未标注者仍是文档/抽样转述），每次探索都应核实并修订对应小节。
 
 ## 0. 元信息
 
 - 项目根：`\\wsl$\Ubuntu-22.04\home\yfz\project\vpp-backend`（注意：会话默认工作目录可能是其下空的嵌套目录 `vpp-backend\vpp-backend`，操作时用真实项目根的绝对路径）。
-- 项目性质：个人虚拟电厂（VPP）demo，Go 微服务 + 六边形架构，AI 辅助开发，处于"逐服务摸清细节"阶段。
-- 代码规模：internal 共 613 个 .go 文件、约 64,300 行（2026-10-23 统计）。
+- 项目性质：个人主导的 VPP 后端（公司项目的技术预研 + 个人 Go/微服务实践，见 §0.1），Go 微服务 + 六边形架构，AI 辅助开发，处于"逐服务审查代码 + 整理文档"阶段。
+- 代码规模：internal 共 614 个 .go 文件、约 63,000 行（2026-12-01 统计）。
+
+## 0.1 项目背景与目标（2026-12-01 作者补充，可信）
+
+- **真实背景**：公司正在对接一个虚拟电厂项目，但长期停留在概念图/方案演示阶段，尚未落地。作者决定自己搭建一套后端，作为"概念落地"的具体载体。
+- **业务取最大公约数**：因不了解甲方具体业务，只做"任何 VPP 场景大概率都需要"的服务——先 resource，后扩展到 telemetry / dispatch / gateway / decision / alarm / forecast / simulator。
+- **双重目标**：① 实践 Go 技术栈与微服务架构（学习/技术验证）；② 希望未来真正对接业务时框架不做大改，因此预留很多扩展点、多层抽象，追求健壮与成熟。
+- **已知偏差**：不少"超前设计"是在没有真实业务需求时做的；当前阶段正在逐服务审查代码 + 整理文档（见 §5 日志）。
+- **评价口径**：评估本项目应同时看"学习/演示价值"与"未来落地成本"，不能只用生产系统 ROI 衡量；但"取最大公约数 + 预留扩展点"的通用性假设本身是最大风险——真实业务到达时，抽象大概率要按第一个具体场景改写，框架边界（服务拆分、事件契约、鉴权）比领域抽象更可能原样保留。
+
+---
 
 ## 1. 模块清单与规模
 
@@ -26,7 +36,7 @@
 
 ## 2. 全局架构要点（来自 architecture.md / ROADMAP.md，未逐条验证）
 
-- 鉴权：APISIX（基础设施网关）+ Casdoor（IdP/PAP）+ 各服务本地 Casbin（PDP），分级 fail-closed。gRPC 经 APISIX `:9081` Path C OIDC 覆盖 dispatch 全方法 + telemetry 读 RPC。
+- 鉴权：三域三凭据——人走 HTTP 用户 JWT（`ginauth`）、内部服务走 gRPC 服务 token（`scope=internal` + `azp` 白名单，`grpcauth`）、外部系统走 HTTP API key（`keyauth`）。验签已收回服务内（APISIX 只做前置验签 + 路由，不再是安全边界），授权由各服务本地 Casbin 决策，分级 fail-closed，当前全部 `auth.mode: observe`。权威文档：`docs/AUTHN_AUTHZ_ARCHITECTURE.md`。
 - 消息：Kafka 4 topic —— `vpp.resource.events` / `vpp.command.events` / `vpp.dispatch.events` / `vpp.soe.events`（schema v2，canonical metric_id）。
 - 存储：每服务一个 Postgres 库（migrations/ 分目录）；forecast 另用 Redis db=2。
 - 部署：本机 kind；resource/gateway/telemetry/dispatch 走 NodePort 接 APISIX；simulator/alarm/decision/forecast 为 ClusterIP。Consul 已移除，服务发现走 Service DNS。
@@ -118,8 +128,10 @@
 - `docs/DECISION_FOLLOWUPS.md`：Gateway canonical binding / Alarm SOE 专项验收记录。
 - `plans/`：24 份历史方案；`discussion/`：17 份架构讨论记录。
 - `docs/presentation/diagrams/`：excalidraw 架构图（03/04 为 decision 相关，维护中）。
+- 根目录另有 `ARCHITECTURE_PATTERNS.md`、`microservices_framework.md`、`INTERVIEW_DEEP_DIVE.md`、`AUTHN_AUTHZ.md`（叙述版，权威版在 `docs/AUTHN_AUTHZ_ARCHITECTURE.md`），用途与新鲜度待核实。
 
 ## 5. 探索日志
 
 - 2026-10-23：初始浅扫（目录结构 + ROADMAP/architecture/OVERVIEW 文档 + 行数统计），建立本文件。
 - 2026-10-23：精读 decision 核心代码约 3500 行（决策链、执行链、分配器、仓储、装配、配置），重写 §3；扩充 `docs/presentation/diagrams/03-decision.excalidraw`（+40 元素：管理面、关键参数、outbox 状态机）和 `04-decision-modules.excalidraw`（+26 元素：代码组件对照、分配算法、单事务清单），原有元素未动。生成脚本在会话工作目录 `vpp-backend/vpp-backend/extend_diagrams.py`（一次性工具，可删）。
+- 2026-12-01：新建 `docs/AUTHN_AUTHZ_ARCHITECTURE.md`（认证鉴权权威文档：目录、PEP 映射、降级阈值、配置键）；补 §0.1 项目背景；核对 6 个服务的 catalog / PEP / 阈值与配置默认值。

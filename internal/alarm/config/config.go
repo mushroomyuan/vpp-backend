@@ -6,6 +6,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/alarm/domain/model"
 	"github.com/mushroomyuan/vpp-backend/alarm/domain/service"
 	"github.com/mushroomyuan/vpp-backend/alarm/options"
+	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
@@ -22,6 +23,10 @@ type Config struct {
 	Rules service.Rules
 
 	TrustProxyHeaders bool
+	// Authn wires service-side user JWT verification; resolved from the
+	// shared options shape by authn.Resolve. Alarm has no gRPC ingress
+	// (events arrive via Kafka), so there is no east-west allowlist.
+	Authn authn.Resolved
 	// Authz wires platform/authz; resolved from the shared options shape by
 	// authz.Resolve.
 	Authz authz.Resolved
@@ -43,6 +48,12 @@ func CreateFromOptions(opts *options.Options) (*Config, error) {
 		return nil, err
 	}
 
+	authnResolved := authn.Resolve(authn.Options{
+		Mode: a.Mode,
+		JWT:  a.JWT,
+	})
+	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
+
 	return &Config{
 		HTTPAddr:          opts.Alarm.HTTPAddr,
 		MetricsAddr:       opts.Alarm.MetricsAddr,
@@ -58,8 +69,9 @@ func CreateFromOptions(opts *options.Options) (*Config, error) {
 		},
 		Rules:             rules,
 		TrustProxyHeaders: a.TrustProxyHeaders,
+		Authn:             authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   a.TrustProxyHeaders,
+			TrustProxyHeaders:   authEnabled,
 			ServiceName:         opts.Alarm.ServiceName,
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,

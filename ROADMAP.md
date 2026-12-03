@@ -9,7 +9,7 @@
 
 8 个业务服务 + platform 共享库（resource / telemetry / gateway / dispatch / simulator / alarm / **decision** / **forecast**）均可编译、单测通过。前 6 个业务服务 + alarm 已跑通主链路；**decision / forecast 已进 Makefile / CI lint·test / GHCR docker 矩阵 / kind ClusterIP**（无 extraPortMappings）。
 
-**vpp-alarm** 消费 `vpp.dispatch.events`（仅 `task.failed`）与 `vpp.soe.events`（schema v2，canonical `metric_id`），人管面纯 HTTP；APISIX `/alarm/*` 尚未接入。`task.failed` payload 现含 `trigger_type`，只进工单属性展示（dispatch fingerprint 仍是 `v1:`）。SOE fingerprint 已显式升到 `v2:`。
+**vpp-alarm** 消费 `vpp.dispatch.events`（仅 `task.failed`）与 `vpp.soe.events`（schema v2，canonical `metric_id`），人管面纯 HTTP；APISIX `/alarm/`* 尚未接入。`task.failed` payload 现含 `trigger_type`，只进工单属性展示（dispatch fingerprint 仍是 `v1:`）。SOE fingerprint 已显式升到 `v2:`。
 
 **vpp-decision** 内部决策闭环：Policy → Objective → Plan → Dispatch。Resource `ResolveScope`、Telemetry `GetSnapshots`、Postgres 持久化与幂等执行。`ForecastProvider` 仍是 stub。详见 [`internal/decision/OVERVIEW.md`](internal/decision/OVERVIEW.md)。
 
