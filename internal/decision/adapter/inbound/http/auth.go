@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/identity"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/ginauth"
@@ -43,7 +42,7 @@ func resourceOf(path string) string {
 func actionOf(method string) string {
 	switch method {
 	case http.MethodGet, http.MethodHead:
-		return "read"
+		return authz.ActionRead
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 		return "write"
 	default:
@@ -51,16 +50,16 @@ func actionOf(method string) string {
 	}
 }
 
-// AuthMiddleware is the service's user-JWT / legacy-X-Userinfo PEP. It wires
+// AuthMiddleware is the service's user-JWT PEP. It wires
 // the service-specific tenant extractor and catalog into the shared middleware.
-func AuthMiddleware(cfg AuthConfig, parsePrincipal authn.PrincipalParser, checker authz.PermissionChecker) gin.HandlerFunc {
+func AuthMiddleware(cfg AuthConfig, checker authz.PermissionChecker) gin.HandlerFunc {
 	if cfg.TenantID == nil {
 		cfg.TenantID = TenantID
 	}
 	if cfg.Catalog == nil {
 		cfg.Catalog = Catalog
 	}
-	return ginauth.Middleware(cfg, parsePrincipal, checker)
+	return ginauth.Middleware(cfg, checker)
 }
 
 // PrincipalFromGin returns the authenticated principal set by AuthMiddleware.

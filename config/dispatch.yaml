@@ -16,8 +16,8 @@ dispatch:
   # Reads are exposed over HTTP (user JWT) and gRPC (service token).
   # SubmitTask/CancelTask stay gRPC-only (decision).
   auth:
-    trust-proxy-headers: false
-    mode: observe
+    # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
+    mode: enforce
     jwt:
       issuer: http://host.docker.internal:8000
       audience: vpp-resource-dev-client
@@ -25,38 +25,38 @@ dispatch:
       jwks-refresh: 15m
       clock-skew: 30s
     # Outbound client_credentials source: dispatch calls gateway ExecuteCommand.
+    # Casdoor sets aud/azp from this client-id; no scope is requested.
     service:
       token-url: http://127.0.0.1:8000/api/login/oauth/access_token
       client-id: vpp-dispatch-svc
       client-secret: vpp-dispatch-svc-secret
-      scope: internal
       refresh-margin: 30s
-    # All three gRPC methods are called only by decision, which now sends
-    # service tokens; flip these to enforce once observed clean.
+    # All three gRPC methods are called only by decision, which sends service
+    # tokens; enforce rejects callers outside these allowlists.
     rpc-allowlist:
       - method: /dispatchpb.DispatchService/SubmitTask
         callers: [vpp-decision-svc]
-        enforce: false
       - method: /dispatchpb.DispatchService/CancelTask
         callers: [vpp-decision-svc]
-        enforce: false
       - method: /dispatchpb.DispatchService/GetTask
         callers: [vpp-decision-svc]
-        enforce: false
     authz:
-      casdoor-url: http://127.0.0.1:8000
-      casdoor-organization: built-in
-      casdoor-application: app-built-in
-      casdoor-username: admin
-      casdoor-password: "123"
-      owner: default
-      model-filter: default/vpp-rbac
+      casdoor:
+        url: http://127.0.0.1:8000
+        organization: built-in
+        application: app-built-in
+        username: admin
+        password: "123"
+      policy:
+        owner: default
+        model: vpp-rbac
       snapshot-path: ./data/dispatch-authz-snapshot.json
       sync-interval: 30s
       # Control-class thresholds (stricter than resource 5m/30m).
       healthy-after: 1m
       stale-after: 5m
       allow-read-when-invalid: false
+      register-catalog: true
       deny-writes-when-stale: true
 
   # Per-RPC token-bucket rate limiting (see platform/decorator.WithRateLimit).

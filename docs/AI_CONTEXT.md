@@ -36,7 +36,7 @@
 
 ## 2. 全局架构要点（来自 architecture.md / ROADMAP.md，未逐条验证）
 
-- 鉴权：三域三凭据——人走 HTTP 用户 JWT（`ginauth`）、内部服务走 gRPC 服务 token（`scope=internal` + `azp` 白名单，`grpcauth`）、外部系统走 HTTP API key（`keyauth`）。验签已收回服务内（APISIX 只做前置验签 + 路由，不再是安全边界），授权由各服务本地 Casbin 决策，分级 fail-closed，当前全部 `auth.mode: observe`。权威文档：`docs/AUTHN_AUTHZ_ARCHITECTURE.md`。
+- 鉴权：三域三凭据——人走 HTTP 用户 JWT（`ginauth`）、内部服务走 gRPC 服务 token（`aud`=调用方 client_id + `azp` 白名单，`grpcauth`）、外部系统走 HTTP API key（`keyauth`）。验签已收回服务内（APISIX 只做前置验签 + 路由，不再是安全边界），授权由各服务本地 Casbin 决策，分级 fail-closed，默认 `auth.mode: enforce`；本地 `make run-*` 用 `off`。权威文档：`docs/AUTHN_AUTHZ_ARCHITECTURE.md`。
 - 消息：Kafka 4 topic —— `vpp.resource.events` / `vpp.command.events` / `vpp.dispatch.events` / `vpp.soe.events`（schema v2，canonical metric_id）。
 - 存储：每服务一个 Postgres 库（migrations/ 分目录）；forecast 另用 Redis db=2。
 - 部署：本机 kind；resource/gateway/telemetry/dispatch 走 NodePort 接 APISIX；simulator/alarm/decision/forecast 为 ClusterIP。Consul 已移除，服务发现走 Service DNS。
@@ -54,7 +54,7 @@
 
 - gRPC `:5008`：DecisionService 7 个 RPC（Create/Get/List/Update/Delete/Enable/Disable Policy）；HTTP `:8088` 是 grpc-gateway 转发到本机 gRPC + `/healthz`；metrics `:9108`。
 - errgroup 并发运行：gRPC / DecisionLoop / PlanExecutionLoop / HTTP / metrics /（可选）authz syncer / signal handler；30s 优雅退出。
-- **鉴权（修正浅扫时的疑点 1）**：authz 完整装配（authz.Checker + Syncer + Catalog 注册 + Casdoor 客户端），但 gRPC PEP 拦截器仅在 `trust-proxy-headers: true` 时挂载；`config/decision.yaml` 默认 false → 本地调试态无 PEP。不经 APISIX、ClusterIP 是唯一的边界。→ 仍是已知暴露面，但比"完全没有鉴权代码"准确。
+- **鉴权**：decision 的 HTTP 层用 `ginauth` 验用户 JWT（`auth.mode`，仓库默认 `enforce`）；`enforce` 时同时启用本地 Casbin PDP / Casdoor sync。gRPC 端口用于内部调用，不是北向用户入口；旧 `x-userinfo` PEP 已删除。
 - 三个下游 client（resource/telemetry/dispatch）统一 5s 超时 + gobreaker 熔断（5 连败/最少 10 请求/失败率 0.5/开窗 30s，platform/resilience 拦截器）。
 
 ### 3.2 决策链（每 60s 一轮，DecisionLoop → RunDecisionCycle）

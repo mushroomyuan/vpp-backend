@@ -1,6 +1,6 @@
 # 授权联调测试指南（Casdoor ↔ Resource / Dispatch / Gateway / Telemetry）
 
-> 对应阶段：**C5–C10**（含 resource HTTP PEP、dispatch/telemetry gRPC PEP、gateway mappings OIDC）。  
+> 对应阶段：**C5–C10**（resource / gateway HTTP PEP；dispatch / telemetry gRPC 只做服务 token 鉴权）。
 > 架构说明见 [`AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md)；Casdoor 部署见 [`CASDOOR.md`](CASDOOR.md)。
 
 ---
@@ -9,28 +9,28 @@
 
 | 链路 | 谁连 Casdoor | 干什么 | 何时发生 |
 |------|--------------|--------|----------|
-| **A. 认证（OIDC）** | APISIX | 校验 Bearer JWT，注入 `X-Userinfo` | **每个**业务请求 |
+| **A. 认证（OIDC）** | APISIX + 服务 | APISIX 前置验 Bearer；服务侧再自验 `Authorization`（不读 `X-Userinfo`） | **每个**业务请求 |
 | **B. 授权同步（B1）** | 各服务 `Syncer` | session 登录 + `get-permissions`，刷新本地 Casbin | 启动时 + 默认每 **30s** |
 | **C. 目录注册（C9）** | 服务启动 | `add-permission` / `update-permission` upsert 目录条目 | **启动一次**（先于 sync） |
-| **D. dispatch gRPC（C10a）** | 调用方 | metadata `x-userinfo` → 本地 Casbin（`dispatch:tasks`） | **每个**受保护 RPC |
-| **E. gateway mappings（C10b）** | APISIX OIDC | Bearer → `X-Userinfo` → `gateway:mappings` Casbin | mappings HTTP；ingest 仍 key-auth |
-| **F. telemetry gRPC（C10c）** | 调用方 | metadata `x-userinfo` → 只读 Casbin；`IngestTelemetry` 旁路 | 读 RPC；ingest 机机 |
+| **D. dispatch gRPC（C10a，历史）** | 调用方 | 旧 `x-userinfo` → 本地 Casbin；用户 PEP 已删除 | — |
+| **E. gateway mappings（C10b）** | APISIX OIDC + 服务 | APISIX 前置验 Bearer；服务侧再验 JWT → `gateway:mappings` Casbin | mappings HTTP；ingest 仍 key-auth |
+| **F. telemetry gRPC（C10c，历史）** | 调用方 | 旧 `x-userinfo` → 只读 Casbin；用户 PEP 已删除 | — |
 
 要点：
 
 - resource **请求热路径不直连 Casdoor**；只读本地 Enforcer。
 - 在 Casdoor UI 改权限后，要等一次 sync（最多约一个 `sync-interval`）才会反映到服务。
 - 启动日志应出现 `authz catalog registered: added=…`（可在 Casdoor Permissions 看到 `catalog-resource-sites-read` 等；**Roles 默认为空**，不影响现有 `vpp-resource-*` 绑定）。
-- 直连 `:8082` 且 `trust-proxy-headers: false` 时，**整段鉴权旁路**，测不到上述链路。
+- 直连 `:8082` 且 `auth.mode: off` 时，**整段鉴权旁路**，测不到上述链路。
 
 ```text
 客户端
   │  Authorization: Bearer <token>
   ▼
-APISIX :9080 /resource/*     ← 链路 A（OIDC）
-  │  X-Userinfo
+APISIX :9080 /resource/*     ← 链路 A（OIDC 前置验签）
+  │  Authorization: Bearer（透传）
   ▼
-Resource :8082               ← 本地 Casbin（策略来自链路 B）
+Resource :8082               ← 服务自验 JWT + 本地 Casbin（策略来自链路 B）
   │
   ├── 启动 RegisterCatalog ──► Casdoor add/update-permission（链路 C）
   └── Syncer ──定时──► Casdoor :8000 /api/get-permissions
@@ -90,14 +90,15 @@ make casdoor-up && make casdoor-init
 
 ```yaml
 auth:
-  trust-proxy-headers: true   # 必须为 true，否则测不到鉴权 / 同步
+  mode: enforce   # 认证 + 鉴权全开；本地直联可用 off
   authz:
-    casdoor-url: http://127.0.0.1:8000
-    # …其余见该文件；Syncer 使用 built-in admin/123
+    casdoor:
+      url: http://127.0.0.1:8000
+      # …其余见该文件；Syncer 使用 built-in admin/123
 ```
 
 ```bash
-make run-resource
+make run-resource AUTH_MODE=enforce
 ```
 
 期望日志：
@@ -187,13 +188,13 @@ make -s casdoor-token USER=admin DECODE=1
 
 ### 4.3 直连调试（旁路）
 
-保持 `trust-proxy-headers: false`，访问：
+保持 `auth.mode: off`，访问：
 
 ```text
 http://127.0.0.1:8082/api/tenants/...
 ```
 
-**不要**伪造 `X-Userinfo` 当正式鉴权。
+服务不再读取 `X-Userinfo`；调试请用显式 `auth.mode: off`，正式联调请带真实 Bearer。
 
 ---
 
@@ -236,7 +237,7 @@ curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
 ## 7. 最小验收清单
 
 - [ ] `casdoor-init` 通过；UI 可见 `vpp-rbac` 与三条 Permission  
-- [ ] `trust-proxy-headers: true` + `run-resource`；日志有 `policy sync ok`  
+- [ ] `make run-resource AUTH_MODE=enforce`；日志有 `policy sync ok`
 - [ ] §4.1 ①–⑥ 结果符合矩阵  
 - [ ] §5 改 Casdoor 绑定后，不重启代码即可改变 operator 写权限  
 - [ ] （可选）§6 失联 / 冷启动行为符合 fail-closed  
@@ -246,35 +247,17 @@ curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
 
 ---
 
-## 7.5 Dispatch gRPC（C10a）
+## 7.5 Dispatch gRPC（C10a，已废弃）
 
-配置：[`config/dispatch.yaml`](../config/dispatch.yaml) 将 `auth.trust-proxy-headers: true`（默认 false 便于本地旁路）。
+服务侧 gRPC 用户 PEP（`grpcauth.UnaryServerInterceptor`）已随 `trust-proxy-headers` 删除。dispatch 的 gRPC 入站现在只做服务 token 校验（`auth.service.*` + `auth.rpc-allowlist`）；用户面请走 HTTP，由 `ginauth` 验用户 JWT。
 
-控制类阈值：`healthy-after: 1m`、`stale-after: 5m`、`deny-writes-when-stale: true`（stale 时拒绝 `submit`/`cancel`，`read` 仍可走缓存）。
-
-种子角色绑定：`vpp-dispatch-read` / `vpp-dispatch-submit` / `vpp-dispatch-cancel`（重灌 Casdoor 后生效）。
-
-`x-userinfo` 载荷与 APISIX `X-Userinfo` 相同（JSON 或 Base64 JSON）。示例（Base64）：
-
-```bash
-# 构造与 resource 联调相同的 userinfo，放入 metadata
-USERINFO_B64='...'   # {"sub":"...","owner":"default","name":"operator","roles":[{"name":"operator","owner":"default"}]}
-
-grpcurl -plaintext \
-  -H "x-userinfo: ${USERINFO_B64}" \
-  -d '{"TenantID":"default","Name":"demo","TaskType":"control","TriggerType":"manual","Actions":[]}' \
-  127.0.0.1:5006 dispatchpb.DispatchService/SubmitTask
-```
-
-预期：`viewer` → PermissionDenied；`operator`/`admin` → 进入业务（Actions 空可能业务层报错，但鉴权已通过）。
-
-指标：`curl -s http://127.0.0.1:9105/metrics | grep '^authz_'`。
+旧的 `x-userinfo` 联调步骤不再有效。
 
 ---
 
 ## 7.6 Gateway mappings（C10b）
 
-配置：[`config/gateway.yaml`](../config/gateway.yaml) 将 `auth.trust-proxy-headers: true`。
+配置：[`config/gateway.yaml`](../config/gateway.yaml) 保持 `auth.mode: enforce`（mappings 的租户 + RBAC 始终启用；本地直联可用 `off`）。
 
 APISIX（`make apisix-init`）：
 
@@ -301,82 +284,17 @@ curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
 
 ---
 
-## 7.7 Telemetry 只读（C10c）
+## 7.7 Telemetry 只读（C10c，已废弃）
 
-配置：[`config/telemetry.yaml`](../config/telemetry.yaml) 将 `auth.trust-proxy-headers: true`（默认 false 便于本地旁路）。
-
-阈值：`healthy-after: 5m`、`stale-after: 30m`（与 resource 同类管理面）。
-
-| RPC | Catalog | 用户 PEP |
-|-----|---------|----------|
-| `QueryTelemetry` | `telemetry:telemetry` + `read` | 是 |
-| `GetSnapshot` / `GetFleetSnapshot` | `telemetry:snapshots` + `read` | 是 |
-| `QueryAggregation` | `telemetry:aggregation` + `read` | 是 |
-| `IngestTelemetry` | — | **否**（gateway→telemetry 机机） |
-
-种子：`vpp-telemetry-read`（重灌 Casdoor 后生效）。
-
-```bash
-USERINFO_B64='...'   # 同 §7.5；viewer/operator/admin 均可 read
-
-# 无 x-userinfo → Unauthenticated
-grpcurl -plaintext \
-  -d '{"TenantID":"default"}' \
-  127.0.0.1:5003 telemetrypb.TelemetryService/QueryTelemetry
-
-# 有 userinfo → 进入业务（租户需匹配）
-grpcurl -plaintext \
-  -H "x-userinfo: ${USERINFO_B64}" \
-  -d '{"TenantID":"default"}' \
-  127.0.0.1:5003 telemetrypb.TelemetryService/GetFleetSnapshot
-
-# Ingest 不需要 userinfo（机机旁路）
-grpcurl -plaintext \
-  -d '{"TenantID":"default","CUCode":"cu1","Metrics":[]}' \
-  127.0.0.1:5003 telemetrypb.TelemetryService/IngestTelemetry
-```
-
-指标：`curl -s http://127.0.0.1:9103/metrics | grep '^authz_'`。
+telemetry 的 gRPC 用户 PEP 已删除；gRPC 入站只做服务 token 校验。用户读请走 HTTP（`AuthMiddleware` 仍验用户 JWT + 本地 Casbin）。
 
 ---
 
-## 7.8 APISIX gRPC 北向（dispatch + telemetry 读）
+## 7.8 APISIX gRPC 北向（历史）
 
-前提：`make apisix-up && make apisix-init`；`:9081` 为明文 h2c（**仅 localhost**）。
+APISIX 的 gRPC 路由仍可做前置 OIDC，但服务侧不再做用户级 Casbin 判定；不要用它验证用户授权。用户授权请走 HTTP。
 
-| 路由 | Upstream | OIDC |
-|------|----------|------|
-| `/dispatchpb.DispatchService/*` | `:5006` | 是 |
-| `QueryTelemetry` / `GetSnapshot` / `GetFleetSnapshot` / `QueryAggregation` | `:5003` | 是 |
-| `IngestTelemetry` | **不经 APISIX** | 机机直连 `:5003` |
-
-后端 PEP：`make run-dispatch-secured` / `make run-telemetry-secured`（临时把 `trust-proxy-headers` 改成 `true`）。默认 yaml 仍为 `false` 便于直连调试。
-
-```bash
-# 无 Bearer → APISIX 拒绝（grpc-go / grpcurl 常见为 Unauthenticated + HTTP 401 文案）
-grpcurl -plaintext \
-  -d '{"TenantID":"default","TaskID":"x"}' \
-  127.0.0.1:9081 dispatchpb.DispatchService/GetTask
-
-# 合法 token（业务 NotFound 也算鉴权通过）
-grpcurl -plaintext \
-  -H "authorization: Bearer $(make -s casdoor-token USER=admin)" \
-  -d '{"TenantID":"default","TaskID":"missing"}' \
-  127.0.0.1:9081 dispatchpb.DispatchService/GetTask
-
-# 伪造 x-userinfo 不能抬权（viewer + forged admin → PermissionDenied）
-# 见 make apisix-gate0-probe
-
-# telemetry 读
-grpcurl -plaintext \
-  -H "authorization: Bearer $(make -s casdoor-token USER=viewer)" \
-  -d '{"TenantID":"default"}' \
-  127.0.0.1:9081 telemetrypb.TelemetryService/GetFleetSnapshot
-```
-
-完整探针：`make apisix-gate0-probe`（需 secured dispatch）。
-
-**已知**：OIDC 拒无 token 时返回 HTTP 401 + HTML/JSON，不是标准 gRPC status frame；`grpc-go` 仍映射为 `Unauthenticated`，可接受。跨机联调请用 `:9443` TLS，勿明文暴露 Bearer。
+`make apisix-gate0-probe` 仅保留为历史探针，当前服务已无法通过。
 
 ---
 
@@ -384,7 +302,7 @@ grpcurl -plaintext \
 
 | 现象 | 原因 / 处理 |
 |------|-------------|
-| 直连 `:8082` 像没鉴权 | `trust-proxy-headers: false`（预期） |
+| 直连 `:8082` 像没鉴权 | `auth.mode: off`（预期） |
 | 改了 Casdoor 立刻不生效 | 仍在 sync 周期内；等 `policy sync ok` |
 | sync `rules=0` / Permission 空 | 旧库无 C5 种子；按 §2.2 重灌 |
 | APISIX 401，token 看似正确 | discovery/JWKS；`make casdoor-init`，必要时重启 APISIX |
@@ -405,9 +323,9 @@ grpcurl -plaintext \
 | Gateway 配置 | [`config/gateway.yaml`](../config/gateway.yaml) |
 | Telemetry 配置 | [`config/telemetry.yaml`](../config/telemetry.yaml) |
 | Resource PEP + 目录 | `internal/resource/adapter/inbound/http/{auth,catalog}.go` |
-| Dispatch gRPC PEP + 目录 | `internal/dispatch/adapter/inbound/grpc/{catalog,authz_catalog}.go` |
+| Dispatch HTTP PEP + 目录 | `internal/dispatch/adapter/inbound/http/{auth,catalog}.go` |
 | Gateway mappings PEP | `internal/gateway/adapter/inbound/http/{auth,catalog,authz_catalog,router}.go` |
-| Telemetry gRPC PEP + 目录 | `internal/telemetry/adapter/inbound/grpc/{catalog,authz_catalog,auth_bypass}.go` |
-| gRPC 身份拦截器 | `internal/platform/middleware/grpcauth/auth.go` |
+| Telemetry HTTP PEP + 目录 | `internal/telemetry/adapter/inbound/http/{auth,catalog,authz_catalog}.go` |
+| gRPC 服务 token 拦截器 | `internal/platform/middleware/grpcauth/service_auth.go` |
 | 本地 PDP / Syncer | `internal/platform/authz/` |
 | 策略快照（运行时） | `./data/*-authz-snapshot.json` |

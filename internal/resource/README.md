@@ -94,7 +94,7 @@ Query   → ApplyQueryDecorators[tracing + metrics]   → xxxHandler.Handle()
 
 ### 鉴权（北向）
 
-HTTP 入口挂 `AuthMiddleware`：`auth.trust-proxy-headers: true`（APISIX 之后推荐）时要求 `X-Userinfo` 头，做租户解析 + 本地 Casbin PDP 鉴权（策略由 Casdoor B1 同步器拉取，启动时可向 Casdoor 注册权限目录）；`false` 时跳过鉴权，仅供本地直连 `:8082` 调试。`ResolveScope` 等内部接口只暴露 gRPC。
+HTTP 入口挂 `AuthMiddleware`：`auth.mode` 非 `off` 时验 `Authorization: Bearer` 用户 JWT，做租户解析 + 本地 Casbin PDP 鉴权（策略由 Casdoor B1 同步器拉取，启动时可向 Casdoor 注册权限目录）；`off` 时跳过鉴权，仅供本地直连 `:8082` 调试。`ResolveScope` 等内部接口只暴露 gRPC。
 
 ---
 
@@ -126,7 +126,7 @@ Site / Asset / CU 以 `nodes` 为公共行（统一树结构 + 扩展表 `node_i
 | 路径 | 说明 |
 |------|------|
 | `http://127.0.0.1:9080/resource/api/tenants/...` | 需 Casdoor Bearer JWT；APISIX OIDC + 应用内租户/RBAC |
-| 直连 `:8082` | 本地调试；`config/resource.yaml` → `auth.trust-proxy-headers: false` 时跳过鉴权 |
+| 直连 `:8082` | 本地调试；`config/resource.yaml` → `auth.mode: off` 时跳过鉴权 |
 
 详见 [`docs/CASDOOR.md`](../../docs/CASDOOR.md)、[`docs/APISIX.md`](../../docs/APISIX.md) §11.6。
 
@@ -254,7 +254,7 @@ internal/resource/
 |---|---|---|
 | PostgreSQL | 资源树持久化 | `127.0.0.1:5432`，库 `resource` |
 | Kafka | 发布 `vpp.resource.events`（lifecycle 事件） | 配置项 `kafka.brokers` |
-| Casdoor | authz 策略同步 + 权限目录注册（`auth.trust-proxy-headers: true` 时启用） | 配置项 `resource.auth.authz.casdoor-url` |
+| Casdoor | authz 策略同步 + 权限目录注册（`auth.mode != off` 时启用） | 配置项 `resource.auth.authz.casdoor.url` |
 | Consul | 未使用（`consul-addr` 默认空；封装留在 `platform/discovery`） | — |
 | Jaeger / OTEL | 分布式 tracing | 配置项 `tracing.endpoint` |
 | Prometheus | 指标暴露 `/metrics` | `:9091`（代码默认） |

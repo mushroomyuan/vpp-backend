@@ -1,8 +1,6 @@
 package http
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,23 +8,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
-
-func encodeUserinfo(t *testing.T, tenant, role string) string {
-	t.Helper()
-	b, err := json.Marshal(map[string]any{
-		"sub":   "u-" + role,
-		"owner": tenant,
-		"name":  role,
-		"roles": []map[string]string{{"name": role, "owner": tenant}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
 
 func alarmPolicies() []authz.PolicyRule {
 	return []authz.PolicyRule{
@@ -55,10 +38,10 @@ func mustHealthyChecker(t *testing.T) *authz.Checker {
 	return c
 }
 
-func TestAuthMiddleware_BypassWhenTrustFalse(t *testing.T) {
+func TestAuthMiddleware_OffModeBypasses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: false}, nil, nil))
+	r.Use(AuthMiddleware(offConfig(), nil))
 	r.GET("/api/v1/tenants/default/alarms", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -69,10 +52,10 @@ func TestAuthMiddleware_BypassWhenTrustFalse(t *testing.T) {
 	}
 }
 
-func TestAuthMiddleware_RequireUserinfo(t *testing.T) {
+func TestAuthMiddleware_RequireBearer(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/default/alarms", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -86,12 +69,12 @@ func TestAuthMiddleware_RequireUserinfo(t *testing.T) {
 func TestAuthMiddleware_ViewerCannotAck(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.POST("/api/v1/tenants/default/alarms/a1/ack", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/default/alarms/a1/ack", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "viewer"))
+	req.Header.Set("Authorization", bearer("default", "viewer"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
@@ -101,7 +84,7 @@ func TestAuthMiddleware_ViewerCannotAck(t *testing.T) {
 func TestAuthMiddleware_OperatorCanAckAndClose(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.POST("/api/v1/tenants/default/alarms/a1/ack", func(c *gin.Context) { c.Status(http.StatusOK) })
 	r.POST("/api/v1/tenants/default/alarms/a1/close", func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -111,7 +94,7 @@ func TestAuthMiddleware_OperatorCanAckAndClose(t *testing.T) {
 	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, path, nil)
-		req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "operator"))
+		req.Header.Set("Authorization", bearer("default", "operator"))
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s code=%d", path, w.Code)
@@ -122,12 +105,12 @@ func TestAuthMiddleware_OperatorCanAckAndClose(t *testing.T) {
 func TestAuthMiddleware_TenantMismatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/other/alarms", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/other/alarms", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "viewer"))
+	req.Header.Set("Authorization", bearer("default", "viewer"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("code=%d", w.Code)
@@ -137,12 +120,12 @@ func TestAuthMiddleware_TenantMismatch(t *testing.T) {
 func TestAuthMiddleware_ViewerCanRead(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/default/alarms", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/default/alarms", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "viewer"))
+	req.Header.Set("Authorization", bearer("default", "viewer"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("code=%d", w.Code)

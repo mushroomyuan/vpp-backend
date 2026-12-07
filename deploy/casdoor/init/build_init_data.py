@@ -334,7 +334,6 @@ def main() -> int:
                 "grantTypes": [
                     "authorization_code",
                     "password",
-                    "client_credentials",
                     "refresh_token",
                 ],
                 "redirectUris": [

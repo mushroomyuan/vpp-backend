@@ -5,11 +5,10 @@ import (
 	"testing"
 )
 
-func testResolved(enabled, sync, register bool) Resolved {
+func testResolved(enabled, register bool) Resolved {
 	return Resolve(Options{
-		Disabled:               !enabled,
-		DisableRegisterCatalog: !register,
-	}, ResolveParams{TrustProxyHeaders: true, ServiceName: "testsvc"})
+		RegisterCatalog: boolPtr(register),
+	}, ResolveParams{AuthEnabled: enabled})
 }
 
 func testCatalog() Catalog {
@@ -17,13 +16,12 @@ func testCatalog() Catalog {
 		Owner:   "default",
 		Model:   "default/vpp-rbac",
 		Service: "testsvc",
-		Entries: []CatalogEntry{{Object: "resource:sites", Actions: []string{"read"}}},
+		Entries: []CatalogEntry{{Object: "resource:sites", Actions: []string{ActionRead}}},
 	}
 }
 
 func TestWire_CheckerOnly(t *testing.T) {
-	r := testResolved(true, true, false)
-	r.Sync = false // snapshot/safety-net-only mode
+	r := testResolved(false, false)
 	w, err := Wire(r, testCatalog(), "testsvc", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +30,7 @@ func TestWire_CheckerOnly(t *testing.T) {
 		t.Fatal("checker must be built")
 	}
 	if w.Syncer != nil || w.Admin != nil {
-		t.Fatalf("sync=false, register=false: syncer=%v admin=%v", w.Syncer, w.Admin)
+		t.Fatalf("auth disabled: syncer=%v admin=%v", w.Syncer, w.Admin)
 	}
 	if err := w.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -40,7 +38,7 @@ func TestWire_CheckerOnly(t *testing.T) {
 }
 
 func TestWire_WithSync(t *testing.T) {
-	w, err := Wire(testResolved(true, true, true), testCatalog(), "testsvc", nil)
+	w, err := Wire(testResolved(true, true), testCatalog(), "testsvc", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,18 +50,16 @@ func TestWire_WithSync(t *testing.T) {
 	}
 }
 
-func TestWire_RegisterWithoutSync(t *testing.T) {
-	r := testResolved(true, true, true)
-	r.Sync = false // register-only mode
-	w, err := Wire(r, testCatalog(), "testsvc", nil)
+func TestWire_SyncWithRegisterDisabled(t *testing.T) {
+	w, err := Wire(testResolved(true, false), testCatalog(), "testsvc", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.Admin == nil {
-		t.Fatal("register-only mode still needs the Casdoor admin client")
+	if w.Checker == nil || w.Syncer == nil || w.Admin == nil {
+		t.Fatalf("checker=%v syncer=%v admin=%v", w.Checker, w.Syncer, w.Admin)
 	}
-	if w.Syncer != nil {
-		t.Fatal("sync=false must not build a syncer")
+	if w.RegisterCatalog {
+		t.Fatal("register-catalog=false must only clear registration, not the syncer")
 	}
 }
 

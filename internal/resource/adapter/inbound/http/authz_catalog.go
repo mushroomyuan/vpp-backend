@@ -10,11 +10,11 @@ func AuthzCatalog(owner, model string) authz.Catalog {
 		Model:   model,
 		Service: "resource",
 		Entries: []authz.CatalogEntry{
-			{Object: "resource:sites", Actions: []string{"read", "write"}},
-			{Object: "resource:assets", Actions: []string{"read", "write", "delete"}},
-			{Object: "resource:cus", Actions: []string{"read", "write"}},
-			{Object: "resource:points", Actions: []string{"read", "write", "delete"}},
-			{Object: "resource:tree", Actions: []string{"read", "write", "change-lifecycle"}},
+			{Object: "resource:sites", Actions: []string{authz.ActionRead, "write"}},
+			{Object: "resource:assets", Actions: []string{authz.ActionRead, "write", "delete"}},
+			{Object: "resource:cus", Actions: []string{authz.ActionRead, "write"}},
+			{Object: "resource:points", Actions: []string{authz.ActionRead, "write", "delete"}},
+			{Object: "resource:tree", Actions: []string{authz.ActionRead, "write", "change-lifecycle"}},
 		},
 	}
 }

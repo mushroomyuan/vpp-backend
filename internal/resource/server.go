@@ -10,7 +10,6 @@ import (
 
 	resourcepb "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
@@ -58,6 +57,17 @@ type preparedServer struct {
 func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resourceServer, error) {
 	cfg := appCfg
 
+	if err := authn.ValidateResolved(cfg.Authn); err != nil {
+		return nil, err
+	}
+	if err := authz.ValidateResolved(cfg.Authz); err != nil {
+		return nil, err
+	}
+	authz.LogResolved(cfg.Authz)
+	if cfg.Authn.Mode == authn.ModeOff {
+		logrus.Warn("auth.mode=off: authentication and authorization are disabled (dev/test only)")
+	}
+
 	// ── metrics ───────────────────────────────────────────────────────────────
 	// The metrics server owns a dedicated context so it can be shut down
 	// independently and cleanly before the process exits.
@@ -92,15 +102,18 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 			metricsCancel()
 			return nil, fmt.Errorf("init user jwt verifier: %w", err)
 		}
-		serviceVerifier, err = jwt.NewVerifier(jwt.Config{
-			Issuer:      cfg.Authn.Issuer,
-			JWKSURL:     cfg.Authn.JWKSURL,
-			JWKSRefresh: cfg.Authn.JWKSRefresh,
-			ClockSkew:   cfg.Authn.ClockSkew,
-		}, authnMetrics)
-		if err != nil {
-			metricsCancel()
-			return nil, fmt.Errorf("init service jwt verifier: %w", err)
+		if len(cfg.Authn.ServiceAudiences) > 0 {
+			serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+				Issuer:           cfg.Authn.Issuer,
+				JWKSURL:          cfg.Authn.JWKSURL,
+				AllowedAudiences: cfg.Authn.ServiceAudiences,
+				JWKSRefresh:      cfg.Authn.JWKSRefresh,
+				ClockSkew:        cfg.Authn.ClockSkew,
+			}, authnMetrics)
+			if err != nil {
+				metricsCancel()
+				return nil, fmt.Errorf("init service jwt verifier: %w", err)
+			}
 		}
 	}
 
@@ -181,7 +194,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	var authzWiring *authz.Wiring
 	if cfg.Authz.Enabled {
 		wired, err := authz.Wire(cfg.Authz,
-			httpgateway.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
+			httpgateway.AuthzCatalog(cfg.Authz.PolicyOwner, cfg.Authz.ModelID),
 			cfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
@@ -192,10 +205,9 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	}
 
 	ginEngine.Use(httpgateway.AuthMiddleware(httpgateway.AuthConfig{
-		Mode:              cfg.Authn.Mode,
-		TrustProxyHeaders: cfg.TrustProxyHeaders,
-		Verifier:          userVerifier,
-	}, casdoor.ParseUserinfo, permissionChecker))
+		Mode:     cfg.Authn.Mode,
+		Verifier: userVerifier,
+	}, permissionChecker))
 
 	if err := httpgateway.MountGateway(context.Background(), ginEngine, resourceSvc); err != nil {
 		metricsCancel()

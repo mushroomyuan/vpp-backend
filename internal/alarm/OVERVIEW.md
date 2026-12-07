@@ -122,7 +122,7 @@ Alarm **不直连** Gateway / Resource / Simulator。失败告警来自 Dispatch
 | **Gateway / Resource / Simulator** | 不直连；身份仍是共享的 `CUCode` / `tenant_id` |
 | **Decision** | 不直连；自动任务失败经 `task.failed` + `trigger_type` 进属性 |
 | **管理端** | 直连 HTTP `:8087`；v1 不挂 APISIX `/alarm/*` |
-| **Casdoor / Casbin** | 服务内验签用户 JWT（`auth.mode: observe`）+ 本地 PDP；`trust-proxy-headers` 仅用于 off 兼容 |
+| **Casdoor / Casbin** | 服务内验签用户 JWT（`auth.mode: enforce`）+ 本地 PDP；`auth.mode: off` 为本地/测试全旁路 |
 
 ## 当前阶段
 

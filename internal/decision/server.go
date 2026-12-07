@@ -29,7 +29,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/domain/planning"
 	decisionmetrics "github.com/mushroomyuan/vpp-backend/decision/metrics"
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
@@ -64,6 +63,17 @@ var (
 
 func createServer(appCfg *config.Config) (*decisionServer, error) {
 	cfg := appCfg
+
+	if err := authn.ValidateResolved(cfg.Authn); err != nil {
+		return nil, err
+	}
+	if err := authz.ValidateResolved(cfg.Authz); err != nil {
+		return nil, err
+	}
+	authz.LogResolved(cfg.Authz)
+	if cfg.Authn.Mode == authn.ModeOff {
+		logrus.Warn("auth.mode=off: authentication and authorization are disabled (dev/test only)")
+	}
 
 	metricsCtx, metricsCancel := context.WithCancel(context.Background())
 	metricsClient, err := metrics.New(metricsCtx, metrics.Config{
@@ -106,7 +116,6 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 			TokenURL:      cfg.Authn.TokenURL,
 			ClientID:      cfg.Authn.ClientID,
 			ClientSecret:  cfg.Authn.ClientSecret,
-			Scope:         cfg.Authn.Scope,
 			RefreshMargin: cfg.Authn.RefreshMargin,
 		}, authnMetrics)
 		if srcErr != nil {
@@ -214,7 +223,7 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	)
 	if cfg.Authz.Enabled {
 		wired, err := authz.Wire(cfg.Authz,
-			httpgw.AuthzCatalog(cfg.Authz.Owner, cfg.Authz.ModelFilter),
+			httpgw.AuthzCatalog(cfg.Authz.PolicyOwner, cfg.Authz.ModelID),
 			cfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
@@ -230,10 +239,9 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	logger := logrus.NewEntry(logrus.StandardLogger())
 	ginEngine := platformserver.NewGinEngine(cfg.ServiceName, logger)
 	ginEngine.Use(httpgw.AuthMiddleware(httpgw.AuthConfig{
-		Mode:              cfg.Authn.Mode,
-		TrustProxyHeaders: cfg.TrustProxyHeaders,
-		Verifier:          userVerifier,
-	}, casdoor.ParseUserinfo, permissionChecker))
+		Mode:     cfg.Authn.Mode,
+		Verifier: userVerifier,
+	}, permissionChecker))
 
 	gwCtx, gwCancel := context.WithCancel(context.Background())
 	if err := httpgw.Mount(gwCtx, ginEngine, decisionSvc); err != nil {

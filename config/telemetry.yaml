@@ -13,8 +13,8 @@ telemetry:
   # Reads are exposed over HTTP (user JWT) and gRPC (service token);
   # IngestTelemetry is gRPC-only (machine).
   auth:
-    trust-proxy-headers: false
-    mode: observe
+    # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
+    mode: enforce
     jwt:
       issuer: http://host.docker.internal:8000
       audience: vpp-resource-dev-client
@@ -24,28 +24,28 @@ telemetry:
     rpc-allowlist:
       - method: /telemetrypb.TelemetryService/IngestTelemetry
         callers: [vpp-gateway-svc]
-        enforce: false   # gateway now sends tokens; flip once observed clean
       - method: /telemetrypb.TelemetryService/GetSnapshots
         callers: [vpp-decision-svc]
-        enforce: false   # decision now sends tokens; flip once observed clean
       - method: /telemetrypb.TelemetryService/QueryAggregation
-        # forecast has no Casdoor client yet, so it still calls anonymously:
-        # this pair cannot be enforced until forecast ships service tokens.
+        # forecast must send a service token before this method can run under
+        # enforce; that migration is a rollout prerequisite.
         callers: [vpp-forecast-svc]
-        enforce: false
     authz:
-      casdoor-url: http://127.0.0.1:8000
-      casdoor-organization: built-in
-      casdoor-application: app-built-in
-      casdoor-username: admin
-      casdoor-password: "123"
-      owner: default
-      model-filter: default/vpp-rbac
+      casdoor:
+        url: http://127.0.0.1:8000
+        organization: built-in
+        application: app-built-in
+        username: admin
+        password: "123"
+      policy:
+        owner: default
+        model: vpp-rbac
       snapshot-path: ./data/telemetry-authz-snapshot.json
       sync-interval: 30s
       healthy-after: 5m
       stale-after: 30m
       allow-read-when-invalid: false
+      register-catalog: true
 
   # Per-RPC token-bucket rate limiting (see platform/decorator.WithRateLimit).
   # Disabled by default — purely additive, opt in per RPC when needed

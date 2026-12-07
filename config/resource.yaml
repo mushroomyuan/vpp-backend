@@ -19,13 +19,10 @@ resource:
   outbox-poll-interval: 1s
   outbox-batch-size: 100
 
-  # When true (recommended behind APISIX): require X-Userinfo, enforce tenant + authz.
-  # When false: auth bypass for local direct :8082 debugging (do not trust client-forged headers).
+  # Service-side JWT verification + east-west service token.
   auth:
-    trust-proxy-headers: false
-    # Service-side JWT verification + east-west service token.
-    # mode: off (legacy trust-proxy-headers) | observe (verify, never reject) | enforce.
-    mode: observe
+    # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
+    mode: enforce
     jwt:
       # iss claim is Casdoor's configured origin (host.docker.internal), not 127.0.0.1.
       issuer: http://host.docker.internal:8000
@@ -38,29 +35,30 @@ resource:
     rpc-allowlist:
       - method: /resourcepb.ResourceService/ListPoints
         callers: [vpp-gateway-svc]
-        # gateway sends tokens, but the simulator still calls ListPoints
-        # anonymously — add its identity before enforcing.
-        enforce: false
+        # simulator must send a service token before this method can run
+        # under enforce; that migration is a rollout prerequisite.
       - method: /resourcepb.ResourceService/ResolveScope
         callers: [vpp-decision-svc]
-        enforce: false   # decision now sends tokens; flip once observed clean
     # Local Casbin PDP + Casdoor policy sync (AUTHZ C7).
     authz:
-      # When trust-proxy-headers is true, Casdoor B1 sync starts automatically.
-      casdoor-url: http://127.0.0.1:8000
-      casdoor-organization: built-in
-      casdoor-application: app-built-in
-      casdoor-username: admin
-      casdoor-password: "123"
-      owner: default
-      model-filter: default/vpp-rbac
+      # Casdoor B1 sync starts automatically when auth.mode=enforce.
+      casdoor:
+        url: http://127.0.0.1:8000
+        organization: built-in
+        application: app-built-in
+        username: admin
+        password: "123"
+      policy:
+        owner: default
+        model: vpp-rbac
       snapshot-path: ./data/resource-authz-snapshot.json
       sync-interval: 30s
       healthy-after: 5m
       stale-after: 30m
       allow-read-when-invalid: false
-      # C9: upsert AuthzCatalog Permissions (empty Roles); set true to skip.
-      # disable-register-catalog: false
+      # C9: upsert AuthzCatalog Permissions (empty Roles) at startup.
+      # Set false when a one-shot Job owns registration.
+      register-catalog: true
 
 database:
   driver: postgres

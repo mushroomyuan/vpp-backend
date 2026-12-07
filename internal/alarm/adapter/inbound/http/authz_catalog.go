@@ -14,7 +14,7 @@ func AuthzCatalog(owner, model string) authz.Catalog {
 		Model:   model,
 		Service: "alarm",
 		Entries: []authz.CatalogEntry{
-			{Object: catalogObject, Actions: []string{"read", "ack", "close"}},
+			{Object: catalogObject, Actions: []string{authz.ActionRead, "ack", "close"}},
 		},
 	}
 }

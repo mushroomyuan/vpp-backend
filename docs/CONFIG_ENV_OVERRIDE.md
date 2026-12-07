@@ -48,8 +48,10 @@ if err := viper.ReadInConfig(); err != nil {
 | `kafka.command-topic` | `KAFKA_COMMAND_TOPIC` |
 | `gateway.grpc-addr` | `GATEWAY_GRPC_ADDR` |
 | `dispatch.grpc-addr` | `DISPATCH_GRPC_ADDR` |
-| `dispatch.auth.trust-proxy-headers` | `DISPATCH_AUTH_TRUST_PROXY_HEADERS` |
-| `dispatch.auth.authz.casdoor-url` | `DISPATCH_AUTH_AUTHZ_CASDOOR_URL` |
+| `dispatch.auth.authz.casdoor.url` | `DISPATCH_AUTH_AUTHZ_CASDOOR_URL` |
+| `dispatch.auth.authz.policy.owner` | `DISPATCH_AUTH_AUTHZ_POLICY_OWNER` |
+| `dispatch.auth.authz.policy.model` | `DISPATCH_AUTH_AUTHZ_POLICY_MODEL` |
+| `dispatch.auth.authz.register-catalog` | `DISPATCH_AUTH_AUTHZ_REGISTER_CATALOG` |
 | `decision.http-addr` | `DECISION_HTTP_ADDR` |
 | `telemetry.grpc-addr`（decision / forecast 出站） | `TELEMETRY_GRPC_ADDR` |
 | `resource.grpc-addr`（decision 出站） | `RESOURCE_GRPC_ADDR` |
@@ -60,6 +62,12 @@ if err := viper.ReadInConfig(); err != nil {
 | `postgres.host`（forecast；其它服务是 `database.host`） | `POSTGRES_HOST` |
 | `postgres.dbname` | `POSTGRES_DBNAME` |
 | `redis.db` | `REDIS_DB` |
+
+> `authz.owner` / `model-filter` 已迁移为 `authz.policy.owner` / `policy.model`，env 名随之为
+> `*_AUTH_AUTHZ_POLICY_OWNER` / `*_AUTH_AUTHZ_POLICY_MODEL`；仓库内 K8s manifests 没有使用这两个变量。
+>
+> `authz.disable-register-catalog` 已改为正向 `authz.register-catalog`（默认 `true`）；旧
+> `*_AUTH_AUTHZ_DISABLE_REGISTER_CATALOG` 不再读取，用 `*_AUTH_AUTHZ_REGISTER_CATALOG=false` 跳过注册。
 
 其余四个服务（resource / telemetry / gateway / simulator）的 `options.go` 结构不完全相同，但规则一致：
 直接对照各自的 `internal/<service>/options/options.go` 里的 `mapstructure` 标签推导即可。

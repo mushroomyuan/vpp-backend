@@ -138,6 +138,41 @@ PY
   echo "OK patched application tokenFormat=JWT-Custom"
 }
 
+# initDataNewOnly=true will not reimport init_data.json. Remove the
+# client_credentials grant from the user-facing app so it can only issue
+# human-login tokens; service clients keep client_credentials.
+ensure_user_app_no_client_credentials() {
+  local wrap payload status
+  echo "Ensuring vpp-resource does not allow client_credentials..."
+  wrap="$(api_get "/api/get-application?id=admin/vpp-resource")"
+  payload="$(WRAP="${wrap}" python3 - <<'PY'
+import json, os, sys
+wrap = json.loads(os.environ["WRAP"])
+app = wrap.get("data") if isinstance(wrap, dict) and "data" in wrap else wrap
+if not isinstance(app, dict) or not app.get("name"):
+    sys.stderr.write("ERROR: unexpected get-application body\n")
+    sys.exit(1)
+grants = app.get("grantTypes") or []
+if "client_credentials" not in grants:
+    print("UNCHANGED")
+    raise SystemExit(0)
+app["grantTypes"] = [g for g in grants if g != "client_credentials"]
+json.dump(app, sys.stdout)
+PY
+)"
+  if [[ "${payload}" == "UNCHANGED" ]]; then
+    echo "OK application already excludes client_credentials"
+    return 0
+  fi
+  status="$(echo "${payload}" | api_post_json "/api/update-application?id=admin/vpp-resource" \
+    | python3 -c 'import sys,json; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
+  if [[ "${status}" != "ok" ]]; then
+    echo "ERROR: update-application failed (status=${status:-none})" >&2
+    return 1
+  fi
+  echo "OK removed client_credentials from vpp-resource"
+}
+
 verify_seed_api() {
   local body
   echo "Verifying seed via Admin API..."
@@ -161,6 +196,12 @@ verify_seed_api() {
   else
     echo "ERROR: grantTypes missing password — Password Grant will fail." >&2
     return 1
+  fi
+  if echo "${body}" | grep -q '"client_credentials"'; then
+    echo "ERROR: vpp-resource must not allow client_credentials" >&2
+    return 1
+  else
+    echo "OK grantTypes excludes client_credentials"
   fi
   if echo "${body}" | grep -q '"JWT-Custom"'; then
     echo "OK application tokenFormat=JWT-Custom"
@@ -256,6 +297,20 @@ print(f"OK slim access_token ({len(token)} bytes, no permissions claim)")
 PY
 }
 
+smoke_no_client_credentials() {
+  local body
+  echo "Smoke: vpp-resource client_credentials must be rejected..."
+  body="$("${CURL[@]}" -sS -X POST "${CASDOOR_URL}/api/login/oauth/access_token" \
+    -d 'grant_type=client_credentials' \
+    -d 'client_id=vpp-resource-dev-client' \
+    -d 'client_secret=vpp-resource-dev-secret')"
+  if echo "${body}" | grep -q 'access_token'; then
+    echo "ERROR: vpp-resource still issued a client_credentials token: $(echo "${body}" | head -c 300)" >&2
+    return 1
+  fi
+  echo "OK client_credentials rejected for vpp-resource"
+}
+
 print_next() {
   cat <<EOF
 
@@ -273,8 +328,10 @@ main() {
   verify_seed_sql
   login_admin
   ensure_jwt_custom
+  ensure_user_app_no_client_credentials
   verify_seed_api
   smoke_password_grant
+  smoke_no_client_credentials
   print_next
 }
 

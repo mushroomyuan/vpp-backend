@@ -21,7 +21,6 @@ type Config struct {
 	ServiceName       string
 	ConsulAddr        string
 
-	TrustProxyHeaders bool
 	// Authn wires service-side user JWT verification and the east-west
 	// caller allowlist; resolved from the shared options shape by authn.Resolve.
 	Authn authn.Resolved
@@ -53,7 +52,6 @@ func CreateFromOptions(opts *options.Options) *Config {
 		JWT:          opts.Telemetry.Auth.JWT,
 		RPCAllowlist: opts.Telemetry.Auth.RPCAllowlist,
 	})
-	authEnabled := opts.Telemetry.Auth.TrustProxyHeaders || authnResolved.Enabled()
 
 	return &Config{
 		GRPCAddr:          opts.Telemetry.GRPCAddr,
@@ -63,13 +61,12 @@ func CreateFromOptions(opts *options.Options) *Config {
 		TelemetryInsecure: opts.Tracing.Insecure,
 		ServiceName:       opts.Telemetry.ServiceName,
 		ConsulAddr:        opts.Telemetry.ConsulAddr,
-		TrustProxyHeaders: a.TrustProxyHeaders,
 		Authn:             authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   authEnabled,
-			ServiceName:         opts.Telemetry.ServiceName,
+			AuthEnabled:         authnResolved.Enabled(),
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,
+			DefaultSnapshotPath: "./data/telemetry-authz-snapshot.json",
 		}),
 		RateLimit: RateLimitConfig{
 			Ingest:           newLimiter(opts.Telemetry.RateLimit.Ingest),

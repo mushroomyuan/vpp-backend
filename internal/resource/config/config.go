@@ -25,8 +25,6 @@ type Config struct {
 	ConsulAddr        string
 	OutboxRelayConfig worker.OutboxRelayConfig
 	Kafka             KafkaConfig
-	// TrustProxyHeaders enables Resource HTTP auth (X-Userinfo + tenant + RBAC).
-	TrustProxyHeaders bool
 	// Authn wires service-side JWT verification + east-west service tokens;
 	// resolved from the shared options shape by authn.Resolve.
 	Authn authn.Resolved
@@ -50,9 +48,6 @@ func CreateFromOptions(opts *options.Options) *Config {
 		Service:      a.Service,
 		RPCAllowlist: a.RPCAllowlist,
 	})
-	// Authz PDP is on whenever the legacy PEP or the new verifier is on.
-	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
-
 	return &Config{
 		GRPCAddr:          opts.Resource.GRPCAddr,
 		HTTPAddr:          opts.Resource.HTTPAddr,
@@ -69,13 +64,12 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Brokers: opts.Kafka.Brokers,
 			Topic:   opts.Kafka.Topic,
 		},
-		TrustProxyHeaders: a.TrustProxyHeaders,
-		Authn:             authnResolved,
+		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   authEnabled,
-			ServiceName:         opts.Resource.ServiceName,
+			AuthEnabled:         authnResolved.Enabled(),
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,
+			DefaultSnapshotPath: "./data/resource-authz-snapshot.json",
 		}),
 	}
 }

@@ -108,8 +108,7 @@ Makefile 命令：
 | `make apisix-up` | 启动 APISIX stack |
 | `make apisix-down` | 停止并移除容器 |
 | `make apisix-init` | 执行 `init.sh` 灌配置（含 Gate 0 gRPC 路由） |
-| `make apisix-gate0-probe` | 跑 Gate 0 验收（需 Casdoor + secured dispatch） |
-| `make run-dispatch-secured` | 以 `trust-proxy-headers: true` 启动 dispatch |
+| `make apisix-gate0-probe` | 历史 Gate 0 探针（旧 `x-userinfo` 路径，已不维护） |
 | `make apisix-status` | 检查端口与 routes 数量 |
 | `make apisix-logs` | 跟踪 APISIX 容器日志 |
 
@@ -515,12 +514,12 @@ IdP 部署、claim 映射、Resource RBAC、端到端验收见 [`docs/CASDOOR.md
 | 限流 | 30 req/s，burst 50 |
 | 无 / 无效 Bearer | HTTP **401**（APISIX） |
 | 有效 Bearer | 转发到 resource `:8082`，注入 **`X-Userinfo`** |
-| Resource C3 | `auth.trust-proxy-headers: true` 时校验租户 + RBAC（缺 header → 401；越权 → 403） |
+| Resource C3 | `auth.mode: enforce` 时服务自己验 `Authorization: Bearer`，再做租户 + RBAC（验签失败 → 401；越权 → 403） |
 
 ```bash
 make casdoor-up && make casdoor-init
 make apisix-up && make apisix-init   # 含 Phase 2 OIDC
-# config/resource.yaml → auth.trust-proxy-headers: true ，再启动 Resource
+# config/resource.yaml 默认 auth.mode: enforce（服务自己验 Bearer）
 
 # 401 — 无 Bearer
 curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
@@ -538,9 +537,11 @@ Casdoor `origin` 必须是 `host.docker.internal:8000`，否则 APISIX 容器无
 
 ---
 
-## 11.7 gRPC + OIDC（dispatch + telemetry 读，明文 HTTP/2）
+## 11.7 gRPC + OIDC（历史）
 
-Gate 0（2026-08）已实测通过：`openid-connect` 可在 gRPC-over-HTTP/2 上验 Bearer、注入 `x-userinfo`，且客户端伪造的 `x-userinfo` 会被覆盖。
+Gate 0（2026-08）曾实测：`openid-connect` 可在 gRPC-over-HTTP/2 上验 Bearer、注入 `x-userinfo`，且客户端伪造的 `x-userinfo` 会被覆盖。
+
+> **已废弃**：服务侧 gRPC 用户 PEP 已随 `trust-proxy-headers` 删除。当前 dispatch / telemetry 的 gRPC 入站只做服务 token 校验（`auth.service.*` + `auth.rpc-allowlist`）；用户授权走 HTTP。以下路由仅保留 APISIX 转发 / 前置验签能力，不再构成用户级授权链路。
 
 | 项 | 值 |
 |----|-----|
@@ -551,14 +552,7 @@ Gate 0（2026-08）已实测通过：`openid-connect` 可在 gRPC-over-HTTP/2 �
 | 插件 | `openid-connect`（与 `/resource/*` 同参）；**不要** `proxy-rewrite` 删 `x-userinfo` |
 | 限制 | Bearer 明文；**仅 localhost**；跨机请用 `:9443` TLS |
 
-```bash
-make casdoor-up && make casdoor-init
-make apisix-up && make apisix-init
-make run-dispatch-secured          # 另开终端可再 make run-telemetry-secured
-make apisix-gate0-probe            # grpcurl + grpc-go
-```
-
-参考：[`deploy/apisix/routes/dispatch-grpc.yaml`](../deploy/apisix/routes/dispatch-grpc.yaml)、[`telemetry-grpc.yaml`](../deploy/apisix/routes/telemetry-grpc.yaml)、[`deploy/apisix/gate0/probe.sh`](../deploy/apisix/gate0/probe.sh)。启用开关前读 [`AUTHZ_RUNBOOK.md`](AUTHZ_RUNBOOK.md) §6。
+参考：[`deploy/apisix/routes/dispatch-grpc.yaml`](../deploy/apisix/routes/dispatch-grpc.yaml)、[`telemetry-grpc.yaml`](../deploy/apisix/routes/telemetry-grpc.yaml)。`deploy/apisix/gate0/probe.sh` 仅作为历史探针保留，不再能通过。
 
 ---
 
@@ -592,7 +586,7 @@ make apisix-gate0-probe            # grpcurl + grpc-go
 | 有效 token 仍 401 | JWKS 不可达 / iss 不匹配 | APISIX 容器需能访问 `host.docker.internal:8000`；重启 Casdoor 后重拿 token |
 | 有效 token 502 | Resource 未 Ready | `kubectl -n vpp get pods`；`curl :30082/healthz` |
 | 403 经 APISIX `/resource` | 跨租户 path 或角色不够 | 见 [`docs/CASDOOR.md`](CASDOOR.md) §6.1 / §11 |
-| Resource 经 APISIX 仍无应用层鉴权 | `trust-proxy-headers: false` | 改为 `true` 并重启 Resource |
+| Resource 经 APISIX 仍无应用层鉴权 | `auth.mode: off` | 改为 `enforce` 并重启 Resource |
 
 ---
 

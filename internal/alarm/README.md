@@ -186,7 +186,7 @@ Catalog：`alarm:alerts` + `read` / `ack` / `close`。占位角色：viewer=`rea
 
 ack / close 带期望 `version`，冲突 → **409** 并返回当前 `version`。
 
-alarm 自身验签用户 JWT：`auth.mode` 三态 `off`（回退 `trust-proxy-headers`）/ `observe`（只记指标）/ `enforce`（拒绝），默认 **observe**；`auth.jwt.*` 配 issuer / JWKS。alarm 无 gRPC 入站（事件走 Kafka），因此没有东西向白名单。
+alarm 自身验签用户 JWT：`auth.mode` 两态 `enforce`（认证 + 鉴权，默认）/ `off`（全旁路，仅本地/测试）；`auth.jwt.*` 配 issuer / JWKS。alarm 无 gRPC 入站（事件走 Kafka），因此没有东西向白名单。
 
 北向入口是 APISIX `/alarm/*`（OIDC + `proxy-rewrite` 剥前缀，放行 `GET` / `POST` / `OPTIONS`），
 upstream 走 kind NodePort `:30087`（`ALARM_HTTP_UPSTREAM`）：

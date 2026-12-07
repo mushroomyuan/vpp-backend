@@ -2,6 +2,7 @@ package options
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
@@ -30,14 +31,11 @@ type ResourceOptions struct {
 	Auth               AuthOptions   `mapstructure:"auth"`
 }
 
-// AuthOptions configures HTTP identity middleware (APISIX X-Userinfo / Casdoor)
-// plus service-side JWT verification and east-west service tokens.
+// AuthOptions configures HTTP user-JWT verification and east-west service
+// tokens.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when true (behind APISIX).
-	// When false, auth is bypassed for local direct :8082 debugging.
-	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
-	// off falls back to the legacy trust-proxy-headers path.
+	// Mode is enforce|off. off disables authentication and authorization
+	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
 	// JWT verifies northbound user tokens.
 	JWT authn.JWTConfig `mapstructure:"jwt"`
@@ -46,7 +44,7 @@ type AuthOptions struct {
 	// RPCAllowlist maps inbound gRPC methods to allowed caller azp names.
 	RPCAllowlist []authn.RPCAllow `mapstructure:"rpc-allowlist"`
 	// Authz configures local Casbin PDP + Casdoor policy sync.
-	// Enabled automatically when trust-proxy-headers or auth.mode is on.
+	// Enabled automatically when auth.mode is on.
 	// The shared YAML shape lives in platform/authz.Options.
 	Authz authz.Options `mapstructure:"authz"`
 }
@@ -90,6 +88,7 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Resource: ResourceOptions{
+			Auth:               AuthOptions{Mode: authn.ModeEnforce},
 			GRPCAddr:           ":9090",
 			HTTPAddr:           ":8080",
 			MetricsAddr:        ":9091",
@@ -140,6 +139,21 @@ func (o *Options) Validate() []error {
 		if o.Database.DBName == "" {
 			errs = append(errs, fmt.Errorf("database.dbname must not be empty (or set database.dsn)"))
 		}
+	}
+	if err := authn.ValidateMode(o.Resource.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Resource.Auth.JWT.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Resource.Auth.Service.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Resource.Auth.Authz.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Resource.Auth.Authz.ValidatePolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

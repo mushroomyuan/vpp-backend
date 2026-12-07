@@ -1,32 +1,26 @@
 package authn
 
-import "time"
+import (
+	"sort"
+	"strings"
+	"time"
+)
 
-// Mode controls service-side authentication enforcement.
-// off = legacy trust-proxy-headers behavior; observe = verify but never reject;
-// enforce = reject on verification or allowlist failure.
+// Mode controls service-side authentication and authorization enforcement.
+// enforce verifies credentials and rejects failures; off bypasses both
+// authentication and authorization and is only valid in local/test
+// environments (see ValidateMode).
 type Mode string
 
 const (
 	ModeOff     Mode = "off"
-	ModeObserve Mode = "observe"
 	ModeEnforce Mode = "enforce"
 )
-
-// InternalScope is the scope required on east-west service tokens. Casdoor
-// cannot customize `aud` (it is always the client_id), so `scope=internal` is
-// the discriminator between user and service tokens.
-const InternalScope = "internal"
-
-// IsZero reports whether m is unset or off.
-func (m Mode) IsZero() bool {
-	return m == "" || m == ModeOff
-}
 
 // Options is the shared YAML shape of the per-service `auth` section for
 // service-side JWT verification and east-west service tokens.
 type Options struct {
-	// Mode is off/observe/enforce.
+	// Mode is enforce|off. It is required; off is only valid in dev/test.
 	Mode Mode `mapstructure:"mode"`
 
 	// JWT verifies northbound user tokens.
@@ -56,18 +50,15 @@ type ServiceConfig struct {
 	TokenURL      string `mapstructure:"token-url"`
 	ClientID      string `mapstructure:"client-id"`
 	ClientSecret  string `mapstructure:"client-secret"`
-	Scope         string `mapstructure:"scope"`
 	RefreshMargin string `mapstructure:"refresh-margin"`
 }
 
-// RPCAllow is one inbound gRPC allowlist entry.
+// RPCAllow is one inbound gRPC allowlist entry. In enforce mode every listed
+// method rejects callers outside its allowlist; methods absent from the list
+// are denied (fail-closed).
 type RPCAllow struct {
 	Method  string   `mapstructure:"method"`
 	Callers []string `mapstructure:"callers"`
-	// Enforce escalates this method to reject-on-failure regardless of the
-	// global auth.mode. Used to harden one safe pair (gateway→ListPoints)
-	// while the rest stays in observe.
-	Enforce bool `mapstructure:"enforce"`
 }
 
 // ExternalKey is one inbound API-key entry for a northbound external system.
@@ -84,7 +75,6 @@ type ExternalConfig struct {
 // ServiceRule is the resolved allowlist entry for one inbound gRPC method.
 type ServiceRule struct {
 	Callers []string
-	Enforce bool
 }
 
 // Resolved is the application-level authn config after defaults.
@@ -102,11 +92,15 @@ type Resolved struct {
 	TokenURL       string
 	ClientID       string
 	ClientSecret   string
-	Scope          string
 	RefreshMargin  time.Duration
 
 	// Rules maps an inbound gRPC full method to its allowlist.
 	Rules map[string]ServiceRule
+
+	// ServiceAudiences is the union of all inbound gRPC caller client IDs
+	// (rpc-allowlist[].callers). It is the aud set accepted on the gRPC
+	// service surface.
+	ServiceAudiences []string
 
 	// ExternalEnabled reports whether inbound API-key verification is configured.
 	ExternalEnabled bool
@@ -114,31 +108,59 @@ type Resolved struct {
 	ExternalKeys map[string]string
 }
 
-// Enabled reports whether service-side verification is on (mode != off).
+// Enabled reports whether authentication and authorization are enforced.
 func (r Resolved) Enabled() bool {
-	return !r.Mode.IsZero()
+	return r.Mode == ModeEnforce
 }
 
 // Resolve applies defaults and parses duration strings.
 func Resolve(o Options) Resolved {
+	rules := rulesMap(o.RPCAllowlist)
 	return Resolved{
-		Mode:            o.Mode,
-		JWTEnabled:      o.JWT.Issuer != "" && o.JWT.JWKSURL != "",
-		Issuer:          o.JWT.Issuer,
-		Audience:        o.JWT.Audience,
-		JWKSURL:         o.JWT.JWKSURL,
-		JWKSRefresh:     durationOr(o.JWT.JWKSRefresh, 15*time.Minute),
-		ClockSkew:       durationOr(o.JWT.ClockSkew, 30*time.Second),
-		ServiceEnabled:  o.Service.ClientID != "" && o.Service.TokenURL != "",
-		TokenURL:        o.Service.TokenURL,
-		ClientID:        o.Service.ClientID,
-		ClientSecret:    o.Service.ClientSecret,
-		Scope:           defaultStr(o.Service.Scope, InternalScope),
-		RefreshMargin:   durationOr(o.Service.RefreshMargin, 30*time.Second),
-		Rules:           rulesMap(o.RPCAllowlist),
-		ExternalEnabled: len(o.External.Keys) > 0,
-		ExternalKeys:    externalKeysMap(o.External.Keys),
+		Mode:             o.Mode,
+		JWTEnabled:       o.JWT.Issuer != "" && o.JWT.JWKSURL != "",
+		Issuer:           o.JWT.Issuer,
+		Audience:         o.JWT.Audience,
+		JWKSURL:          o.JWT.JWKSURL,
+		JWKSRefresh:      durationOr(o.JWT.JWKSRefresh, 15*time.Minute),
+		ClockSkew:        durationOr(o.JWT.ClockSkew, 30*time.Second),
+		ServiceEnabled:   o.Service.ClientID != "" && o.Service.TokenURL != "",
+		TokenURL:         o.Service.TokenURL,
+		ClientID:         o.Service.ClientID,
+		ClientSecret:     o.Service.ClientSecret,
+		RefreshMargin:    durationOr(o.Service.RefreshMargin, 30*time.Second),
+		Rules:            rules,
+		ServiceAudiences: serviceAudiences(rules),
+		ExternalEnabled:  len(o.External.Keys) > 0,
+		ExternalKeys:     externalKeysMap(o.External.Keys),
 	}
+}
+
+// serviceAudiences returns the sorted, de-duplicated union of every caller
+// listed in the inbound gRPC allowlist. Casdoor issues service tokens with
+// aud = the caller's client_id, so this is the aud set the gRPC verifier
+// accepts.
+func serviceAudiences(rules map[string]ServiceRule) []string {
+	if len(rules) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, rule := range rules {
+		for _, caller := range rule.Callers {
+			caller = strings.TrimSpace(caller)
+			if caller == "" {
+				continue
+			}
+			if _, ok := seen[caller]; ok {
+				continue
+			}
+			seen[caller] = struct{}{}
+			out = append(out, caller)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func rulesMap(list []RPCAllow) map[string]ServiceRule {
@@ -150,7 +172,7 @@ func rulesMap(list []RPCAllow) map[string]ServiceRule {
 		if e.Method == "" {
 			continue
 		}
-		m[e.Method] = ServiceRule{Callers: e.Callers, Enforce: e.Enforce}
+		m[e.Method] = ServiceRule{Callers: e.Callers}
 	}
 	return m
 }
@@ -178,11 +200,4 @@ func durationOr(s string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
-}
-
-func defaultStr(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
 }

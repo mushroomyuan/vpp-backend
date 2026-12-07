@@ -115,9 +115,6 @@ func TestRepoYAML_UnmarshalsAndValidates(t *testing.T) {
 	if cfg.TelemetryEndpoint != "127.0.0.1:4318" || !cfg.TelemetryInsecure {
 		t.Errorf("tracing endpoint=%q insecure=%v", cfg.TelemetryEndpoint, cfg.TelemetryInsecure)
 	}
-	if cfg.TrustProxyHeaders {
-		t.Fatal("repo YAML must leave auth.trust-proxy-headers false")
-	}
 	if !cfg.Authn.Enabled() {
 		t.Fatal("repo YAML must enable service-side auth.mode")
 	}

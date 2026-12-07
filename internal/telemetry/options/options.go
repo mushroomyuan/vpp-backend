@@ -2,6 +2,7 @@ package options
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
@@ -59,11 +60,8 @@ type RateLimitRule struct {
 // AuthOptions configures HTTP user-JWT verification and the east-west caller
 // allowlist for telemetry.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when true.
-	// When false, auth is bypassed for local direct :5003 debugging.
-	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
-	// off falls back to the legacy trust-proxy-headers path.
+	// Mode is enforce|off. off disables authentication and authorization
+	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
 	// JWT verifies northbound user tokens.
 	JWT authn.JWTConfig `mapstructure:"jwt"`
@@ -117,6 +115,7 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Telemetry: TelemetryOptions{
+			Auth:           AuthOptions{Mode: authn.ModeEnforce},
 			GRPCAddr:       ":9092",
 			HTTPAddr:       ":8090",
 			MetricsAddr:    ":9093",
@@ -178,6 +177,18 @@ func (o *Options) Validate() []error {
 		if o.TimescaleDB.DBName == "" {
 			errs = append(errs, fmt.Errorf("timescaledb.dbname must not be empty (or set timescaledb.dsn)"))
 		}
+	}
+	if err := authn.ValidateMode(o.Telemetry.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Telemetry.Auth.JWT.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Telemetry.Auth.Authz.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Telemetry.Auth.Authz.ValidatePolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

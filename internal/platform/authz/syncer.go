@@ -32,20 +32,32 @@ func NewSyncerWithMetrics(src PermissionSource, checker *Checker, cfg Config, me
 
 // SyncOnce fetches permissions and replaces local policies on success.
 func (s *Syncer) SyncOnce(ctx context.Context) error {
-	perms, err := s.src.FetchPermissions(ctx, s.cfg.Owner)
+	perms, err := s.src.FetchPermissions(ctx, s.cfg.PolicyOwner)
 	if err != nil {
 		if s.metrics != nil {
 			s.metrics.ObserveSyncFailure()
 		}
 		return err
 	}
-	rules := PoliciesFromPermissions(perms, s.cfg.ModelFilter)
+	rules := PoliciesFromPermissions(perms, s.cfg.ModelID)
 	now := time.Now().UTC()
 	if err := s.checker.ReplacePolicies(rules, now); err != nil {
 		if s.metrics != nil {
 			s.metrics.ObserveSyncFailure()
 		}
 		return err
+	}
+	if len(rules) == 0 {
+		fields := logrus.Fields{
+			"owner": s.cfg.PolicyOwner,
+			"model": s.cfg.ModelID,
+			"perms": len(perms),
+		}
+		if len(perms) == 0 {
+			s.log.WithFields(fields).Warn("authz policy sync returned no permissions; check authz.policy.owner")
+		} else {
+			s.log.WithFields(fields).Warn("authz policy sync imported 0 rules; check authz.policy.model")
+		}
 	}
 	if s.metrics != nil {
 		s.metrics.ObserveSyncSuccess(now, len(rules))
@@ -59,7 +71,8 @@ func (s *Syncer) SyncOnce(ctx context.Context) error {
 		}
 	}
 	s.log.WithFields(logrus.Fields{
-		"owner":    s.cfg.Owner,
+		"owner":    s.cfg.PolicyOwner,
+		"model":    s.cfg.ModelID,
 		"rules":    len(rules),
 		"perms":    len(perms),
 		"syncedAt": now,

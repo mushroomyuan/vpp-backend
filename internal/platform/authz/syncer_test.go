@@ -1,13 +1,17 @@
 package authz
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sirupsen/logrus"
 
 	"github.com/mushroomyuan/vpp-backend/platform/identity"
 )
@@ -30,8 +34,8 @@ func TestSyncer_SyncOnceLoadsPolicies(t *testing.T) {
 	c, err := NewCheckerWithMetrics(Config{
 		HealthyAfter: 5 * time.Minute,
 		StaleAfter:   30 * time.Minute,
-		ModelFilter:  "default/vpp-rbac",
-		Owner:        "default",
+		ModelID:      "default/vpp-rbac",
+		PolicyOwner:  "default",
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +59,38 @@ func TestSyncer_SyncOnceLoadsPolicies(t *testing.T) {
 	}
 	if src.n.Load() != 1 {
 		t.Fatalf("fetches=%d", src.n.Load())
+	}
+}
+
+func TestSyncer_WarnsWhenModelFiltersEverything(t *testing.T) {
+	var buf bytes.Buffer
+	prev := logrus.StandardLogger().Out
+	logrus.SetOutput(&buf)
+	defer logrus.SetOutput(prev)
+
+	cfg := Config{PolicyOwner: "default", ModelID: "default/vpp-rbac"}
+	c, err := NewCheckerWithMetrics(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &staticSource{perms: []RemotePermission{{
+		Roles:     []string{"default/admin"},
+		Resources: []string{"resource:*"},
+		Actions:   []string{"read"},
+		Model:     "tenant-a/vpp-rbac",
+		Effect:    "Allow",
+		IsEnabled: true,
+		State:     "Approved",
+	}}}
+	s := NewSyncerWithMetrics(src, c, cfg, nil)
+	if err := s.SyncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c.HasPolicies() {
+		t.Fatal("a mismatched model must not import rules")
+	}
+	if !strings.Contains(buf.String(), "imported 0 rules") {
+		t.Fatalf("expected a zero-rule warning, got: %s", buf.String())
 	}
 }
 

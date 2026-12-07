@@ -24,10 +24,9 @@ type Config struct {
 	// TokenURL is the OAuth2 token endpoint (POST form-encoded).
 	TokenURL string
 	// ClientID / ClientSecret are the service's Casdoor client credentials.
+	// Casdoor signs aud/azp from ClientID; this source does not request a scope.
 	ClientID     string
 	ClientSecret string
-	// Scope is requested on every grant; east-west tokens use "internal".
-	Scope string
 	// RefreshMargin is how far before expiry a token is proactively refreshed.
 	// Defaults to 30s.
 	RefreshMargin time.Duration
@@ -122,9 +121,6 @@ func (s *Source) fetch(ctx context.Context) (string, error) {
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", s.cfg.ClientID)
 	form.Set("client_secret", s.cfg.ClientSecret)
-	if s.cfg.Scope != "" {
-		form.Set("scope", s.cfg.Scope)
-	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {

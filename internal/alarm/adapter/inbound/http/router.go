@@ -14,7 +14,7 @@ import (
 )
 
 // RegisterRoutes mounts alarm HTTP endpoints. Alarms are ingest-only; there is
-// no POST /alarms. authMiddleware may be nil when TrustProxyHeaders is false.
+// no POST /alarms. authMiddleware may be nil when auth.mode is off.
 func RegisterRoutes(r *gin.Engine, app application.Application, authMiddleware gin.HandlerFunc) {
 	h := NewHandler(app)
 	v1 := r.Group("/api/v1/tenants/:tenant_id")

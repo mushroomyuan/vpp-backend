@@ -19,7 +19,7 @@ func TestLoadAuthConfig(t *testing.T) {
 	}
 	cfg := CreateFromOptions(opts)
 
-	if cfg.Authn.Mode != "observe" {
+	if cfg.Authn.Mode != "enforce" {
 		t.Fatalf("mode=%q", cfg.Authn.Mode)
 	}
 	if !cfg.Authn.JWTEnabled {
@@ -31,14 +31,14 @@ func TestLoadAuthConfig(t *testing.T) {
 	if cfg.Authn.ClientID != "vpp-gateway-svc" {
 		t.Fatalf("client-id=%q", cfg.Authn.ClientID)
 	}
-	if cfg.Authn.Scope != "internal" {
-		t.Fatalf("scope=%q", cfg.Authn.Scope)
+	if len(cfg.Authn.ServiceAudiences) != 1 || cfg.Authn.ServiceAudiences[0] != "vpp-dispatch-svc" {
+		t.Fatalf("service audiences=%v", cfg.Authn.ServiceAudiences)
 	}
 	if len(cfg.Authn.Rules) != 1 {
 		t.Fatalf("rules=%d", len(cfg.Authn.Rules))
 	}
 	rule := cfg.Authn.Rules["/gatewaypb.GatewayService/ExecuteCommand"]
-	if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-dispatch-svc" || rule.Enforce {
+	if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-dispatch-svc" {
 		t.Fatalf("ExecuteCommand rule=%+v", rule)
 	}
 	if !cfg.Authn.ExternalEnabled {
@@ -48,6 +48,6 @@ func TestLoadAuthConfig(t *testing.T) {
 		t.Fatalf("external keys=%v", cfg.Authn.ExternalKeys)
 	}
 	if !cfg.Authz.Enabled {
-		t.Fatal("Authz should be enabled when auth.mode=observe")
+		t.Fatal("Authz should be enabled when auth.mode=enforce")
 	}
 }

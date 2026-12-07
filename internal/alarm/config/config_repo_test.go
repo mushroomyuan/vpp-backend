@@ -37,8 +37,7 @@ func TestRepoYAML_ServiceSideAuth(t *testing.T) {
 	if !cfg.Authn.JWTEnabled {
 		t.Fatal("repo YAML must configure auth.jwt so the verifier can be built")
 	}
-	// Turning on auth.mode also turns on the local PDP: it used to be gated on
-	// trust-proxy-headers, which stays false once the service verifies JWTs.
+	// Turning on auth.mode also turns on the local PDP.
 	if !cfg.Authz.Enabled {
 		t.Fatal("auth.mode != off must enable the authorization checker")
 	}

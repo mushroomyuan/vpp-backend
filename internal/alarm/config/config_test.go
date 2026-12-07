@@ -20,8 +20,8 @@ func TestCreateFromOptions_Defaults(t *testing.T) {
 	if cfg.HTTPAddr != ":8087" || cfg.MetricsAddr != ":9107" {
 		t.Fatalf("addrs %+v", cfg)
 	}
-	if cfg.TrustProxyHeaders || cfg.Authz.Enabled {
-		t.Fatal("auth must be off by default")
+	if cfg.Authn.Mode != "enforce" || !cfg.Authz.Enabled {
+		t.Fatalf("auth should default to enforce, mode=%q authz=%v", cfg.Authn.Mode, cfg.Authz.Enabled)
 	}
 	if cfg.Rules.DispatchTaskFailed.Severity != model.SeverityCritical {
 		t.Fatalf("rules %+v", cfg.Rules)

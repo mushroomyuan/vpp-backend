@@ -6,7 +6,6 @@
 ```bash
 make infra-up && make casdoor-up && make casdoor-init
 make apisix-up && make apisix-init
-# 经 APISIX 访问 Resource 前：resource.yaml → auth.trust-proxy-headers: true
 ```
 
 | 项 | 值 |

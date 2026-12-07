@@ -1,3 +1,5 @@
+// Package grpcauth provides the gRPC policy-enforcement middleware for
+// service-to-service credentials.
 package grpcauth
 
 import (
@@ -21,30 +23,22 @@ type ServiceIdentityResolver func(ctx context.Context) (identity.ServiceIdentity
 
 // ServiceConfig configures ServiceAuthUnaryServerInterceptor.
 type ServiceConfig struct {
-	// Mode is the global enforcement level (authn.ModeOff/Observe/Enforce).
+	// Mode is enforce or off. off bypasses both authentication and
+	// authorization for local debugging.
 	Mode authn.Mode
-	// Resolver verifies the inbound service credential.
+	// Resolver verifies the inbound service credential. It must be non-nil
+	// in enforce mode.
 	Resolver ServiceIdentityResolver
-	// Rules maps a full method to its allowed caller names (azp) and an
-	// optional per-method enforcement escalation. A method absent from Rules
-	// is fail-closed: allowed only in observe, denied in enforce.
+	// Rules maps a full method to its allowed caller names (azp). A method
+	// absent from Rules is fail-closed: denied in enforce.
 	Rules map[string]authn.ServiceRule
 	// Metrics records denials; may be nil.
 	Metrics *authn.Metrics
 }
 
 // ServiceAuthUnaryServerInterceptor enforces the east-west caller allowlist.
-// Behavior by mode:
-//
-//	off:     passthrough.
-//	observe: verify and allowlist-check, but never reject — only metrics/log.
-//	enforce: reject missing/invalid credentials (Unauthenticated) and
-//	         non-allowlisted callers (PermissionDenied).
-//
-// A per-method rule with Enforce=true escalates that method to reject
-// regardless of the global mode, so one safe pair can be hardened while the
-// rest stays in observe. A verified identity is always attached to the
-// context, including in observe mode.
+// off bypasses everything; enforce rejects missing/invalid credentials with
+// Unauthenticated and non-allowlisted callers with PermissionDenied.
 func ServiceAuthUnaryServerInterceptor(cfg ServiceConfig) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
@@ -52,39 +46,44 @@ func ServiceAuthUnaryServerInterceptor(cfg ServiceConfig) grpc.UnaryServerInterc
 		info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler,
 	) (any, error) {
-		if cfg.Mode == "" || cfg.Mode == authn.ModeOff || cfg.Resolver == nil {
+		switch cfg.Mode {
+		case authn.ModeOff:
 			return handler(ctx, req)
+		case authn.ModeEnforce:
+			return enforceUnary(ctx, req, info, handler, cfg)
+		default:
+			return nil, status.Error(codes.Internal, "invalid auth mode")
 		}
-
-		rule, known := cfg.Rules[info.FullMethod]
-		enforce := cfg.Mode == authn.ModeEnforce || (known && rule.Enforce)
-
-		svc, err := cfg.Resolver(ctx)
-		if err != nil {
-			cfg.deny("", info.FullMethod, err)
-			if enforce {
-				return nil, status.Error(codes.Unauthenticated, "missing or invalid service credentials")
-			}
-			return handler(ctx, req)
-		}
-		if svc.Name == "" {
-			cfg.deny("", info.FullMethod, fmt.Errorf("empty caller name"))
-			if enforce {
-				return nil, status.Error(codes.Unauthenticated, "missing caller identity")
-			}
-			return handler(ctx, req)
-		}
-
-		authCtx := identity.NewServiceContext(ctx, svc)
-		if !known || !containsCaller(rule.Callers, svc.Name) {
-			cfg.deny(svc.Name, info.FullMethod, fmt.Errorf("caller %q not allowlisted", svc.Name))
-			if enforce {
-				return nil, status.Error(codes.PermissionDenied, "caller not allowlisted for this method")
-			}
-			return handler(authCtx, req)
-		}
-		return handler(authCtx, req)
 	}
+}
+
+func enforceUnary(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+	cfg ServiceConfig,
+) (any, error) {
+	if cfg.Resolver == nil {
+		return nil, status.Error(codes.Internal, "service auth resolver not configured")
+	}
+
+	rule, known := cfg.Rules[info.FullMethod]
+	svc, err := cfg.Resolver(ctx)
+	if err != nil {
+		cfg.deny("", info.FullMethod, err)
+		return nil, status.Error(codes.Unauthenticated, "missing or invalid service credentials")
+	}
+	if svc.Name == "" {
+		cfg.deny("", info.FullMethod, fmt.Errorf("empty caller name"))
+		return nil, status.Error(codes.Unauthenticated, "missing caller identity")
+	}
+
+	if !known || !containsCaller(rule.Callers, svc.Name) {
+		cfg.deny(svc.Name, info.FullMethod, fmt.Errorf("caller %q not allowlisted", svc.Name))
+		return nil, status.Error(codes.PermissionDenied, "caller not allowlisted for this method")
+	}
+	return handler(identity.NewServiceContext(ctx, svc), req)
 }
 
 func containsCaller(callers []string, name string) bool {
@@ -104,13 +103,13 @@ func (c ServiceConfig) deny(caller, method string, err error) {
 		"caller": caller,
 		"method": method,
 		"mode":   c.Mode,
-	}).Warn("service auth rejected or absent")
+	}).Warn("service auth rejected")
 }
 
 // NewJWTServiceResolver builds a ServiceIdentityResolver that reads the Bearer
-// token from incoming gRPC metadata, verifies it with v (iss/exp/kid/RS256),
-// requires the east-west scope ("internal"), and returns the azp claim as the
-// caller's name.
+// token from incoming gRPC metadata, verifies it with v (iss/exp/aud/kid/RS256),
+// and returns the azp claim as the caller's name. The verifier is configured
+// with the service's allowed caller audiences, so aud is checked there.
 func NewJWTServiceResolver(v *jwt.Verifier) ServiceIdentityResolver {
 	return func(ctx context.Context) (identity.ServiceIdentity, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
@@ -122,13 +121,21 @@ func NewJWTServiceResolver(v *jwt.Verifier) ServiceIdentityResolver {
 		if err != nil {
 			return identity.ServiceIdentity{}, err
 		}
-		if !jwt.HasInternalScope(claims) {
-			return identity.ServiceIdentity{}, status.Error(codes.Unauthenticated, "token missing internal scope")
-		}
 		name := jwt.AuthorizedParty(claims)
 		if name == "" {
 			return identity.ServiceIdentity{}, status.Error(codes.Unauthenticated, "token missing azp")
 		}
 		return identity.ServiceIdentity{Name: name}, nil
 	}
+}
+
+func firstMetadata(md metadata.MD, key string) string {
+	if md == nil {
+		return ""
+	}
+	values := md.Get(key)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }

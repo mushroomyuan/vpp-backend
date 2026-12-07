@@ -61,6 +61,21 @@ func (e *testEnv) verifier(t *testing.T, audience string) *Verifier {
 	return v
 }
 
+func (e *testEnv) serviceVerifier(t *testing.T, allowed ...string) *Verifier {
+	t.Helper()
+	v, err := NewVerifier(Config{
+		Issuer:           testIssuer,
+		AllowedAudiences: allowed,
+		JWKSURL:          e.srv.URL,
+		JWKSRefresh:      time.Hour,
+		ClockSkew:        30 * time.Second,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+	return v
+}
+
 func signWithKey(t *testing.T, key *rsa.PrivateKey, claims jwt.MapClaims, kid string) string {
 	t.Helper()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
@@ -88,7 +103,6 @@ func userClaims() jwt.MapClaims {
 		"exp":   time.Now().Add(time.Hour).Unix(),
 		"iat":   time.Now().Add(-time.Minute).Unix(),
 		"azp":   "vpp-resource-dev-client",
-		"scope": "",
 	}
 }
 
@@ -103,8 +117,55 @@ func TestVerifyValid(t *testing.T) {
 	if got := claims["name"]; got != "admin" {
 		t.Fatalf("name=%v", got)
 	}
-	if HasInternalScope(claims) {
-		t.Fatal("user token must not carry internal scope")
+}
+
+func TestVerifyAllowedAudiences(t *testing.T) {
+	env := newTestEnv(t)
+	tests := []struct {
+		name    string
+		aud     any
+		scope   string
+		allowed []string
+		wantErr bool
+	}{
+		{name: "array match", aud: []string{"vpp-decision-svc"}, allowed: []string{"vpp-gateway-svc", "vpp-decision-svc"}},
+		{name: "string match", aud: "vpp-decision-svc", allowed: []string{"vpp-decision-svc"}},
+		{name: "no match", aud: []string{"vpp-resource-dev-client"}, allowed: []string{"vpp-decision-svc"}, wantErr: true},
+		{name: "user aud with internal scope", aud: []string{"vpp-resource-dev-client"}, scope: "internal", allowed: []string{"vpp-decision-svc"}, wantErr: true},
+		{name: "missing", aud: nil, allowed: []string{"vpp-decision-svc"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := userClaims()
+			if tt.aud == nil {
+				delete(c, "aud")
+			} else {
+				c["aud"] = tt.aud
+			}
+			if tt.scope != "" {
+				c["scope"] = tt.scope
+			}
+			_, err := env.serviceVerifier(t, tt.allowed...).Verify(context.Background(), env.sign(t, c))
+			if tt.wantErr && err == nil {
+				t.Fatal("expected audience error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+		})
+	}
+}
+
+func TestNewVerifierRejectsBothAudienceModes(t *testing.T) {
+	env := newTestEnv(t)
+	_, err := NewVerifier(Config{
+		Issuer:           testIssuer,
+		Audience:         testAudience,
+		AllowedAudiences: []string{"vpp-decision-svc"},
+		JWKSURL:          env.srv.URL,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected mutually exclusive audience error")
 	}
 }
 

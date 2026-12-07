@@ -19,7 +19,6 @@ import (
 
 	telemetrypb "github.com/mushroomyuan/vpp-backend/api/telemetry/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
@@ -58,6 +57,17 @@ func createServer(
 	redisCfg platformredis.Config,
 	kafkaCfg kafka.Config,
 ) (*telemetryServer, error) {
+	if err := authn.ValidateResolved(appCfg.Authn); err != nil {
+		return nil, err
+	}
+	if err := authz.ValidateResolved(appCfg.Authz); err != nil {
+		return nil, err
+	}
+	authz.LogResolved(appCfg.Authz)
+	if appCfg.Authn.Mode == authn.ModeOff {
+		logrus.Warn("auth.mode=off: authentication and authorization are disabled (dev/test only)")
+	}
+
 	metricsCtx, metricsCancel := context.WithCancel(context.Background())
 	metricsClient, err := metrics.New(metricsCtx, metrics.Config{
 		Addr:            appCfg.MetricsAddr,
@@ -113,7 +123,7 @@ func createServer(
 	)
 	if appCfg.Authz.Enabled {
 		wired, err := authz.Wire(appCfg.Authz,
-			httpgw.AuthzCatalog(appCfg.Authz.Owner, appCfg.Authz.ModelFilter),
+			httpgw.AuthzCatalog(appCfg.Authz.PolicyOwner, appCfg.Authz.ModelID),
 			appCfg.ServiceName, metricsClient)
 		if err != nil {
 			metricsCancel()
@@ -151,17 +161,20 @@ func createServer(
 			tsPool.Close()
 			return nil, fmt.Errorf("init user jwt verifier: %w", err)
 		}
-		serviceVerifier, err = jwt.NewVerifier(jwt.Config{
-			Issuer:      appCfg.Authn.Issuer,
-			JWKSURL:     appCfg.Authn.JWKSURL,
-			JWKSRefresh: appCfg.Authn.JWKSRefresh,
-			ClockSkew:   appCfg.Authn.ClockSkew,
-		}, authnMetrics)
-		if err != nil {
-			metricsCancel()
-			_ = redisClient.Close()
-			tsPool.Close()
-			return nil, fmt.Errorf("init service jwt verifier: %w", err)
+		if len(appCfg.Authn.ServiceAudiences) > 0 {
+			serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+				Issuer:           appCfg.Authn.Issuer,
+				JWKSURL:          appCfg.Authn.JWKSURL,
+				AllowedAudiences: appCfg.Authn.ServiceAudiences,
+				JWKSRefresh:      appCfg.Authn.JWKSRefresh,
+				ClockSkew:        appCfg.Authn.ClockSkew,
+			}, authnMetrics)
+			if err != nil {
+				metricsCancel()
+				_ = redisClient.Close()
+				tsPool.Close()
+				return nil, fmt.Errorf("init service jwt verifier: %w", err)
+			}
 		}
 	}
 
@@ -183,10 +196,9 @@ func createServer(
 	logger := logrus.NewEntry(logrus.StandardLogger())
 	ginEngine := platformserver.NewGinEngine(appCfg.ServiceName, logger)
 	ginEngine.Use(httpgw.AuthMiddleware(httpgw.AuthConfig{
-		Mode:              appCfg.Authn.Mode,
-		TrustProxyHeaders: appCfg.TrustProxyHeaders,
-		Verifier:          userVerifier,
-	}, casdoor.ParseUserinfo, permissionChecker))
+		Mode:     appCfg.Authn.Mode,
+		Verifier: userVerifier,
+	}, permissionChecker))
 
 	gwCtx, gwCancel := context.WithCancel(context.Background())
 	if err := httpgw.Mount(gwCtx, ginEngine, telemetrySvc); err != nil {

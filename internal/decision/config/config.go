@@ -46,9 +46,6 @@ type Config struct {
 	Resource  ClientConfig
 	Dispatch  ClientConfig
 
-	// TrustProxyHeaders requires X-Userinfo and a permission check.
-	// False bypasses the PEP for local debugging.
-	TrustProxyHeaders bool
 	// Authn wires service-side user JWT verification; resolved from the
 	// shared options shape by authn.Resolve.
 	Authn authn.Resolved
@@ -132,7 +129,6 @@ func CreateFromOptions(opts *options.Options) *Config {
 		JWT:     opts.Auth.JWT,
 		Service: opts.Auth.Service,
 	})
-	authEnabled := opts.Auth.TrustProxyHeaders || authnResolved.Enabled()
 
 	return &Config{
 		HTTPAddr:              opts.Decision.HTTPAddr,
@@ -164,11 +160,9 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Timeout: opts.Dispatch.Timeout,
 			Breaker: newBreaker("decision->dispatch", opts.Dispatch.CircuitBreaker),
 		},
-		TrustProxyHeaders: opts.Auth.TrustProxyHeaders,
-		Authn:             authnResolved,
+		Authn: authnResolved,
 		Authz: authz.Resolve(opts.Auth.Authz, authz.ResolveParams{
-			TrustProxyHeaders:          authEnabled,
-			ServiceName:                opts.Decision.ServiceName,
+			AuthEnabled:                authnResolved.Enabled(),
 			DefaultHealthyAfter:        time.Minute,
 			DefaultStaleAfter:          5 * time.Minute,
 			DefaultDenyWritesWhenStale: true,

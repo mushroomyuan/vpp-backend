@@ -2,6 +2,7 @@ package options
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
@@ -24,11 +25,8 @@ type Options struct {
 // AuthOptions configures HTTP identity middleware (service-side user JWT
 // verification) plus the local Casbin PDP.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when true.
-	// When false, auth is bypassed for local direct :8088 debugging.
-	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
-	// off falls back to the legacy trust-proxy-headers path.
+	// Mode is enforce|off. off disables authentication and authorization
+	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
 	// JWT verifies northbound user tokens.
 	JWT authn.JWTConfig `mapstructure:"jwt"`
@@ -116,6 +114,7 @@ type CircuitBreakerOptions struct {
 func NewOptions() *Options {
 	interval := 60 * time.Second
 	return &Options{
+		Auth: AuthOptions{Mode: authn.ModeEnforce},
 		Decision: DecisionOptions{
 			HTTPAddr:         "127.0.0.1:8088",
 			MetricsAddr:      ":9108",
@@ -215,6 +214,21 @@ func (o *Options) Validate() []error {
 	}
 	if o.Dispatch.GRPCAddr == "" {
 		errs = append(errs, fmt.Errorf("dispatch.grpc-addr must not be empty"))
+	}
+	if err := authn.ValidateMode(o.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Auth.JWT.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Auth.Service.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Auth.Authz.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Auth.Authz.ValidatePolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

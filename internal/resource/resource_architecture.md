@@ -143,7 +143,7 @@ flowchart LR
 | **批量导入** | 同步单事务：单请求上限 5000 条（`MaxImportItems`），可选 idempotency_key 派生确定性 ID（UUID v5），已存在行查重跳过（skipped_count），超时重试不产生重复；失败整体回滚，无补偿机制 |
 | **事件非对称（与 Gateway 的约定）** | CU 删除/禁用 → 发事件，Gateway 自动 disable mapping；CU 创建 → 不自动建 mapping（创建时还不知道 ExternalSystem/ExternalID，Onboarding 由管理端显式两步走） |
 | **事务型 outbox** | 所有变更事件（含 import.completed）与业务写入在**同一事务**落 `resource_event_outbox`，OutboxRelay 轮询 claim（`FOR UPDATE SKIP LOCKED`）后投递 Kafka，失败指数退避、卡死（publishing 超 2 分钟）自动回收；语义 at-least-once，消费方需幂等 |
-| **优雅降级** | Kafka 未配置 → log-only 发布器，relay 照常标记 published，不影响 CRUD；`auth.trust-proxy-headers: false` → 本地直连 :8082 跳过鉴权（仅供调试） |
+| **优雅降级** | Kafka 未配置 → log-only 发布器，relay 照常标记 published，不影响 CRUD；`auth.mode: off` → 本地直连 :8082 跳过鉴权（仅供调试） |
 | **优雅停机** | SIGINT/SIGTERM → 先停 gRPC/HTTP 新流量 → 等 OutboxRelay 退出 → flush Kafka → 最后停 metrics（30s deadline）；未投递的 outbox 行重启后由 relay 续投 |
 
 ## 五、与其它服务的边界

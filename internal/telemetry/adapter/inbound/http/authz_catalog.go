@@ -9,9 +9,9 @@ func AuthzCatalog(owner, model string) authz.Catalog {
 		Model:   model,
 		Service: "telemetry",
 		Entries: []authz.CatalogEntry{
-			{Object: "telemetry:telemetry", Actions: []string{"read"}},
-			{Object: "telemetry:snapshots", Actions: []string{"read"}},
-			{Object: "telemetry:aggregation", Actions: []string{"read"}},
+			{Object: "telemetry:telemetry", Actions: []string{authz.ActionRead}},
+			{Object: "telemetry:snapshots", Actions: []string{authz.ActionRead}},
+			{Object: "telemetry:aggregation", Actions: []string{authz.ActionRead}},
 		},
 	}
 }

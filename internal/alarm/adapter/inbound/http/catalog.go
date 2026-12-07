@@ -3,6 +3,8 @@ package http
 import (
 	"net/http"
 	"strings"
+
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
 const catalogObject = "alarm:alerts"
@@ -14,7 +16,7 @@ func actionOf(method, path string) string {
 	case strings.HasSuffix(path, "/close"):
 		return "close"
 	case method == http.MethodGet || method == http.MethodHead:
-		return "read"
+		return authz.ActionRead
 	default:
 		return ""
 	}

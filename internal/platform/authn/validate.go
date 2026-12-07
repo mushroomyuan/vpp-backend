@@ -1,0 +1,105 @@
+package authn
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ValidateMode checks the mode enum and the environment gate for off.
+// off is only allowed in local/test environments; empty and unknown values
+// are rejected so misconfiguration cannot silently fail open.
+func ValidateMode(m Mode, env string) error {
+	switch m {
+	case ModeEnforce:
+		return nil
+	case ModeOff:
+		if !isInsecureEnv(env) {
+			return fmt.Errorf("auth.mode=off is only allowed when APP_ENV is dev|local|test|ci (got %q)", env)
+		}
+		return nil
+	case "":
+		return fmt.Errorf("auth.mode is required (enforce|off)")
+	default:
+		return fmt.Errorf("auth.mode must be enforce|off, got %q", m)
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func isInsecureEnv(env string) bool {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "dev", "local", "test", "ci":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateResolved fails fast for enforce mode before listeners start:
+// user JWT verification needs issuer, JWKS URL, and audience.
+func ValidateResolved(r Resolved) error {
+	switch r.Mode {
+	case ModeOff:
+		return nil
+	case ModeEnforce:
+		if !r.JWTEnabled {
+			return fmt.Errorf("auth.mode=enforce requires auth.jwt.issuer and auth.jwt.jwks-url")
+		}
+		if strings.TrimSpace(r.Audience) == "" {
+			return fmt.Errorf("auth.mode=enforce requires auth.jwt.audience")
+		}
+		if containsString(r.ServiceAudiences, r.Audience) {
+			return fmt.Errorf("auth.mode=enforce: auth.jwt.audience %q must not be a gRPC service caller (rpc-allowlist[].callers)", r.Audience)
+		}
+		return nil
+	default:
+		return fmt.Errorf("auth.mode must be enforce|off, got %q", r.Mode)
+	}
+}
+
+// ValidateExternalForEnforce ensures the gateway's external ingest route is
+// not mounted anonymously when authentication is enforced.
+func ValidateExternalForEnforce(m Mode, enabled bool) error {
+	if m == ModeEnforce && !enabled {
+		return fmt.Errorf("auth.mode=enforce requires auth.external.keys for gateway telemetry:ingest")
+	}
+	return nil
+}
+
+// ValidateDurations rejects malformed or non-positive auth tuning values.
+// An empty string means "use the code default" (applied by Resolve); anything
+// else must parse and be greater than zero, so a typo fails startup instead of
+// silently reverting to the default.
+func (c JWTConfig) ValidateDurations() error {
+	if err := validateDuration("auth.jwt.jwks-refresh", c.JWKSRefresh); err != nil {
+		return err
+	}
+	return validateDuration("auth.jwt.clock-skew", c.ClockSkew)
+}
+
+// ValidateDurations rejects a malformed or non-positive refresh margin.
+func (c ServiceConfig) ValidateDurations() error {
+	return validateDuration("auth.service.refresh-margin", c.RefreshMargin)
+}
+
+func validateDuration(name, value string) error {
+	if value == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return fmt.Errorf("%s: invalid duration %q: %w", name, value, err)
+	}
+	if d <= 0 {
+		return fmt.Errorf("%s must be positive, got %q", name, value)
+	}
+	return nil
+}

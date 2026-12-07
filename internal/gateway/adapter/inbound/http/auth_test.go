@@ -1,31 +1,14 @@
 package http
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
-
-func encodeUserinfo(t *testing.T, tenant, role string) string {
-	t.Helper()
-	b, err := json.Marshal(map[string]any{
-		"sub":   "u1",
-		"owner": tenant,
-		"name":  role,
-		"roles": []map[string]string{{"name": role, "owner": tenant}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
 
 func mappingPolicies() []authz.PolicyRule {
 	return []authz.PolicyRule{
@@ -53,10 +36,10 @@ func mustHealthyChecker(t *testing.T) *authz.Checker {
 	return c
 }
 
-func TestAuthMiddleware_BypassWhenTrustFalse(t *testing.T) {
+func TestAuthMiddleware_OffModeBypasses(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: false}, nil, nil))
+	r.Use(AuthMiddleware(offConfig(), nil))
 	r.GET("/api/v1/tenants/default/mappings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -67,10 +50,10 @@ func TestAuthMiddleware_BypassWhenTrustFalse(t *testing.T) {
 	}
 }
 
-func TestAuthMiddleware_RequireUserinfo(t *testing.T) {
+func TestAuthMiddleware_RequireBearer(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/default/mappings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
@@ -84,12 +67,12 @@ func TestAuthMiddleware_RequireUserinfo(t *testing.T) {
 func TestAuthMiddleware_ViewerCannotWrite(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.POST("/api/v1/tenants/default/mappings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/default/mappings", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "viewer"))
+	req.Header.Set("Authorization", bearer("default", "viewer"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("code=%d", w.Code)
@@ -99,12 +82,12 @@ func TestAuthMiddleware_ViewerCannotWrite(t *testing.T) {
 func TestAuthMiddleware_OperatorCanWrite(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.POST("/api/v1/tenants/default/mappings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/default/mappings", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "operator"))
+	req.Header.Set("Authorization", bearer("default", "operator"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("code=%d", w.Code)
@@ -114,12 +97,12 @@ func TestAuthMiddleware_OperatorCanWrite(t *testing.T) {
 func TestAuthMiddleware_OperatorCannotDelete(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.DELETE("/api/v1/tenants/default/mappings/m1", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/default/mappings/m1", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "operator"))
+	req.Header.Set("Authorization", bearer("default", "operator"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("code=%d", w.Code)
@@ -129,12 +112,12 @@ func TestAuthMiddleware_OperatorCannotDelete(t *testing.T) {
 func TestAuthMiddleware_TenantMismatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, mustHealthyChecker(t)))
+	r.Use(AuthMiddleware(enforceConfig(), mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/other/mappings", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/other/mappings", nil)
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "viewer"))
+	req.Header.Set("Authorization", bearer("default", "viewer"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("code=%d", w.Code)
@@ -151,8 +134,8 @@ func TestRegisterRoutes_IngestBypassesUserAuth(t *testing.T) {
 		authCalled = true
 		c.AbortWithStatus(http.StatusUnauthorized)
 	}
-	// Register with nil app will panic on handler — use AuthMiddleware with trust
-	// and mount ingest manually to assert separation is in router grouping.
+	// Register with a nil app would panic in the handler; mount the two groups
+	// manually to assert the separation is in router grouping.
 	v1 := r.Group("/api/v1/tenants/:tenant_id")
 	v1.POST("/telemetry:ingest", func(c *gin.Context) { c.Status(http.StatusAccepted) })
 	mappings := v1.Group("")

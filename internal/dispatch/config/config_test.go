@@ -28,8 +28,11 @@ func TestRepoYAML_OutboundServiceCredentials(t *testing.T) {
 	if !cfg.Authn.ServiceEnabled {
 		t.Fatal("repo YAML must enable the outbound service token source")
 	}
-	if cfg.Authn.ClientID != "vpp-dispatch-svc" || cfg.Authn.Scope != "internal" {
-		t.Fatalf("client-id=%q scope=%q, want vpp-dispatch-svc / internal", cfg.Authn.ClientID, cfg.Authn.Scope)
+	if cfg.Authn.ClientID != "vpp-dispatch-svc" {
+		t.Fatalf("client-id=%q, want vpp-dispatch-svc", cfg.Authn.ClientID)
+	}
+	if len(cfg.Authn.ServiceAudiences) != 1 || cfg.Authn.ServiceAudiences[0] != "vpp-decision-svc" {
+		t.Fatalf("service audiences=%v", cfg.Authn.ServiceAudiences)
 	}
 }
 

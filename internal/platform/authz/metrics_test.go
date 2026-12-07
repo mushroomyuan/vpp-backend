@@ -42,8 +42,8 @@ func TestMetrics_DecisionAndSync(t *testing.T) {
 		Effect:    "Allow",
 	}}}
 	s := NewSyncerWithMetrics(src, c, Config{
-		Owner:       "default",
-		ModelFilter: "default/vpp-rbac",
+		PolicyOwner: "default",
+		ModelID:     "default/vpp-rbac",
 	}, m)
 	if err := s.SyncOnce(context.Background()); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestMetrics_SyncFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewSyncerWithMetrics(&staticSource{err: context.DeadlineExceeded}, c, Config{Owner: "default"}, m)
+	s := NewSyncerWithMetrics(&staticSource{err: context.DeadlineExceeded}, c, Config{PolicyOwner: "default"}, m)
 	if err := s.SyncOnce(context.Background()); err == nil {
 		t.Fatal("expected error")
 	}

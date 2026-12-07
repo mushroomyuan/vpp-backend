@@ -30,8 +30,8 @@ func fixedResolver(svc identity.ServiceIdentity, err error) ServiceIdentityResol
 	}
 }
 
-func rules(method string, callers []string, enforce bool) map[string]authn.ServiceRule {
-	return map[string]authn.ServiceRule{method: {Callers: callers, Enforce: enforce}}
+func rules(method string, callers []string) map[string]authn.ServiceRule {
+	return map[string]authn.ServiceRule{method: {Callers: callers}}
 }
 
 func TestServiceAuthOffBypasses(t *testing.T) {
@@ -53,7 +53,7 @@ func TestServiceAuthEnforceAllowlisted(t *testing.T) {
 	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
 		Mode:     authn.ModeEnforce,
 		Resolver: fixedResolver(identity.ServiceIdentity{Name: "vpp-gateway-svc"}, nil),
-		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}, false),
+		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}),
 	})
 	got, err := invokeService(t, interceptor, func(ctx context.Context, req any) (any, error) {
 		svc, ok := identity.ServiceFromContext(ctx)
@@ -71,7 +71,7 @@ func TestServiceAuthEnforceNotAllowlisted(t *testing.T) {
 	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
 		Mode:     authn.ModeEnforce,
 		Resolver: fixedResolver(identity.ServiceIdentity{Name: "vpp-intruder-svc"}, nil),
-		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}, false),
+		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}),
 	})
 	_, err := invokeService(t, interceptor, okHandler)
 	if status.Code(err) != codes.PermissionDenied {
@@ -80,7 +80,6 @@ func TestServiceAuthEnforceNotAllowlisted(t *testing.T) {
 }
 
 func TestServiceAuthEnforceUnknownMethod(t *testing.T) {
-	// Method absent from Rules → fail-closed under enforce.
 	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
 		Mode:     authn.ModeEnforce,
 		Resolver: fixedResolver(identity.ServiceIdentity{Name: "vpp-gateway-svc"}, nil),
@@ -92,24 +91,11 @@ func TestServiceAuthEnforceUnknownMethod(t *testing.T) {
 	}
 }
 
-func TestServiceAuthPerMethodEnforceEscalates(t *testing.T) {
-	// Global observe, but this method escalates to enforce.
-	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
-		Mode:     authn.ModeObserve,
-		Resolver: fixedResolver(identity.ServiceIdentity{}, errors.New("missing token")),
-		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}, true),
-	})
-	_, err := invokeService(t, interceptor, okHandler)
-	if status.Code(err) != codes.Unauthenticated {
-		t.Fatalf("expected Unauthenticated under escalated method, got %v", err)
-	}
-}
-
 func TestServiceAuthEnforceMissingToken(t *testing.T) {
 	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
 		Mode:     authn.ModeEnforce,
 		Resolver: fixedResolver(identity.ServiceIdentity{}, errors.New("missing token")),
-		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}, false),
+		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}),
 	})
 	_, err := invokeService(t, interceptor, okHandler)
 	if status.Code(err) != codes.Unauthenticated {
@@ -117,39 +103,21 @@ func TestServiceAuthEnforceMissingToken(t *testing.T) {
 	}
 }
 
-func TestServiceAuthObserveAllowsInvalid(t *testing.T) {
-	calls := 0
+func TestServiceAuthEnforceNilResolverFailsClosed(t *testing.T) {
 	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
-		Mode:     authn.ModeObserve,
-		Resolver: fixedResolver(identity.ServiceIdentity{}, errors.New("missing token")),
-		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}, false),
+		Mode:  authn.ModeEnforce,
+		Rules: rules(testMethod, []string{"vpp-gateway-svc"}),
 	})
-	_, err := invokeService(t, interceptor, func(ctx context.Context, req any) (any, error) {
-		calls++
-		return "ok", nil
-	})
-	if err != nil {
-		t.Fatalf("observe mode must not reject: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("handler calls=%d", calls)
+	_, err := invokeService(t, interceptor, okHandler)
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("expected Internal, got %v", err)
 	}
 }
 
-func TestServiceAuthObserveAttachesIdentityWhenValid(t *testing.T) {
-	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{
-		Mode:     authn.ModeObserve,
-		Resolver: fixedResolver(identity.ServiceIdentity{Name: "vpp-gateway-svc"}, nil),
-		Rules:    rules(testMethod, []string{"vpp-gateway-svc"}, false),
-	})
-	_, err := invokeService(t, interceptor, func(ctx context.Context, req any) (any, error) {
-		svc, ok := identity.ServiceFromContext(ctx)
-		if !ok || svc.Name != "vpp-gateway-svc" {
-			return nil, errors.New("identity not attached in observe mode")
-		}
-		return "ok", nil
-	})
-	if err != nil {
-		t.Fatalf("observe mode should attach identity: %v", err)
+func TestServiceAuthInvalidModeFailsClosed(t *testing.T) {
+	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{Mode: "observe"})
+	_, err := invokeService(t, interceptor, okHandler)
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("expected Internal, got %v", err)
 	}
 }

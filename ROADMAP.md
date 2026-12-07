@@ -33,7 +33,7 @@
 
 | 项 | 说明 | 处理方式 |
 |---|---|---|
-| dispatch/telemetry 的 gRPC PEP 缺少可信接入点 | 曾缺等价于 APISIX OIDC 的验签注入 | **已解决（2026-08 Gate 0+）**：`:9081` h2c + Path C OIDC；dispatch 全方法 + telemetry 读 RPC；Ingest 仍机机直连。默认 `trust-proxy-headers: false`；联调用 `make run-*-secured`。勿用 `proxy-rewrite` 删 `x-userinfo`。详见 `docs/APISIX.md` §11.7、`AUTHZ_RUNBOOK.md` §6 |
+| dispatch/telemetry 的 gRPC 用户 PEP 缺少可信接入点 | 旧方案依赖 APISIX 注入 `x-userinfo`，服务无法自证 | **已由 ADR-001 服务自验签取代**：HTTP 走用户 JWT；gRPC 入站只做服务 token 校验（`auth.service.*` + `auth.rpc-allowlist`）。旧 `trust-proxy-headers` / `x-userinfo` PEP 已删除；详见 `docs/AUTHN_AUTHZ_ARCHITECTURE.md` |
 | 是否要把 HTTP+gRPC 一起升级为服务自验签 JWT 的零信任模型 | 复审时讨论过「gRPC 单独自验签、HTTP 不变」会破坏架构一致性（两条协议对"后端信任什么"给出不同答案），因此否决了这个局部方案 | 列为独立的未来架构决策，如果要做必须 HTTP + gRPC 一起升级，不在当前 gRPC 补洞范围内 |
 | APISIX 是否覆盖客户端伪造的 `X-Userinfo` | 理论上 `ngx.req.set_header` 是覆盖语义，未实测验证 | 建议做一次实验：合法 Bearer + 伪造 `X-Userinfo` 同时发送，确认后者被覆盖 |
 | 业务端口直接监听在 host 网络 | 旧 `:8082/:8083/:500x` 已离开 host（不再 `make run-*`）。kind extraPortMappings 仍把 NodePort `:30082/:30083/:30003/:30006` 映到 WSL，供 compose APISIX hairpin；直连这些口仍绕过 APISIX。simulator / alarm / **decision** / **forecast** 仅 ClusterIP。 | **本轮已收口旧 host 口**（`make k8s-exposure-check`）。真正只经 APISIX 要等 APISIX 进集群后拿掉 extraPortMappings。 |

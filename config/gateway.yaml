@@ -10,12 +10,10 @@ gateway:
   # Empty: skip Consul. Discovery is YAML / K8s Service DNS.
   consul-addr: ""
 
-  # When true: require X-Userinfo + Casbin on mappings routes (AUTHZ C10b).
-  # When false: auth bypass for local direct :8083 debugging.
+  # Service-side JWT verification + east-west service token.
   auth:
-    trust-proxy-headers: false
-    # Service-side JWT verification + east-west service token.
-    mode: observe
+    # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
+    mode: enforce
     jwt:
       issuer: http://host.docker.internal:8000
       audience: vpp-resource-dev-client
@@ -23,16 +21,15 @@ gateway:
       jwks-refresh: 15m
       clock-skew: 30s
     # Outbound client_credentials source: gateway calls resource + telemetry.
+    # Casdoor sets aud/azp from this client-id; no scope is requested.
     service:
       token-url: http://127.0.0.1:8000/api/login/oauth/access_token
       client-id: vpp-gateway-svc
       client-secret: vpp-gateway-svc-secret
-      scope: internal
       refresh-margin: 30s
     rpc-allowlist:
       - method: /gatewaypb.GatewayService/ExecuteCommand
         callers: [vpp-dispatch-svc]
-        enforce: false   # dispatch now sends service tokens; flip once observed clean
     # Inbound API-key verification for the EMS ingest endpoint (external systems).
     # Pilot: static keys; production moves to a hashed registry.
     external:
@@ -40,18 +37,21 @@ gateway:
         - name: vpp-simulator
           key: vpp-dev-simulator-key
     authz:
-      casdoor-url: http://127.0.0.1:8000
-      casdoor-organization: built-in
-      casdoor-application: app-built-in
-      casdoor-username: admin
-      casdoor-password: "123"
-      owner: default
-      model-filter: default/vpp-rbac
+      casdoor:
+        url: http://127.0.0.1:8000
+        organization: built-in
+        application: app-built-in
+        username: admin
+        password: "123"
+      policy:
+        owner: default
+        model: vpp-rbac
       snapshot-path: ./data/gateway-authz-snapshot.json
       sync-interval: 30s
       healthy-after: 5m
       stale-after: 30m
       allow-read-when-invalid: false
+      register-catalog: true
 
 database:
   driver: postgres

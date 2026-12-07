@@ -51,26 +51,6 @@ func TestOffPassthrough(t *testing.T) {
 	}
 }
 
-func TestObserveMissingKeyContinues(t *testing.T) {
-	r, attached := newRouter(t, Config{Mode: authn.ModeObserve, Resolver: staticResolver()})
-	if w := post(t, r, ""); w.Code != http.StatusOK {
-		t.Fatalf("observe missing code=%d", w.Code)
-	}
-	if *attached {
-		t.Fatal("missing key must not attach identity")
-	}
-}
-
-func TestObserveInvalidKeyContinues(t *testing.T) {
-	r, attached := newRouter(t, Config{Mode: authn.ModeObserve, Resolver: staticResolver()})
-	if w := post(t, r, "wrong"); w.Code != http.StatusOK {
-		t.Fatalf("observe invalid code=%d", w.Code)
-	}
-	if *attached {
-		t.Fatal("invalid key must not attach identity")
-	}
-}
-
 func TestEnforceMissingKeyRejects(t *testing.T) {
 	r, _ := newRouter(t, Config{Mode: authn.ModeEnforce, Resolver: staticResolver()})
 	if w := post(t, r, ""); w.Code != http.StatusUnauthorized {
@@ -92,5 +72,19 @@ func TestEnforceValidKeyAttachesClient(t *testing.T) {
 	}
 	if !*attached {
 		t.Fatal("valid key must attach identity")
+	}
+}
+
+func TestEnforceNilResolverFailsClosed(t *testing.T) {
+	r, _ := newRouter(t, Config{Mode: authn.ModeEnforce})
+	if w := post(t, r, "k-sim"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("nil resolver code=%d", w.Code)
+	}
+}
+
+func TestInvalidModeFailsClosed(t *testing.T) {
+	r, _ := newRouter(t, Config{Mode: "observe", Resolver: staticResolver()})
+	if w := post(t, r, "k-sim"); w.Code != http.StatusInternalServerError {
+		t.Fatalf("invalid mode code=%d", w.Code)
 	}
 }

@@ -34,7 +34,6 @@ type Config struct {
 	DefaultCommandTimeout time.Duration
 	DefaultMaxRetries     int
 
-	TrustProxyHeaders bool
 	// Authn wires service-side user JWT verification and the east-west
 	// caller allowlist; resolved from the shared options shape by authn.Resolve.
 	Authn authn.Resolved
@@ -70,7 +69,6 @@ func CreateFromOptions(opts *options.Options) *Config {
 		Service:      a.Service,
 		RPCAllowlist: a.RPCAllowlist,
 	})
-	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
 
 	return &Config{
 		GRPCAddr:              opts.Dispatch.GRPCAddr,
@@ -92,14 +90,13 @@ func CreateFromOptions(opts *options.Options) *Config {
 			DispatchTopic: opts.Kafka.DispatchTopic,
 			GroupID:       opts.Kafka.GroupID,
 		},
-		TrustProxyHeaders: a.TrustProxyHeaders,
-		Authn:             authnResolved,
+		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:          authEnabled,
-			ServiceName:                opts.Dispatch.ServiceName,
+			AuthEnabled:                authnResolved.Enabled(),
 			DefaultHealthyAfter:        time.Minute,
 			DefaultStaleAfter:          5 * time.Minute,
 			DefaultDenyWritesWhenStale: true,
+			DefaultSnapshotPath:        "./data/dispatch-authz-snapshot.json",
 		}),
 		RateLimit: RateLimitConfig{
 			SubmitTask: newLimiter(opts.Dispatch.RateLimit.SubmitTask),

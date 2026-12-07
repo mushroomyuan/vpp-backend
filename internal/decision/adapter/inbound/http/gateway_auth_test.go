@@ -3,7 +3,6 @@ package httpgateway
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,7 +17,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/decision/application"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/evaluation"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 )
@@ -37,7 +35,7 @@ func TestGateway_AuthAndEnablePrecheck(t *testing.T) {
 	})
 
 	engine := gin.New()
-	engine.Use(AuthMiddleware(AuthConfig{TrustProxyHeaders: true}, casdoor.ParseUserinfo, gatewayChecker(t)))
+	engine.Use(AuthMiddleware(enforceConfig(), gatewayChecker(t)))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := Mount(ctx, engine, grpcinbound.NewServer(app)); err != nil {
@@ -134,16 +132,7 @@ func gatewayChecker(t *testing.T) *authz.Checker {
 
 func userinfo(t *testing.T, tenant, role string) map[string]string {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{
-		"sub":   "u1",
-		"owner": tenant,
-		"name":  role,
-		"roles": []map[string]string{{"name": role, "owner": tenant}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return map[string]string{"X-Userinfo": base64.StdEncoding.EncodeToString(raw)}
+	return map[string]string{"Authorization": bearer(tenant, role)}
 }
 
 type nopMetrics struct{}

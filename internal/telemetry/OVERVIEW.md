@@ -54,7 +54,7 @@ Ingest
 
 - 读 RPC 映射到本地 Casbin（`telemetry:telemetry` / `telemetry:snapshots` / `telemetry:aggregation` 的 `read`）。
 - `IngestTelemetry` 通过 `SkipUserAuth` 绕过用户 PEP，依赖 gateway → telemetry 的网络边界。
-- PEP 只在 `auth.trust-proxy-headers=true` 时装配；默认 false，本地直连 `:5003` 不做鉴权。
+- gRPC 入站只做服务 token 校验；用户读走 HTTP，由 `auth.mode` 控制 JWT 验签 + 本地 Casbin。`auth.mode: off` 时本地直连不做鉴权。
 - 逐 RPC 令牌桶限流默认全关，且只覆盖 `ingest`、`query-aggregation`、`get-fleet-snapshot`。
 
 ### 8. 只有 gRPC，没有 HTTP 入口

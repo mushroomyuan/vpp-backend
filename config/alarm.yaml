@@ -7,13 +7,13 @@ alarm:
   http-addr: 127.0.0.1:8087
   metrics-addr: 127.0.0.1:9107
 
-  # auth.mode off falls back to trust-proxy-headers (legacy Path C); observe
-  # and enforce verify the user JWT in-service instead. Northbound entry is
-  # APISIX /alarm/* (OIDC). Alarm has no gRPC ingress, so there is no
-  # east-west allowlist here.
+  # enforce verifies the user JWT in-service; off disables authentication and
+  # authorization and is only valid in local/dev. Northbound entry is APISIX
+  # /alarm/* (OIDC). Alarm has no gRPC ingress, so there is no east-west
+  # allowlist here.
   auth:
-    trust-proxy-headers: false
-    mode: observe
+    # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
+    mode: enforce
     jwt:
       issuer: http://host.docker.internal:8000
       audience: vpp-resource-dev-client
@@ -21,18 +21,21 @@ alarm:
       jwks-refresh: 15m
       clock-skew: 30s
     authz:
-      casdoor-url: http://127.0.0.1:8000
-      casdoor-organization: built-in
-      casdoor-application: app-built-in
-      casdoor-username: admin
-      casdoor-password: "123"
-      owner: default
-      model-filter: default/vpp-rbac
+      casdoor:
+        url: http://127.0.0.1:8000
+        organization: built-in
+        application: app-built-in
+        username: admin
+        password: "123"
+      policy:
+        owner: default
+        model: vpp-rbac
       snapshot-path: ./data/alarm-authz-snapshot.json
       sync-interval: 30s
       healthy-after: 5m
       stale-after: 30m
       allow-read-when-invalid: false
+      register-catalog: true
 
   rules:
     dispatch-task-failed:

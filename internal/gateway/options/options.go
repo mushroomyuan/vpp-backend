@@ -2,6 +2,7 @@ package options
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
@@ -32,13 +33,11 @@ type GatewayOptions struct {
 	Auth AuthOptions `mapstructure:"auth"`
 }
 
-// AuthOptions configures Gateway HTTP identity middleware (APISIX X-Userinfo /
-// Casdoor) plus service-side JWT verification and east-west service tokens.
+// AuthOptions configures HTTP user-JWT verification and east-west service
+// tokens.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when true (mappings via APISIX OIDC).
-	// When false, auth is bypassed for local direct :8083 debugging.
-	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	// Mode is enforce|off. off disables authentication and authorization
+	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
 	// JWT verifies northbound user tokens.
 	JWT authn.JWTConfig `mapstructure:"jwt"`
@@ -130,6 +129,7 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Gateway: GatewayOptions{
+			Auth:        AuthOptions{Mode: authn.ModeEnforce},
 			GRPCAddr:    ":5005",
 			HTTPAddr:    ":8083",
 			MetricsAddr: ":9104",
@@ -206,6 +206,21 @@ func (o *Options) Validate() []error {
 		if o.Database.DBName == "" {
 			errs = append(errs, fmt.Errorf("database.dbname must not be empty (or set database.dsn)"))
 		}
+	}
+	if err := authn.ValidateMode(o.Gateway.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Gateway.Auth.JWT.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Gateway.Auth.Service.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Gateway.Auth.Authz.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Gateway.Auth.Authz.ValidatePolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

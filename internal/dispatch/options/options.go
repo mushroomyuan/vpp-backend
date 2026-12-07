@@ -2,6 +2,7 @@ package options
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
@@ -55,11 +56,8 @@ type RateLimitRule struct {
 // AuthOptions configures HTTP user-JWT verification and the east-west caller
 // allowlist for dispatch.
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when true.
-	// When false, auth is bypassed for local direct :5006 debugging.
-	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
-	// off falls back to the legacy trust-proxy-headers path.
+	// Mode is enforce|off. off disables authentication and authorization
+	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
 	// JWT verifies northbound user tokens.
 	JWT authn.JWTConfig `mapstructure:"jwt"`
@@ -132,6 +130,7 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Dispatch: DispatchOptions{
+			Auth:                  AuthOptions{Mode: authn.ModeEnforce},
 			GRPCAddr:              ":5006",
 			HTTPAddr:              ":8089",
 			MetricsAddr:           ":9105",
@@ -183,6 +182,21 @@ func (o *Options) Validate() []error {
 	}
 	if o.Database.DSN == "" && o.Database.Host == "" {
 		errs = append(errs, fmt.Errorf("database.host or database.dsn must be set"))
+	}
+	if err := authn.ValidateMode(o.Dispatch.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Dispatch.Auth.JWT.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Dispatch.Auth.Service.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Dispatch.Auth.Authz.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Dispatch.Auth.Authz.ValidatePolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

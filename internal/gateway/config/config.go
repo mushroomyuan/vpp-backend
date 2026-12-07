@@ -23,7 +23,6 @@ type Config struct {
 	BindingCacheTTL    time.Duration
 	BindingCacheMaxAge time.Duration
 
-	TrustProxyHeaders bool
 	// Authn wires service-side JWT verification + east-west service tokens;
 	// resolved from the shared options shape by authn.Resolve.
 	Authn authn.Resolved
@@ -51,9 +50,6 @@ func CreateFromOptions(opts *options.Options) *Config {
 		RPCAllowlist: a.RPCAllowlist,
 		External:     a.External,
 	})
-	// Authz PDP is on whenever the legacy PEP or the new verifier is on.
-	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
-
 	return &Config{
 		GRPCAddr:          opts.Gateway.GRPCAddr,
 		HTTPAddr:          opts.Gateway.HTTPAddr,
@@ -70,13 +66,12 @@ func CreateFromOptions(opts *options.Options) *Config {
 		},
 		BindingCacheTTL:    opts.BindingCache.TTL,
 		BindingCacheMaxAge: opts.BindingCache.MaxAge,
-		TrustProxyHeaders:  a.TrustProxyHeaders,
 		Authn:              authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   authEnabled,
-			ServiceName:         opts.Gateway.ServiceName,
+			AuthEnabled:         authnResolved.Enabled(),
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,
+			DefaultSnapshotPath: "./data/gateway-authz-snapshot.json",
 		}),
 	}
 }

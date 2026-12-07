@@ -27,9 +27,9 @@ type Resolver func(ctx context.Context, key string) (string, error)
 
 // Config configures Middleware.
 type Config struct {
-	// Mode is off/observe/enforce. off (or the zero value) disables verification.
+	// Mode is enforce or off. off (or the zero value) disables verification.
 	Mode authn.Mode
-	// Resolver validates the key. nil disables verification (passthrough).
+	// Resolver validates the key. It must be non-nil in enforce mode.
 	Resolver Resolver
 	// KeyHeader is the header carrying the key. Defaults to X-API-KEY.
 	KeyHeader string
@@ -37,16 +37,25 @@ type Config struct {
 	Metrics *authn.Metrics
 }
 
-// Middleware verifies the external-system API key. observe records failures
-// and continues; enforce rejects with 401. A verified key attaches an
-// identity.ExternalClient to the request context.
+// Middleware verifies the external-system API key. off bypasses verification;
+// enforce rejects missing or invalid keys with 401.
 func Middleware(cfg Config) gin.HandlerFunc {
 	if cfg.KeyHeader == "" {
 		cfg.KeyHeader = "X-API-KEY"
 	}
 	return func(c *gin.Context) {
-		if cfg.Mode.IsZero() || cfg.Resolver == nil {
+		switch cfg.Mode {
+		case authn.ModeOff:
 			c.Next()
+			return
+		case authn.ModeEnforce:
+			// continue below
+		default:
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "invalid auth mode"})
+			return
+		}
+		if cfg.Resolver == nil {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "api key resolver not configured"})
 			return
 		}
 		if c.Request.Method == http.MethodOptions {
@@ -57,7 +66,7 @@ func Middleware(cfg Config) gin.HandlerFunc {
 		key := strings.TrimSpace(c.GetHeader(cfg.KeyHeader))
 		if key == "" {
 			cfg.record(authn.KeyVerifyMissing)
-			cfg.failOrNext(c, "missing API key")
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing API key"})
 			return
 		}
 
@@ -67,7 +76,7 @@ func Middleware(cfg Config) gin.HandlerFunc {
 		}
 		if err != nil || name == "" {
 			cfg.record(authn.KeyVerifyInvalid)
-			cfg.failOrNext(c, "invalid API key")
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid API key"})
 			return
 		}
 
@@ -76,15 +85,6 @@ func Middleware(cfg Config) gin.HandlerFunc {
 		c.Request = c.Request.WithContext(identity.NewExternalContext(c.Request.Context(), client))
 		c.Next()
 	}
-}
-
-// failOrNext rejects in enforce mode and otherwise continues (observe).
-func (c Config) failOrNext(g *gin.Context, message string) {
-	if c.Mode == authn.ModeEnforce {
-		g.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": message})
-		return
-	}
-	g.Next()
 }
 
 func (c Config) record(result string) {

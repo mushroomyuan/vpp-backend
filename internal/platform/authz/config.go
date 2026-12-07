@@ -13,8 +13,8 @@ type Config struct {
 	// still evaluate read actions against the cache (default false = fail-closed).
 	AllowReadWhenInvalid bool
 
-	// DenyWritesWhenStale: when TierStale, deny any action other than "read"
-	// (control-class services such as dispatch; default false).
+	// DenyWritesWhenStale: when TierStale, deny any action that is not a read
+	// (authz.ActionRead; control-class services such as dispatch; default false).
 	DenyWritesWhenStale bool
 
 	// SafetyNetRole: only this role is allowed when there is no usable policy
@@ -28,12 +28,14 @@ type Config struct {
 	// SyncInterval for CasdoorSyncer.Run (default 30s).
 	SyncInterval time.Duration
 
-	// Owner is the Casdoor organization whose permissions are pulled (default "default").
-	Owner string
+	// PolicyOwner is the Casdoor organization whose role/permission definitions
+	// are replicated locally (default "default"). It is a platform policy
+	// source, not a tenant selector.
+	PolicyOwner string
 
-	// ModelFilter: if non-empty, only permissions whose Model equals this id
-	// (e.g. "default/vpp-rbac") are imported.
-	ModelFilter string
+	// ModelID is the Casdoor model id ("<owner>/<model>") whose permissions are
+	// imported (default "default/vpp-rbac").
+	ModelID string
 }
 
 // DefaultConfig returns production-oriented defaults for management-class services.
@@ -44,8 +46,8 @@ func DefaultConfig() Config {
 		AllowReadWhenInvalid: false,
 		SafetyNetRole:        "admin",
 		SyncInterval:         30 * time.Second,
-		Owner:                "default",
-		ModelFilter:          "default/vpp-rbac",
+		PolicyOwner:          "default",
+		ModelID:              "default/" + DefaultPolicyModel,
 	}
 }
 
@@ -64,8 +66,11 @@ func (c Config) withDefaults() Config {
 	if out.SyncInterval <= 0 {
 		out.SyncInterval = d.SyncInterval
 	}
-	if out.Owner == "" {
-		out.Owner = d.Owner
+	if out.PolicyOwner == "" {
+		out.PolicyOwner = d.PolicyOwner
+	}
+	if out.ModelID == "" {
+		out.ModelID = PolicyModelID(out.PolicyOwner, DefaultPolicyModel)
 	}
 	if out.StaleAfter < out.HealthyAfter {
 		out.StaleAfter = out.HealthyAfter

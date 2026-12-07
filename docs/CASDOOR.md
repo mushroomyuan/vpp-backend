@@ -11,7 +11,7 @@
 | 层次 | 组件 | 职责 |
 |------|------|------|
 | IdP | **Casdoor** | 用户 / 组织 / 角色；登录；JWT **签发** |
-| PEP | **APISIX**（C2） | 校验 Bearer；注入 `X-Userinfo` |
+| 认证 | **APISIX + 服务**（C2/C3） | APISIX 前置验 Bearer；服务侧再验 JWT（不使用 `X-Userinfo`） |
 | 细粒度授权 | **Resource**（C3） | 解析身份；租户校验；RBAC |
 | EMS 机机 | APISIX `key-auth` | **不经 Casdoor**（Phase 1 已完成） |
 
@@ -23,9 +23,9 @@ Casdoor :8000
     │  2. Authorization: Bearer <JWT>
     ▼
 APISIX :9080 /resource/*   ← C2 openid-connect
-    │  X-Userinfo
+    │  Authorization: Bearer（透传）
     ▼
-Resource :8082             ← C3 middleware
+Resource :8082             ← C3 middleware（自验 JWT）
 ```
 
 业务代码 **不引入** `casdoor-sdk-go`。换 IdP 时：改 APISIX `discovery` + 重写 claim→`identity.Principal` 映射（见 §7.6）；**不要**让 usecase 依赖 Casdoor 字段名。
@@ -39,8 +39,8 @@ make infra-up          # Postgres 等
 make casdoor-up        # 确保 casdoor 库 + 起容器
 make casdoor-init      # 等待就绪 + 校验种子 + Password Grant 冒烟
 make apisix-up && make apisix-init   # Phase 2：/resource/* OIDC
-# 经 APISIX 联调前：config/resource.yaml → auth.trust-proxy-headers: true
-make run-resource      # 或 make run-all
+# 服务侧默认 auth.mode: enforce，会自己验 Authorization Bearer
+make run-resource AUTH_MODE=enforce   # 或 make run-all AUTH_MODE=enforce
 ```
 
 完整验收步骤见 **§11 端到端联调清单**。
@@ -116,7 +116,7 @@ flowchart LR
 种子内容摘要：
 
 - Organization `default`（= VPP `tenant_id`）
-- Application `vpp-resource`：`grantTypes` **必须含** `password`（否则 C1 `casdoor-token` 报 `unsupported_grant_type`）；`tokenFormat=JWT-Custom`，`tokenFields` 只含 C3 需要的 `Owner/Name/Id/IsAdmin/Roles`（默认 `JWT` 会把全部 Permission 对象打进 access_token，admin JWT ~10KB，APISIX 报 `400 Request Header Or Cookie Too Large`）
+- Application `vpp-resource`：`grantTypes` **必须含** `password`（否则 C1 `casdoor-token` 报 `unsupported_grant_type`）、**不得含** `client_credentials`（用户应用只发人类登录 token；机器 token 走 `vpp-*-svc`）；`tokenFormat=JWT-Custom`，`tokenFields` 只含 C3 需要的 `Owner/Name/Id/IsAdmin/Roles`（默认 `JWT` 会把全部 Permission 对象打进 access_token，admin JWT ~10KB，APISIX 报 `400 Request Header Or Cookie Too Large`）
 - Cert `cert-vpp`：固定 PEM，避免每次重启 JWKS 漂移
 - Roles：`admin` / `operator` / `viewer`；用户同名绑定
 
@@ -141,19 +141,16 @@ flowchart LR
 
 ---
 
-## 6. Header 信任边界（C3）
+## 6. 服务侧 JWT 验签（C3）
 
-经 APISIX 的 `/resource/*` 才是受保护入口。  
-**直连** `http://127.0.0.1:8082` 在 `auth.trust-proxy-headers: false`（默认）时**整段鉴权旁路**，便于本地调试业务。
+经 APISIX 的 `/resource/*` 是受保护入口；服务侧不再信任 `X-Userinfo`，而是自己验 `Authorization: Bearer`。
 
-| `resource.auth.trust-proxy-headers` | 行为 |
-|-------------------------------------|------|
-| `false`（默认，直连调试） | **不读**客户端伪造的 `X-Userinfo`；鉴权全关 |
-| `true`（经 APISIX 推荐） | **强制**合法 `X-Userinfo`；缺/非法 → 401；再做租户 + RBAC |
+| `resource.auth.mode` | 行为 |
+|----------------------|------|
+| `off` | 认证 + 鉴权全旁路，仅 dev/test |
+| `enforce` | 验签失败 401；租户 / RBAC 拒绝 403 |
 
-禁止第三种：`false` 时仍信任伪造 header（等于开后门）。
-
-经 APISIX 联调时请在 [`config/resource.yaml`](../config/resource.yaml) 设 `trust-proxy-headers: true` 并重启 Resource。
+旧的 `auth.trust-proxy-headers` 已删除；不要再按旧文档去打开它。`auth.mode: off` 仅 dev/test 可用，生产配 `off` 会启动失败。
 
 K8s 后旧 `:8082` 已离开 host；集群内是 ClusterIP。compose APISIX 仍经 kind NodePort `:30082` hairpin，从 WSL 直连该口仍绕过 APISIX（见 `discussion/k8s网络拓扑.md` §5）。
 
@@ -164,7 +161,7 @@ K8s 后旧 `:8082` 已离开 host；集群内是 ClusterIP。compose APISIX 仍�
 | 组件 | 路径 |
 |------|------|
 | VPP 身份契约 `Principal` | [`internal/platform/identity/identity.go`](../internal/platform/identity/identity.go) |
-| Casdoor claim → `Principal`（ACL） | [`internal/platform/authn/casdoor/userinfo.go`](../internal/platform/authn/casdoor/userinfo.go) |
+| Casdoor claim → `Principal`（ACL） | [`internal/platform/authn/claims.go`](../internal/platform/authn/claims.go) |
 | Gin 中间件（租户 + PermissionChecker） | [`internal/resource/adapter/inbound/http/auth.go`](../internal/resource/adapter/inbound/http/auth.go) |
 | 目录映射 `resourceOf` / `actionOf` | [`catalog.go`](../internal/resource/adapter/inbound/http/catalog.go) |
 | 本地 PDP + 策略同步 | [`internal/platform/authz/`](../internal/platform/authz/) |
@@ -181,7 +178,7 @@ K8s 后旧 `:8082` 已离开 host；集群内是 ClusterIP。compose APISIX 仍�
 路径含 `/api/tenants/{id}/...` 时：`id` 必须等于 `Identity.TenantID`，否则 **403**。  
 `/api/imports/{assets|cus|points}:submit` 无 path tenant：不做路径租户校验（本期不做 body 租户深校验），但权限上等同于对应资源的 `write`（导入 asset 需要 `resource:assets:write`，其余同理）。
 
-经 APISIX 联调前：`auth.trust-proxy-headers: true`（同时启用 Casdoor 策略同步，见 `auth.authz.*`）。
+经 APISIX 联调前：保持 `auth.mode: enforce`（PDP 与 Casdoor 策略同步始终启用，见 `auth.authz.*`）；本地直联可用 `off`。
 
 单元测试：`go test ./middleware/ ./authz/`（platform）、`go test ./adapter/inbound/http/`（resource）。
 
@@ -285,15 +282,16 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 | Claim | 值 |
 |-------|-----|
 | `iss` | `http://host.docker.internal:8000`（与 `app.conf` origin 一致） |
-| `aud` | `["vpp-resource-dev-client"]` |
-| `azp` | `vpp-resource-dev-client` |
+| `aud` | 用户 token：`["vpp-resource-dev-client"]`；服务 token：`["vpp-<svc>-svc"]` |
+| `azp` | 与 `aud` 相同的 client_id |
+| `scope` | 不再使用；Casdoor 会回显请求参数，但服务端不再据此判权 |
 | `tokenType` | `access-token` |
 | JWT `kid` | `cert-vpp` |
 
 ### 对 C2 / C3 的约定
 
-- **C2**：APISIX `openid-connect` + `set_userinfo_header: true` → 转发 **`X-Userinfo`**（整包）；不在网关拆 `X-Roles`。
-- **C3**：`casdoor.ParseUserinfo` 按上表映射后，用 `Principal.TenantID` / `Roles` 做 path 租户与 RBAC。
+- **C2**：APISIX `openid-connect` 验 Bearer 并透传 `Authorization`；`X-Userinfo` 仍会注入，但服务侧不再读取。
+- **C3**：服务侧验 `Authorization: Bearer` 后，用 `authn.ParseClaims` 映射 `Principal.TenantID` / `Roles`，再做 path 租户与 RBAC。
 
 复现：`make -s casdoor-token USER=admin DECODE=1`。
 
@@ -304,10 +302,10 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 | 层 | 内容 | 替换 IdP 时 |
 |----|------|-------------|
 | **稳定** | `identity.Principal` + Resource RBAC（`admin`/`operator`/`viewer`） | 尽量不动 |
-| **Casdoor ACL** | [`authn/casdoor/userinfo.go`](../internal/platform/authn/casdoor/userinfo.go) + 本节 claim 表 | **重写映射**；更新 §7.5 实测样例 |
+| **Casdoor ACL** | [`authn/claims.go`](../internal/platform/authn/claims.go) + 本节 claim 表 | **重写映射**；更新 §7.5 实测样例 |
 | **运维** | APISIX `discovery` / client_id / secret | 改 IdP 端点与凭证 |
 
-不做 `ports.UserinfoMapper` 多实现：当前只有 Casdoor。文件名与注释标明「这是 Casdoor 形状」，避免把 `owner` 误当成行业标准 OIDC。
+解析入口统一在 `authn.ParseClaims`：当前只有 Casdoor。注释标明「这是 Casdoor 形状」，避免把 `owner` 误当成行业标准 OIDC。
 
 ---
 
@@ -321,11 +319,11 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 | `400 Request Header Or Cookie Too Large`（经 APISIX） | access_token 仍是默认 `JWT`（整包 User + Permission） | `make casdoor-init` 会把 `vpp-resource` 改成 `JWT-Custom`；再重新 `make -s casdoor-token` |
 | OIDC / token 全 401（接 APISIX 后） | JWKS 缓存旧钥；或 DB 被 wipe 后钥变了 | 固定 cert + 重启 APISIX；`make apisix-init` |
 | 有效 token 仍 401 | discovery/JWKS 不可达 | Casdoor `origin` 必须是 `host.docker.internal:8000` |
-| 经 APISIX 200 但直连像没鉴权 | `trust-proxy-headers: false` | 预期（§6）；联调请改为 `true` |
+| 经 APISIX 200 但直连像没鉴权 | `auth.mode: off` | 预期（§6）；联调请改为 `enforce` |
 | 403 tenant mismatch | path tenant ≠ JWT `owner` | 用 `default` path，或换对应 org 用户 |
 | 403 role cannot perform | viewer 写 / operator 删 | 换 `USER=admin` 或按 §6.1 矩阵 |
 | Admin API Basic 认证怪错 | Casdoor 把 Basic 当 client_id | 用 session 登录（`init.sh` 已如此） |
-| 直连 :8082 像没鉴权 | `trust-proxy-headers: false` | 预期，见 §6 |
+| 直连 :8082 像没鉴权 | `auth.mode: off` | 预期，见 §6 |
 
 ---
 
@@ -336,7 +334,7 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 | **C0** | compose、种子、init 校验、镜像 pin | ✅ |
 | **C1** | `make casdoor-token`；JWT decode 记录 claim 格式 | ✅ |
 | **C2** | APISIX `/resource/*`：`openid-connect` + `set_userinfo_header` | ✅ |
-| **C3** | Resource 解析 `X-Userinfo` + 租户 + RBAC（按 §7.5 映射） | ✅ |
+| **C3** | Resource 验用户 JWT + 租户 + RBAC（按 §7.5 映射） | ✅ |
 | **C4** | 联调清单 + 与 APISIX.md / architecture 文档闭环 | ✅ |
 | **C5+** | 集中式授权（Casdoor PAP + 本地 Casbin PDP） | 见 [`AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md)；**C5–C10 已完成**（C10a/b/c） |
 
@@ -351,10 +349,10 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 - [`migrations/initdb/60-casdoor-db.sh`](../migrations/initdb/60-casdoor-db.sh)
 - [`deploy/apisix/`](../deploy/apisix/)（C2）
 - [`internal/platform/identity/identity.go`](../internal/platform/identity/identity.go)（C3 · VPP `Principal`）
-- [`internal/platform/authn/casdoor/userinfo.go`](../internal/platform/authn/casdoor/userinfo.go)（C3 · Casdoor ACL）
+- [`internal/platform/authn/claims.go`](../internal/platform/authn/claims.go)（C3 · Casdoor ACL）
 - [`internal/platform/authz/`](../internal/platform/authz/)（C6 · PermissionChecker / Casbin / Syncer）
 - [`internal/resource/adapter/inbound/http/auth.go`](../internal/resource/adapter/inbound/http/auth.go)（C7 · PEP）
-- [`config/resource.yaml`](../config/resource.yaml) — `auth.trust-proxy-headers` / `auth.authz.*`
+- [`config/resource.yaml`](../config/resource.yaml) — `auth.mode` / `auth.jwt.*` / `auth.authz.*`
 - [`docs/K8S_DEPLOYMENT.md`](K8S_DEPLOYMENT.md) — 本机 kind；Resource 经 APISIX NodePort
 - [`docs/AUTHZ_TEST.md`](AUTHZ_TEST.md)（C5–C7 联调测试）
 
@@ -365,7 +363,7 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 > C5–C7 授权同步与「改 Casdoor 权限是否生效」见 **[`AUTHZ_TEST.md`](AUTHZ_TEST.md)**（含 Syncer、降级、最小验收清单）。  
 > 下文保留 C4 认证门卫冒烟；与 `AUTHZ_TEST.md` §4 可对照执行。
 
-前提：Postgres / Casdoor / APISIX 已起；[`config/resource.yaml`](../config/resource.yaml) 中 **`auth.trust-proxy-headers: true`**；Resource 已 `make run-resource`（或 `run-all`）。
+前提：Postgres / Casdoor / APISIX 已起；[`config/resource.yaml`](../config/resource.yaml) 保持 **`auth.mode: enforce`**（本地直联可用 `off`）；Resource 已 `make run-resource AUTH_MODE=enforce`（或 `run-all AUTH_MODE=enforce`）。
 
 ```bash
 make casdoor-init
@@ -398,6 +396,6 @@ curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
 # → 401；带 Key 则按 Gateway 是否在跑返回 200/502
 ```
 
-直连调试（跳过鉴权）：保持 `trust-proxy-headers: false`，访问 `http://127.0.0.1:8082/api/tenants/...`（**不要**伪造 `X-Userinfo` 当正式鉴权）。
+直连调试（跳过鉴权）：保持 `auth.mode: off`，访问 `http://127.0.0.1:8082/api/tenants/...`（**不要**伪造 `X-Userinfo` 当正式鉴权）。
 
 Claim 自检：`make -s casdoor-token USER=admin DECODE=1` → 看 `mapping_for_c3`。

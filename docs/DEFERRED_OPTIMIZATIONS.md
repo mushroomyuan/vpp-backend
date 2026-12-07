@@ -2,7 +2,7 @@
 
 记录**评审确认合理、但当前不实施**的优化改动（部分条目是待后续服务审查处理的结构性问题）。每条包含：背景、暂缓理由（含当时的结构性前提）、复评触发条件。前提变化（如并发模型改变）时优先复核相关条目。
 
-最近更新：2026-12-01
+最近更新：2026-12-06
 
 ---
 
@@ -69,7 +69,9 @@
 - **复评触发**：审查 gateway 服务时；gateway 出现第二类人管接口时；或出现因路由/PEP 漂移导致的 401、越权、审计缺失案例。
 - **关联**：与 D-9 同源（调用来源/信任域混在一个入口），层次不同（HTTP 路径 vs gRPC 方法）。
 
-## D-9 北向与东西向 gRPC 共用端口：PEP 无法区分调用来源
+## D-9 北向与东西向 gRPC 共用端口：PEP 无法区分调用来源（已过时）
+
+> 2026-12-03：`trust-proxy-headers` 与 gRPC 用户 PEP 已删除；gRPC 入站改为服务 token 鉴权，北向/东西向不再共用同一套用户 PEP。以下保留为历史记录。
 
 - **位置**：`internal/dispatch/server.go`、`internal/telemetry/server.go`（`grpcauth` 挂载）；`deploy/apisix/init.sh`（`:9081` gRPC 路由）；`internal/decision/adapter/outbound/{dispatch,telemetry,resource}_grpc`（出站 client）。
 - **现象**：`DispatchService.SubmitTask` 这类方法**既被 decision 直连调用**（ClusterIP，**不带任何身份 metadata**），**又在 APISIX `/dispatchpb.DispatchService/*` 路由内**（北向带 `x-userinfo`），方法级旁路不成立；`TelemetryService.GetSnapshots` 则是**只被 decision 调用**（不在 APISIX 的 4 条读 RPC 路由里），但 PEP 对全方法生效、无 bypass 名单，开启后同样会被拦；telemetry 侧的同类例子还有 `QueryAggregation`——它在 4 条北向路由内，同时被 forecast 直连调用。`WithMachineBypass` 只对 `IngestTelemetry` 做了方法级旁路，上述场景都不覆盖。服务侧 PEP 是进程级拦截器，无法区分"经 APISIX 来的人"与"直连来的服务"；**注意：东西向调用根本不经过 APISIX（直连 ClusterIP），所以挡住它们的是服务侧 PEP，不是边缘网关；网关的 OIDC 只作用于北向。**
@@ -86,6 +88,8 @@
 
 ## D-10 权限目录注册：一次性执行、失败不重试、无指标
 
+> 2026-12-03：`authz` 现在只要 `auth.mode != off` 就启用，目录注册默认执行；下面“暂缓理由”中的 `trust-proxy-headers` 前提已不成立，保留为历史记录。
+
 - **位置**：`internal/platform/authz/wire.go`（`Wiring.Start` 中 `RegisterCatalog` 失败只 `Warn` 并继续）、`internal/platform/authz/catalog.go`（`RegisterCatalog` 遇首个错误即返回）、`internal/platform/authz/metrics.go`（只有 sync / decision 指标）。
 - **现象**：目录注册只在服务启动时调用一次；失败后没有重试、没有指标/告警，只能等下次重启补齐。`RegisterCatalog` 逐条 upsert，**部分成功后失败会留下残缺目录**。影响分档：有种子权限的服务（resource / dispatch / gateway / telemetry）基本无感（种子已建对象与绑定）；无种子的（alarm / decision）缺对象 → 所有角色 403（fail-closed，不会误放行）；若 Casdoor 整体不可达，注册与同步同时失败 → 冷启动安全网（仅 `admin`）。注意：**注册成功 ≠ 可用**——`catalog-*` 的 Roles 为空，仍需在 Casdoor 绑定角色并同步下来。
 - **暂缓理由（2026-12-01）**：`trust-proxy-headers` 默认 `false`，注册默认根本不执行；已启用场景集中在有种子权限的服务，失败可感度低。修法涉及重试节流、指标与（可选）启动策略，先记录，等鉴权改造（ADR-001 P0–P2）一并处理更合适。
@@ -95,3 +99,83 @@
   3. 部分成功：建议改成"累计错误、返回已处理条数"，或在下一轮重试时补齐；不要让一次失败的 upsert 中断后续条目。
   4. 对无种子权限的服务（alarm / decision）可选 fail-fast：注册失败即拒绝启动（用配置项如 `require-catalog: true` 表达，不要在代码里硬编码服务名）。
 - **复评触发**：开启 `trust-proxy-headers` 的服务增多；或出现因目录缺失导致的 403；或部署顺序不稳定（业务服务先于 Casdoor 启动）成为常态。
+
+---
+
+**2026-12-06 认证鉴权评审新增项（D-11 – D-17）**
+
+> 仍处于“未处理”的 U2–U15 见 [AUTHN_AUTHZ_CONFIG_STATUS.md](AUTHN_AUTHZ_CONFIG_STATUS.md) §3；本备忘录只记录已决定暂缓或明确不做的项。
+
+## D-11 Access token TTL 24h → 30min（建议值，配合 refresh 静默刷新）
+
+- **位置**：`deploy/casdoor/conf/init_data.json`（六个应用块均为 `expireInHours: 24` / `refreshExpireInHours: 168`，例如 :206-207）、`deploy/casdoor/init/build_init_data.py:111`、`deploy/casdoor/init_service_clients.sh:71`。
+- **内容**：access token 现在 24h，refresh token 7d。用户-角色绑定、禁用/删除用户都签在 JWT 里；服务本地验签不查 Casdoor，所以这些变更要等 access token 过期才生效，最坏 24h。角色→权限的 policy 变更不受影响，syncer 30s 内生效。
+- **暂缓理由（2026-12-06）**：把 `expireInHours` 改成 `0.5` 本身只是配置改动，但**不能只改 TTL**：没有前端 refresh 静默刷新，用户会每 30 分钟被踢回登录页。正确做法是 TTL 与 refresh 契约一起落地；前端尚未开发，现在改没有收益。因此本条不是单纯的配置项，而是需要前端配合的契约。
+- **若实施，注意**：
+  1. access 30min（管理面可 15min），refresh 保持 7d 并开启轮换；前端在到期前静默刷新，刷新时 Casdoor 重新读取当前角色。
+  2. 退出登录/禁用不会撤销已签发的 access token；应急撤销应改角色权限或停用角色（30s 内 policy sync 生效），只解绑用户不生效。
+  3. 六个应用块、生成脚本、生成结果要同步改；只改运行中的 Casdoor 会被下一次 init 覆盖。
+- **复评触发**：前端登录页开始开发；上生产前；或出现“离职/禁用用户仍可用旧 token”的安全事件。
+
+## D-12 单平台 API audience + 共享 application 的租户登录
+
+- **决策（2026-12-06）**：
+  1. 北向用户 API 只用一个平台级 `aud`，六个服务共用，不按微服务拆；`aud` 是信任边界/API 标识，不是部署单元。
+  2. 前端一个 Web 应用，Casdoor 用**共享 application**：一个应用实例服务所有租户 org，某租户的 clientId 为 `<clientId>-org-<org>`（shared app 只能由 `built-in` 组织创建；规则见 [Casdoor Shared Application](https://casdoor.ai/docs/application/shared-application/)）。
+  3. 租户仍以 Casdoor org 为身份投影：`owner` claim = 租户；`aud` = 平台 API；`roles` = 权限；路径 `{tenant}` 必须等于 `owner`。
+- **现状**：用户 verifier 只支持单值 `auth.jwt.audience`；Casdoor 应用 `vpp-resource` 绑 `default` org；`deploy/casdoor/token.sh` 走 password grant；Casdoor 3.125.0 的 password grant 忽略 `resource`，token 的 `aud` 等于 clientId（共享应用则是 `-org-` 后缀的 clientId），不是 API 标识。
+- **暂缓理由（2026-12-06）**：前端未开发，当前只有一个租户 `default`；现在把 `auth.jwt.audience` 切成 API 标识会让现有 password-grant token 全部 401。落地前提是前端改用授权码 + PKCE 并在 authorize/token 请求带 `resource`，这属于前端工作。
+- **若实施，注意**：
+  1. 定值：生产 `https://api.vpp.example.com`（换成真实域名），开发可用 APISIX 地址或继续用 clientId；六个服务 `auth.jwt.audience` 一致，靠 env 覆盖区分环境。
+  2. 前端登录：授权码 + PKCE，`resource` 在 authorize 与 token 两处一致；租户从子域名/企业代码解析，选 `<clientId>-org-<tenant>` 登录。
+  3. 后端：单值 aud 够用，不改代码；若过渡期 password grant 必须与前端共存，再加 `auth.jwt.audiences` 列表（两个值），否则不要加。
+  4. APISIX `openid-connect` 默认不校验 `aud == client_id`；上线前用带 `resource` 的 token 实测 `set_userinfo_header`，必要时调 `claim_validator`。
+  5. shared app 的 `-org-` 后缀只影响登录 clientId，不影响 token 的 `aud`（有 `resource` 时）。
+- **复评触发**：前端登录页开发；第二个租户开通；APISIX 开启 aud 校验；Casdoor 升级后 password grant 支持 `resource`（届时可简化前端流程）。
+
+## D-13 策略同步：规则 hash 无变化时跳过快照写盘
+
+- **位置**：`internal/platform/authz/syncer.go`（每次成功同步都写 `snapshot-path`）、`snapshot.go`。
+- **内容**：30s 全量拉取后，即使规则集没变也会原子写一次快照文件；多副本时写放大更明显。可对规范化后的规则集算 hash，与上次比较，相同则跳过写盘（内存策略仍可替换/保持）。
+- **暂缓理由（2026-12-06）**：当前规则量小、租户少，30s 一次写盘成本可忽略；hash 的规范化（排序、字段裁剪）如果做错，可能导致该写的没写，反而增加一致性风险。先记录，等规则量或多副本压力出现再做。
+- **若实施，注意**：hash 输入必须是稳定排序后的 `(ptype, subject, object, action, ...)`；首次启动/快照缺失时必须写；同步失败不能更新 hash。
+- **复评触发**：规则数达到数千；多副本生产部署；快照写盘 I/O 或 Casdoor 拉取成为可观测瓶颈。
+
+## D-14 策略同步 jitter：避免多副本同时打 Casdoor
+
+- **位置**：`internal/platform/authz/syncer.go`（固定 `sync-interval`，所有副本同一节奏）。
+- **内容**：多副本会在同一时刻全量拉取策略，形成周期性尖峰；可给每个副本的间隔加 ±10–20% 随机抖动，或启动错峰。
+- **暂缓理由（2026-12-06）**：当前单副本/低规则量，Casdoor 压力可忽略；抖动会让“策略变更最坏生效时间”从固定 30s 变成 30s + 抖动，需要同步更新文档里的时效承诺。
+- **若实施，注意**：抖动只加在 sleep 上，不要改变首次启动同步；指标/日志记录实际间隔；对 `stale-after` 的判定留足余量。
+- **复评触发**：多副本生产；Casdoor 出现周期性 CPU/DB 尖峰；策略量增大导致单次同步变慢。
+
+## D-15 权限目录注册改成一次性 Job（U2b）
+
+- **位置**：`internal/platform/authz/wire.go`（每个 Pod 启动都 `RegisterCatalog`）、`catalog.go`；六个服务 `cmd/main.go` / `app.go`；K8s `deploy/k8s/base/*/kustomization.yaml`。
+- **现状**：`Wiring.Start` 在进程启动时调用 `RegisterCatalog`，每个 Pod 每次启动执行一次；K8s 清单目前全部 `replicas: 1`，所以暂时只是每个服务每次启动一次，尚未放大。`RegisterCatalog` 幂等（先 fetch，再 add/update/skip），重复执行不会写坏数据；但多副本滚动会重复读/写 Casdoor，并可能并发 `Add` 同一条权限（失败只 WARN）。
+- **目标**：把注册从常驻服务启动流程拆成一次性 Job。每个服务一个 Job（各自 catalog 不同），Job 用同一镜像的 `register-catalog` 子命令，成功后退出；Deployment 只保留 syncer，配置 `register-catalog: false`。
+- **暂缓理由（2026-12-07）**：当前 `replicas: 1`，没有多副本放大；改 Job 需要新增注册入口、六个 Job 清单、Job 重建/顺序处理，收益与复杂度不匹配。D-10 已记录注册失败不重试/无指标；本条只解决执行位置。
+- **若实施，注意**：
+  1. 代码：六个服务加 `register-catalog` 子命令（加载配置 → 构造 `AuthzCatalog` → `authz.RegisterCatalog` → 退出）；可抽 `RegisterCatalogOnce` 复用 client。不能直接调 `Wiring.Start`（会进入 Syncer 常驻）。
+  2. K8s：每个服务一个 Job（`restartPolicy: Never`、`backoffLimit`、`ttlSecondsAfterFinished`），同一镜像，`args` 指定子命令；Deployment 的 ConfigMap 设 `register-catalog: false`。
+  3. 顺序：`kubectl apply -k` 不保证 Job 先于 Deployment；可接受短暂 403（fail-closed），或用 initContainer/标记/Helm hook 等；Job 的 pod template 不可变，`apply` 前要删旧 Job 或用版本化名字。
+  4. 不要用 InitContainer 替代 Job：InitContainer 每个 Pod 都跑，不能解决多副本重复注册。
+- **复评触发**：任一服务 `replicas > 1`；滚动/重启频繁导致 Casdoor 重复写或审计噪声；Casdoor 管理员凭据需要从业务 Pod 移除。
+
+## D-16 租户自定义角色：暂不做，角色词表保持平台统一
+
+- **位置**：`authz.policy.owner` / `policy.model`（平台策略组织 `default/vpp-rbac`）、Casdoor 各租户 org 的角色桩。
+- **现状**：角色由平台管理员在平台策略组织定义，权限（`p` 规则）只存在于平台策略；租户 org 里的同名角色只是绑定用的桩，不带权限；租户管理员只做“用户 ↔ 角色”绑定。角色名是全局词表。
+- **暂缓理由（2026-12-06）**：业务还没出现“租户要自己定义角色/权限”的需求；一旦支持，就要么多组织策略同步、要么把 tenant 作为 Casbin domain 引入，正是当前明确不做的方向。先保持平台统一角色，避免提前复杂化。
+- **若实施，注意**：需要每租户策略组织/模型，或 Casbin `dom` 模型；还要解决角色名冲突、平台角色与租户角色优先级、迁移与回滚。
+- **复评触发**：租户提出自定义角色/权限；平台角色词表无法覆盖业务；租户管理员需要改权限而不只是绑定。
+
+## D-17 明确不做（除非触发条件出现）
+
+| 方向 | 结论 | 原因 | 触发条件 |
+| --- | --- | --- | --- |
+| 多组织策略同步 | 不做 | 只同步平台策略组织；租户 org 只放角色桩。多组织会让策略来源和冲突解决复杂化 | 租户自定义角色（D-16） |
+| tenant 进 Casbin | 不做 | 租户隔离由路径 `{tenant}` + JWT `owner` 前置校验保证；Casbin 只做角色→权限 | 需要跨租户策略或租户级权限 |
+| 每请求打 Casdoor（introspection/userinfo） | 不做 | 本地 JWT 验签 + 30s policy sync 已够；每请求打 IdP 把 Casdoor 变成硬依赖和延迟瓶颈 | 需要秒级撤销且 TTL 方案不可接受；届时优先 token version/denylist，而不是每请求 introspection |
+
+> 这些不是“以后一定做”，而是当前明确不选；触发条件出现时重新评估，不要因为顺手就加。

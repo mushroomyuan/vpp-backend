@@ -42,7 +42,7 @@ func TestAuthMiddleware_EnforceJWT(t *testing.T) {
 	r.Use(AuthMiddleware(AuthConfig{
 		Mode:     authn.ModeEnforce,
 		Verifier: fakeUserVerifier{claims: jwtClaims("default", "viewer")},
-	}, nil, mustHealthyChecker(t)))
+	}, mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/default/alarms", func(c *gin.Context) {
 		if _, ok := PrincipalFromGin(c); !ok {
 			t.Fatal("verified principal not attached")
@@ -75,7 +75,7 @@ func TestAuthMiddleware_EnforceJWTRejectsMissingToken(t *testing.T) {
 	r.Use(AuthMiddleware(AuthConfig{
 		Mode:     authn.ModeEnforce,
 		Verifier: fakeUserVerifier{err: errors.New("bad token")},
-	}, nil, mustHealthyChecker(t)))
+	}, mustHealthyChecker(t)))
 	r.GET("/api/v1/tenants/default/alarms", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()

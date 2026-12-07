@@ -2,6 +2,7 @@ package options
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
@@ -25,10 +26,8 @@ type AlarmOptions struct {
 }
 
 type AuthOptions struct {
-	// TrustProxyHeaders requires valid X-Userinfo when Mode is off (Path C
-	// via APISIX). When off and false, auth is bypassed for local :8087 debug.
-	TrustProxyHeaders bool `mapstructure:"trust-proxy-headers"`
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
+	// Mode is enforce|off. off disables authentication and authorization
+	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
 	// JWT verifies northbound user tokens.
 	JWT authn.JWTConfig `mapstructure:"jwt"`
@@ -89,6 +88,7 @@ type KafkaOptions struct {
 func NewOptions() *Options {
 	return &Options{
 		Alarm: AlarmOptions{
+			Auth:        AuthOptions{Mode: authn.ModeEnforce},
 			HTTPAddr:    ":8087",
 			MetricsAddr: ":9107",
 			ServiceName: "alarm",
@@ -146,6 +146,18 @@ func (o *Options) Validate() []error {
 		if o.Database.DBName == "" {
 			errs = append(errs, fmt.Errorf("database.dbname must not be empty (or set database.dsn)"))
 		}
+	}
+	if err := authn.ValidateMode(o.Alarm.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Alarm.Auth.JWT.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Alarm.Auth.Authz.ValidateDurations(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := o.Alarm.Auth.Authz.ValidatePolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	return errs
 }

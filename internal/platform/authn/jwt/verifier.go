@@ -23,7 +23,11 @@ type Config struct {
 	// Issuer is the exact `iss` claim value, e.g. "http://host.docker.internal:8000".
 	Issuer string
 	// Audience is the required `aud` value; empty skips the audience check.
+	// Mutually exclusive with AllowedAudiences.
 	Audience string
+	// AllowedAudiences, when non-empty, requires the token's aud claim to
+	// contain at least one of these values. Mutually exclusive with Audience.
+	AllowedAudiences []string
 	// JWKSURL is the IdP's jwks_uri.
 	JWKSURL string
 	// JWKSRefresh is the key-set cache TTL. Defaults to 15m.
@@ -56,6 +60,10 @@ func NewVerifier(cfg Config, m *authn.Metrics) (*Verifier, error) {
 	if cfg.JWKSURL == "" {
 		return nil, fmt.Errorf("jwt: JWKSURL is required")
 	}
+	if cfg.Audience != "" && len(cfg.AllowedAudiences) > 0 {
+		return nil, fmt.Errorf("jwt: Audience and AllowedAudiences are mutually exclusive")
+	}
+	cfg.AllowedAudiences = append([]string(nil), cfg.AllowedAudiences...)
 	if cfg.JWKSRefresh <= 0 {
 		cfg.JWKSRefresh = 15 * time.Minute
 	}
@@ -95,7 +103,12 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (jwt.MapClaims, 
 		return nil, fmt.Errorf("jwt: verify: %w", err)
 	}
 
-	if v.cfg.Audience != "" {
+	if len(v.cfg.AllowedAudiences) > 0 {
+		if err := validateAnyAudience(parsed, v.cfg.AllowedAudiences); err != nil {
+			v.observe(authn.VerifyInvalidClaims)
+			return nil, err
+		}
+	} else if v.cfg.Audience != "" {
 		if err := validateAudience(parsed, v.cfg.Audience); err != nil {
 			v.observe(authn.VerifyInvalidClaims)
 			return nil, err
@@ -186,23 +199,60 @@ func validateAudience(parsed *jwt.Token, want string) error {
 	if !ok {
 		return fmt.Errorf("jwt: unexpected claims type")
 	}
-	aud, ok := claims["aud"]
+	values, ok := audienceValues(claims)
 	if !ok {
-		return fmt.Errorf("jwt: token missing aud claim")
+		return fmt.Errorf("jwt: token missing or invalid aud claim")
 	}
-	switch a := aud.(type) {
-	case string:
-		if a == want {
+	for _, value := range values {
+		if value == want {
 			return nil
 		}
-	case []interface{}:
-		for _, item := range a {
-			if s, ok := item.(string); ok && s == want {
+	}
+	return fmt.Errorf("jwt: token audience %v does not include %q", values, want)
+}
+
+func validateAnyAudience(parsed *jwt.Token, allowed []string) error {
+	claims, ok := parsed.Claims.(jwt.MapClaims)
+	if !ok {
+		return fmt.Errorf("jwt: unexpected claims type")
+	}
+	values, ok := audienceValues(claims)
+	if !ok {
+		return fmt.Errorf("jwt: token missing or invalid aud claim")
+	}
+	for _, value := range values {
+		for _, want := range allowed {
+			if value == want {
 				return nil
 			}
 		}
 	}
-	return fmt.Errorf("jwt: token audience %v does not include %q", aud, want)
+	return fmt.Errorf("jwt: token audience %v does not include any of %v", values, allowed)
+}
+
+func audienceValues(claims jwt.MapClaims) ([]string, bool) {
+	aud, ok := claims["aud"]
+	if !ok {
+		return nil, false
+	}
+	switch values := aud.(type) {
+	case string:
+		return []string{values}, true
+	case []string:
+		return values, true
+	case []interface{}:
+		out := make([]string, 0, len(values))
+		for _, item := range values {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 func resultForError(err error) string {

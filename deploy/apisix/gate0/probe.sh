@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
+# OBSOLETE: the legacy x-userinfo gRPC PEP was removed with auth.trust-proxy-headers.
+# Retained for history only; it will not pass against current services.
 # Gate 0 probe: APISIX plaintext HTTP/2 + dispatch gRPC + openid-connect.
 #
 # Prerequisites:
 #   make casdoor-up && make casdoor-init
 #   make apisix-up && make apisix-init
-#   DISPATCH_AUTH_TRUST_PROXY_HEADERS=true make run-dispatch
-#     (or a secured config; PEP must be on to assert x-userinfo injection)
+#   make run-dispatch (the backend no longer enforces x-userinfo)
 #
 # Usage (repo root):
 #   bash deploy/apisix/gate0/probe.sh
@@ -120,5 +121,5 @@ info "5) grpc-go: viewer + forged admin SubmitTask"
 pass "grpc-go submit probe completed"
 
 echo ""
-echo "Gate 0 probe finished. Review outputs above before enabling trust-proxy by default."
+echo "Gate 0 probe finished (historical; backend x-userinfo PEP is gone)."
 echo "Note: :9081 is plaintext h2c — localhost only; use :9443 TLS for cross-host."

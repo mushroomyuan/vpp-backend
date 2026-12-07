@@ -81,7 +81,7 @@ func (c *Checker) Allow(_ context.Context, principal identity.Principal, resourc
 	case TierHealthy:
 		ok, err = c.enforceLocked(principal, resource, action)
 	case TierStale:
-		if c.cfg.DenyWritesWhenStale && action != "read" {
+		if c.cfg.DenyWritesWhenStale && !IsReadAction(action) {
 			ok = false
 		} else {
 			ok, err = c.enforceLocked(principal, resource, action)
@@ -89,7 +89,7 @@ func (c *Checker) Allow(_ context.Context, principal identity.Principal, resourc
 	default: // TierInvalid
 		if !c.hasPolicies {
 			ok = principal.HasRole(c.cfg.SafetyNetRole)
-		} else if action == "read" && c.cfg.AllowReadWhenInvalid {
+		} else if IsReadAction(action) && c.cfg.AllowReadWhenInvalid {
 			ok, err = c.enforceLocked(principal, resource, action)
 		} else {
 			ok = false

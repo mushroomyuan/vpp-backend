@@ -22,7 +22,6 @@ type Config struct {
 	Kafka KafkaConfig
 	Rules service.Rules
 
-	TrustProxyHeaders bool
 	// Authn wires service-side user JWT verification; resolved from the
 	// shared options shape by authn.Resolve. Alarm has no gRPC ingress
 	// (events arrive via Kafka), so there is no east-west allowlist.
@@ -52,7 +51,6 @@ func CreateFromOptions(opts *options.Options) (*Config, error) {
 		Mode: a.Mode,
 		JWT:  a.JWT,
 	})
-	authEnabled := a.TrustProxyHeaders || authnResolved.Enabled()
 
 	return &Config{
 		HTTPAddr:          opts.Alarm.HTTPAddr,
@@ -67,14 +65,13 @@ func CreateFromOptions(opts *options.Options) (*Config, error) {
 			DispatchGroupID: opts.Kafka.DispatchGroupID,
 			SOEGroupID:      opts.Kafka.SOEGroupID,
 		},
-		Rules:             rules,
-		TrustProxyHeaders: a.TrustProxyHeaders,
-		Authn:             authnResolved,
+		Rules: rules,
+		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
-			TrustProxyHeaders:   authEnabled,
-			ServiceName:         opts.Alarm.ServiceName,
+			AuthEnabled:         authnResolved.Enabled(),
 			DefaultHealthyAfter: 5 * time.Minute,
 			DefaultStaleAfter:   30 * time.Minute,
+			DefaultSnapshotPath: "./data/alarm-authz-snapshot.json",
 		}),
 	}, nil
 }

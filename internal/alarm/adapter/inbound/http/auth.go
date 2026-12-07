@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/identity"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/ginauth"
@@ -32,16 +31,16 @@ func Catalog(method, path string) (resource, action string) {
 	return resourceOf(path), actionOf(method, path)
 }
 
-// AuthMiddleware is alarm's user-JWT / legacy-X-Userinfo PEP. It wires the
+// AuthMiddleware is alarm's user-JWT PEP. It wires the
 // service-specific tenant extractor and catalog into the shared middleware.
-func AuthMiddleware(cfg AuthConfig, parsePrincipal authn.PrincipalParser, checker authz.PermissionChecker) gin.HandlerFunc {
+func AuthMiddleware(cfg AuthConfig, checker authz.PermissionChecker) gin.HandlerFunc {
 	if cfg.TenantID == nil {
 		cfg.TenantID = TenantID
 	}
 	if cfg.Catalog == nil {
 		cfg.Catalog = Catalog
 	}
-	return ginauth.Middleware(cfg, parsePrincipal, checker)
+	return ginauth.Middleware(cfg, checker)
 }
 
 // PrincipalFromGin returns the authenticated principal set by AuthMiddleware.

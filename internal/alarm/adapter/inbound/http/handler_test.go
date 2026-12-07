@@ -17,7 +17,6 @@ import (
 	"github.com/mushroomyuan/vpp-backend/alarm/application/query"
 	"github.com/mushroomyuan/vpp-backend/alarm/domain"
 	"github.com/mushroomyuan/vpp-backend/alarm/domain/model"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 )
 
 type stubList struct {
@@ -164,8 +163,7 @@ func TestAck_ActorFromPrincipalNotBody(t *testing.T) {
 	ack := &stubAck{res: &command.AcknowledgeResult{Alarm: sampleAlarm("a1", "default")}}
 	r := gin.New()
 	RegisterRoutes(r, testApp(nil, nil, ack, nil), AuthMiddleware(
-		AuthConfig{TrustProxyHeaders: true},
-		casdoor.ParseUserinfo,
+		enforceConfig(),
 		mustHealthyChecker(t),
 	))
 
@@ -173,7 +171,7 @@ func TestAck_ActorFromPrincipalNotBody(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/default/alarms/a1/ack",
 		bytes.NewReader([]byte(`{"version":1,"actor":"mallory"}`)))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Userinfo", encodeUserinfo(t, "default", "operator"))
+	req.Header.Set("Authorization", bearer("default", "operator"))
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())

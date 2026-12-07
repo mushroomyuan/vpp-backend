@@ -44,7 +44,7 @@ func TestTokenCachesWithinLifetime(t *testing.T) {
 	srv := tokenServer(t, okHandler([]string{craftJWT(exp)}, &calls))
 
 	src, err := NewSource(Config{
-		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "internal",
+		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s",
 		RefreshMargin: 30 * time.Second,
 	}, nil)
 	if err != nil {
@@ -67,6 +67,33 @@ func TestTokenCachesWithinLifetime(t *testing.T) {
 	}
 }
 
+func TestTokenRequestOmitsScope(t *testing.T) {
+	scopeCh := make(chan string, 1)
+	srv := tokenServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		scopeCh <- r.PostForm.Get("scope")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"access_token":%q,"expires_in":3600}`, craftJWT(time.Now().Add(time.Hour)))
+	})
+
+	src, err := NewSource(Config{
+		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s",
+		RefreshMargin: 30 * time.Second,
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewSource: %v", err)
+	}
+	if _, err := src.Token(context.Background()); err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if got := <-scopeCh; got != "" {
+		t.Fatalf("scope = %q, want empty", got)
+	}
+}
+
 func TestTokenRefreshesWhenNearExpiry(t *testing.T) {
 	var calls int32
 	short := craftJWT(time.Now().Add(20 * time.Second))
@@ -74,7 +101,7 @@ func TestTokenRefreshesWhenNearExpiry(t *testing.T) {
 	srv := tokenServer(t, okHandler([]string{short, long}, &calls))
 
 	src, err := NewSource(Config{
-		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "internal",
+		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s",
 		RefreshMargin: 30 * time.Second,
 	}, nil)
 	if err != nil {
@@ -110,7 +137,7 @@ func TestTokenKeepsStaleOnFailure(t *testing.T) {
 	})
 
 	src, err := NewSource(Config{
-		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "internal",
+		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s",
 		RefreshMargin: 30 * time.Second,
 	}, nil)
 	if err != nil {
@@ -138,7 +165,7 @@ func TestTokenErrorsWhenHardExpiredAndServerFails(t *testing.T) {
 	})
 
 	src, err := NewSource(Config{
-		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "internal",
+		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s",
 		RefreshMargin: time.Second,
 	}, nil)
 	if err != nil {
@@ -165,7 +192,7 @@ func TestTokenSingleflight(t *testing.T) {
 	})
 
 	src, err := NewSource(Config{
-		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s", Scope: "internal",
+		TokenURL: srv.URL, ClientID: "c", ClientSecret: "s",
 		RefreshMargin: time.Second,
 	}, nil)
 	if err != nil {

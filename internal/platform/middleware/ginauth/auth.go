@@ -1,8 +1,8 @@
 // Package ginauth provides the shared gin HTTP identity and authorization
 // middleware used by every service that exposes user-facing HTTP APIs. In
-// observe/enforce mode it verifies the northbound user JWT from the
-// Authorization header; in off mode it preserves the legacy trusted-proxy
-// X-Userinfo path.
+// enforce mode it verifies the northbound user JWT from the Authorization
+// header; off mode bypasses authentication and authorization for local
+// debugging and integration tests.
 package ginauth
 
 import (
@@ -14,7 +14,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
-	"github.com/mushroomyuan/vpp-backend/platform/authn/casdoor"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	"github.com/mushroomyuan/vpp-backend/platform/identity"
 )
@@ -31,13 +30,10 @@ type UserVerifier interface {
 // a nil TenantID disables tenant binding and a nil Catalog denies every
 // request (misconfiguration).
 type Config struct {
-	// Mode is off/observe/enforce for the service-side user-JWT verifier.
-	// off falls back to the legacy trust-proxy-headers path.
+	// Mode is enforce or off. off bypasses authentication and authorization
+	// for local debugging.
 	Mode authn.Mode
-	// TrustProxyHeaders requires a valid X-Userinfo header when Mode is off.
-	// When off and false, auth is fully bypassed (local debug).
-	TrustProxyHeaders bool
-	// Verifier verifies user JWTs when Mode is observe/enforce.
+	// Verifier verifies user JWTs when Mode is enforce.
 	Verifier UserVerifier
 	// TenantID extracts the path tenant for tenant binding. nil disables binding.
 	TenantID func(path string) (string, bool)
@@ -47,49 +43,25 @@ type Config struct {
 }
 
 // Middleware enforces identity, path-tenant binding, and PermissionChecker.
-// In off mode it keeps the legacy X-Userinfo path; in observe/enforce it
-// verifies the user JWT from Authorization. checker must be non-nil when auth
-// is active.
-func Middleware(cfg Config, parsePrincipal authn.PrincipalParser, checker authz.PermissionChecker) gin.HandlerFunc {
+// off bypasses everything; enforce verifies the user JWT from Authorization.
+// checker must be non-nil when auth is active.
+func Middleware(cfg Config, checker authz.PermissionChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !cfg.Mode.IsZero() {
+		switch cfg.Mode {
+		case authn.ModeOff:
+			c.Next()
+		case authn.ModeEnforce:
 			jwtAuth(c, cfg, checker)
-			return
+		default:
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"error": "invalid auth mode",
+			})
 		}
-		legacyAuth(c, cfg, parsePrincipal, checker)
 	}
 }
 
-// legacyAuth preserves the legacy X-Userinfo path used when Mode is off.
-func legacyAuth(c *gin.Context, cfg Config, parsePrincipal authn.PrincipalParser, checker authz.PermissionChecker) {
-	if !cfg.TrustProxyHeaders {
-		c.Next()
-		return
-	}
-	if c.Request.Method == http.MethodOptions {
-		c.Next()
-		return
-	}
-	if parsePrincipal == nil {
-		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-			"error": "principal parser not configured",
-		})
-		return
-	}
-
-	principal, err := parsePrincipal(c.GetHeader("X-Userinfo"))
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-			"error": "missing or invalid X-Userinfo (enable APISIX OIDC or set auth.trust-proxy-headers: false for local debug)",
-		})
-		return
-	}
-
-	enforcePrincipal(c, cfg, principal, checker)
-}
-
-// jwtAuth verifies the user JWT from Authorization. observe records failures
-// and continues; enforce rejects with 401.
+// jwtAuth verifies the user JWT from Authorization and rejects invalid
+// credentials with 401.
 func jwtAuth(c *gin.Context, cfg Config, checker authz.PermissionChecker) {
 	if c.Request.Method == http.MethodOptions {
 		c.Next()
@@ -105,23 +77,14 @@ func jwtAuth(c *gin.Context, cfg Config, checker authz.PermissionChecker) {
 	claims, err := cfg.Verifier.Verify(c.Request.Context(), authn.BearerToken(c.GetHeader("Authorization")))
 	if err != nil {
 		logrus.WithError(err).Warn("user JWT verification failed")
-		if cfg.Mode == authn.ModeEnforce {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or invalid bearer token"})
-			return
-		}
-		// observe: continue without a principal (the verifier records the metric)
-		c.Next()
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing or invalid bearer token"})
 		return
 	}
 
-	principal, err := casdoor.ParseClaims(map[string]any(claims))
+	principal, err := authn.ParseClaims(map[string]any(claims))
 	if err != nil {
 		logrus.WithError(err).Warn("map verified claims to principal")
-		if cfg.Mode == authn.ModeEnforce {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
-			return
-		}
-		c.Next()
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid user identity"})
 		return
 	}
 
@@ -129,7 +92,7 @@ func jwtAuth(c *gin.Context, cfg Config, checker authz.PermissionChecker) {
 }
 
 // enforcePrincipal performs path-tenant binding and RBAC, then attaches the
-// verified principal. Shared by the JWT and legacy paths.
+// verified principal.
 func enforcePrincipal(c *gin.Context, cfg Config, principal identity.Principal, checker authz.PermissionChecker) {
 	if cfg.TenantID != nil {
 		if pathTenant, ok := cfg.TenantID(c.Request.URL.Path); ok {

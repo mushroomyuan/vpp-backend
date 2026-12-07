@@ -310,7 +310,7 @@ telemetry_15m (
 
 - **读 RPC 才有用户 PEP**：`QueryTelemetry` / `GetSnapshot` / `GetSnapshots` / `GetFleetSnapshot` / `QueryAggregation` 映射到 Casbin catalog（`telemetry:telemetry` / `telemetry:snapshots` / `telemetry:aggregation` 的 `read`）。
 - **`IngestTelemetry` 是机器通道**：`SkipUserAuth` 直接绕过 PEP，靠网络边界（gateway → telemetry）保护。
-- PEP 与 authz syncer 只在 `telemetry.auth.trust-proxy-headers=true` 时装配；默认 false，本地直连 `:5003` 不做鉴权。经 APISIX 时走 `:9081` 的 Path C OIDC（`x-userinfo`）。
+- gRPC 入站只做服务 token 校验；用户读走 HTTP，由 `telemetry.auth.mode` 控制 JWT 验签 + 本地 Casbin。`auth.mode: off` 时本地直连不做鉴权。
 - **限流是逐 RPC 的令牌桶，默认全关**：只覆盖 `ingest`、`query-aggregation`、`get-fleet-snapshot` 三个入口；`GetSnapshots`（Decision 热路径）不在限流范围内。
 - **横切**：所有 Command/Query 统一套 `decorator` 的 logging / metrics / tracing；`server.go` 用 errgroup 拉起 gRPC、metrics、authz syncer 和信号处理，30s 优雅退出。
 - **没有 HTTP 入口**：proto 里有完整的 grpc-gateway 注解，但服务只注册 gRPC；注解目前不产生任何监听端口。

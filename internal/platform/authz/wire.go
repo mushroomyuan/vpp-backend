@@ -43,22 +43,15 @@ func Wire(r Resolved, catalog Catalog, serviceName string, mc *metrics.Client) (
 	}
 	out.Checker = checker
 
-	if r.Sync || r.RegisterCatalog {
+	if r.Enabled {
 		client, err := NewCasdoorClient(r.Client)
 		if err != nil {
 			return nil, err
 		}
 		out.Admin = client
-		if r.Sync {
-			out.Syncer = NewSyncerWithMetrics(client, checker, r.Config, authzMetrics)
-			logrus.Infof("authz syncer configured (casdoor=%s owner=%s interval=%s register-catalog=%v)",
-				r.Client.BaseURL, r.Config.Owner, r.Config.SyncInterval, r.RegisterCatalog)
-		} else {
-			logrus.Infof("authz catalog register enabled without syncer (casdoor=%s)", r.Client.BaseURL)
-		}
-	}
-	if out.Syncer == nil {
-		logrus.Warn("authz checker enabled without syncer — using snapshot/safety-net only")
+		out.Syncer = NewSyncerWithMetrics(client, checker, r.Config, authzMetrics)
+		logrus.Infof("authz syncer configured (casdoor=%s owner=%s interval=%s register-catalog=%v)",
+			r.Client.BaseURL, r.Config.PolicyOwner, r.Config.SyncInterval, r.RegisterCatalog)
 	}
 	return out, nil
 }

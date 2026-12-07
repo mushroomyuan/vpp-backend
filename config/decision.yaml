@@ -27,12 +27,11 @@ decision:
   # How often due plan steps are claimed. This is not a leader election.
   execution-poll-interval: 1s
 
-# auth.mode off falls back to trust-proxy-headers; observe/enforce verify the
-# user JWT in-service. The policy API is HTTP only (no gRPC port), but the
-# outbound gRPC clients carry the decision service identity.
+# enforce verifies the user JWT in-service; off disables authentication and
+# authorization and is only valid in local/dev. The policy API is HTTP only
+# (no gRPC port), but the outbound gRPC clients carry the decision identity.
 auth:
-  trust-proxy-headers: false
-  mode: observe
+  mode: enforce
   jwt:
     issuer: http://host.docker.internal:8000
     audience: vpp-resource-dev-client
@@ -41,25 +40,28 @@ auth:
     clock-skew: 30s
   # Outbound client_credentials source: decision calls resource, telemetry,
   # and dispatch over gRPC, so every call carries the decision identity.
+  # Casdoor sets aud/azp from this client-id; no scope is requested.
   service:
     token-url: http://127.0.0.1:8000/api/login/oauth/access_token
     client-id: vpp-decision-svc
     client-secret: vpp-decision-svc-secret
-    scope: internal
     refresh-margin: 30s
   authz:
-    casdoor-url: http://127.0.0.1:8000
-    casdoor-organization: built-in
-    casdoor-application: app-built-in
-    casdoor-username: admin
-    casdoor-password: "123"
-    owner: default
-    model-filter: default/vpp-rbac
+    casdoor:
+      url: http://127.0.0.1:8000
+      organization: built-in
+      application: app-built-in
+      username: admin
+      password: "123"
+    policy:
+      owner: default
+      model: vpp-rbac
     snapshot-path: ./data/decision-authz-snapshot.json
     sync-interval: 30s
     healthy-after: 1m
     stale-after: 5m
     allow-read-when-invalid: false
+    register-catalog: true
     deny-writes-when-stale: true
 
 # Opened at startup. Schema: migrations/decision and migrations/initdb/90-92.

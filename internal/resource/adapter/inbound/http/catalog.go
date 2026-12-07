@@ -3,6 +3,8 @@ package httpgateway
 import (
 	"net/http"
 	"strings"
+
+	"github.com/mushroomyuan/vpp-backend/platform/authz"
 )
 
 // actionOf maps HTTP method (+ special path verbs) to catalog actions (§7.1).
@@ -12,7 +14,7 @@ func actionOf(method, path string) string {
 	}
 	switch method {
 	case http.MethodGet, http.MethodHead:
-		return "read"
+		return authz.ActionRead
 	case http.MethodDelete:
 		return "delete"
 	case http.MethodPost, http.MethodPut, http.MethodPatch:

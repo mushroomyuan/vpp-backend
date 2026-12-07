@@ -41,8 +41,8 @@ Prometheus 告警规则：[`config/prometheus-authz-alerts.yaml`](../config/prom
 
 1. Casdoor 是否存活：`curl -s http://127.0.0.1:8000/api/health`；`make casdoor-status`
 2. resource 日志：`authz policy sync failed` / `authz initial policy sync failed`
-3. Syncer 凭据是否为 **built-in admin / 123**（`config/resource.yaml` → `auth.authz.casdoor-*`），不是业务用户 `vpp-*-dev`
-4. 网络：resource 能否访问 `auth.authz.casdoor-url`
+3. Syncer 凭据是否为 **built-in admin / 123**（`config/resource.yaml` → `auth.authz.casdoor.*`），不是业务用户 `vpp-*-dev`
+4. 网络：resource 能否访问 `auth.authz.casdoor.url`
 
 **处置：** 恢复 Casdoor 后等待下一轮 sync（默认 30s）；确认 `authz_policy_sync_successes_total` 增加、`failures` 不再上升。
 
@@ -59,7 +59,7 @@ Prometheus 告警规则：[`config/prometheus-authz-alerts.yaml`](../config/prom
 **处置：**
 
 1. 立即恢复 Casdoor + 确认 sync 成功  
-2. 若长时间无法恢复：评估是否暂停北向变更类操作；**不要**为图省事把 `trust-proxy-headers` 设回 `false` 当生产旁路  
+2. 若长时间无法恢复：评估是否暂停北向变更类操作；**不要**为图省事把 `auth.mode` 设回 `off` 当生产旁路
 3. 客户端会看到 403，文案可能含 `authorization unavailable or policy stale`
 
 ### AuthzPolicyNotLoaded（critical）
@@ -123,16 +123,16 @@ curl -X POST http://127.0.0.1:9090/-/reload   # 若开启了 lifecycle
 
 ---
 
-## 6. 启用 `trust-proxy-headers` 前置清单（gRPC / HTTP）
+## 6. 启用 `auth.mode: enforce` 前置清单（HTTP / gRPC）
 
-打开 dispatch / telemetry / resource 的 `auth.trust-proxy-headers: true`（或 `make run-*-secured`）之前确认：
+在启用 `auth.mode: enforce` 之前确认：
 
 1. **APISIX 路由已灌入**：`make apisix-init`；`:9080`（HTTP）与 `:9081`（gRPC h2c）在听
 2. **业务口仅本机**：`grpc-addr` / `http-addr` 仍为 `127.0.0.1:...`，不要改成 `0.0.0.0`
-3. **身份只从网关来**：客户端带 Casdoor Bearer；**不要**依赖自造 `x-userinfo` / `X-Userinfo`
-4. **不要**在 APISIX 上用 `proxy-rewrite` 删除 `x-userinfo`（会与 `openid-connect` 同阶段后跑，误删可信值）
-5. **IngestTelemetry 不走用户 OIDC**：gateway → `127.0.0.1:5003` 直连
+3. **身份从 `Authorization: Bearer` 来**：服务自己验签，不再读取 APISIX 注入的 `X-Userinfo`
+4. **不要**在 APISIX 上用 `proxy-rewrite` 删除 `x-userinfo`；服务已不读它，删除不会恢复鉴权，只会让历史脚本失效
+5. **IngestTelemetry 不走用户 OIDC**：gateway → `127.0.0.1:5003` 直连，由服务 token 保护
 6. **:9081 明文**：仅 localhost；跨机先配 `:9443` TLS
-7. Gate 0 探针曾通过：`make apisix-gate0-probe`
+7. **用 canary 实例观察** `authn_jwt_verify_total` / `authn_service_verify_total`，确认没有持续 401 后再全量 `enforce`
 
-未满足以上条件就打开开关 = 假安全感（直连可自签身份）或误杀合法请求。
+`auth.mode: off` 仅 dev/test 可用；生产配 `off` 会启动失败。旧的 `trust-proxy-headers` 已删除，不存在“打开 trust 开关”这一步。未满足以上条件就切 enforce = 误杀合法请求。

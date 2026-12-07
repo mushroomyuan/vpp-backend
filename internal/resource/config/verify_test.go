@@ -19,7 +19,7 @@ func TestLoadAuthConfig(t *testing.T) {
 	}
 	cfg := CreateFromOptions(opts)
 
-	if cfg.Authn.Mode != "observe" {
+	if cfg.Authn.Mode != "enforce" {
 		t.Fatalf("mode=%q", cfg.Authn.Mode)
 	}
 	if !cfg.Authn.JWTEnabled {
@@ -35,10 +35,15 @@ func TestLoadAuthConfig(t *testing.T) {
 		t.Fatalf("rules=%d", len(cfg.Authn.Rules))
 	}
 	rule := cfg.Authn.Rules["/resourcepb.ResourceService/ListPoints"]
-	if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-gateway-svc" || rule.Enforce {
+	if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-gateway-svc" {
 		t.Fatalf("ListPoints rule=%+v", rule)
 	}
+	if len(cfg.Authn.ServiceAudiences) != 2 ||
+		cfg.Authn.ServiceAudiences[0] != "vpp-decision-svc" ||
+		cfg.Authn.ServiceAudiences[1] != "vpp-gateway-svc" {
+		t.Fatalf("service audiences=%v", cfg.Authn.ServiceAudiences)
+	}
 	if !cfg.Authz.Enabled {
-		t.Fatal("Authz should be enabled when auth.mode=observe")
+		t.Fatal("Authz should be enabled when auth.mode=enforce")
 	}
 }

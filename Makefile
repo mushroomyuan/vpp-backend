@@ -4,7 +4,6 @@
 #   make help | infra-up | build-all | run-all | stop-all | restart
 #   make status | logs | logs SERVICE=gateway
 #   make apisix-up | apisix-init | apisix-gate0-probe | apisix-down | apisix-status
-#   make run-dispatch-secured run-telemetry-secured  # trust-proxy-headers=true
 #   make casdoor-up | casdoor-init | casdoor-down | casdoor-status | casdoor-token
 #   make tidy | gen | fmt | lint | test | vet
 #   make docker-build SERVICE=resource
@@ -46,8 +45,6 @@ help:
 	@echo "    make apisix-init               Install HTTP + Gate 0 gRPC routes"
 	@echo "    make apisix-gate0-probe        Verify gRPC OIDC on :9081 (grpcurl + grpc-go)"
 	@echo "    make apisix-status             APISIX + backend port health"
-	@echo "    make run-dispatch-secured      Dispatch with trust-proxy-headers=true"
-	@echo "    make run-telemetry-secured     Telemetry with trust-proxy-headers=true"
 	@echo "    make casdoor-up / casdoor-down Start/stop Casdoor IdP"
 	@echo "    make casdoor-init             Ensure casdoor DB + verify seed + slim JWT-Custom"
 	@echo "    make casdoor-status           Casdoor port / OIDC discovery"
@@ -62,7 +59,7 @@ help:
 	@echo "    make status                   PID / process / port health"
 	@echo "    make logs                     Tail all logs (Ctrl-C to stop)"
 	@echo "    make logs SERVICE=gateway     Tail one service log"
-	@echo "    make run-<svc>                Foreground go run (resource|telemetry|gateway|dispatch|simulator|alarm|decision|forecast)"
+	@echo "    make run-<svc>                Foreground go run, auth off by default (AUTH_MODE=enforce to test auth)"
 	@echo ""
 	@echo "  Cleanup"
 	@echo "    make clean-logs               Remove $(LOG_DIR)"
@@ -84,31 +81,35 @@ help:
 	@echo "    make k8s-exposure-check       Host :808x/:500x gone; APISIX + NodePort still up"
 
 # ── single-service foreground run ─────────────────────────────────────────────
+# Local runs default to auth off (dev-only). Override with:
+#   make run-resource AUTH_MODE=enforce
+AUTH_MODE ?= off
+APP_ENV   ?= dev
 
 .PHONY: run-resource run-telemetry run-gateway run-dispatch run-simulator run-alarm run-decision run-forecast
 run-resource:
-	cd internal/resource && go run ./cmd/main.go -c ../../config/resource.yaml
+	cd internal/resource && APP_ENV=$(APP_ENV) RESOURCE_AUTH_MODE=$(AUTH_MODE) go run ./cmd/main.go -c ../../config/resource.yaml
 
 run-telemetry:
-	cd internal/telemetry && go run ./cmd/main.go -c ../../config/telemetry.yaml
+	cd internal/telemetry && APP_ENV=$(APP_ENV) TELEMETRY_AUTH_MODE=$(AUTH_MODE) go run ./cmd/main.go -c ../../config/telemetry.yaml
 
 run-gateway:
-	cd internal/gateway && go run ./cmd/main.go -c ../../config/gateway.yaml
+	cd internal/gateway && APP_ENV=$(APP_ENV) GATEWAY_AUTH_MODE=$(AUTH_MODE) go run ./cmd/main.go -c ../../config/gateway.yaml
 
 run-dispatch:
-	cd internal/dispatch && go run ./cmd/main.go -c ../../config/dispatch.yaml
+	cd internal/dispatch && APP_ENV=$(APP_ENV) DISPATCH_AUTH_MODE=$(AUTH_MODE) go run ./cmd/main.go -c ../../config/dispatch.yaml
 
 run-simulator:
-	cd internal/simulator && go run ./cmd/main.go -c ../../config/simulator.yaml
+	cd internal/simulator && APP_ENV=$(APP_ENV) go run ./cmd/main.go -c ../../config/simulator.yaml
 
 run-alarm:
-	cd internal/alarm && go run ./cmd/main.go -c ../../config/alarm.yaml
+	cd internal/alarm && APP_ENV=$(APP_ENV) ALARM_AUTH_MODE=$(AUTH_MODE) go run ./cmd/main.go -c ../../config/alarm.yaml
 
 run-decision:
-	cd internal/decision && go run ./cmd/main.go -c ../../config/decision.yaml
+	cd internal/decision && APP_ENV=$(APP_ENV) AUTH_MODE=$(AUTH_MODE) go run ./cmd/main.go -c ../../config/decision.yaml
 
 run-forecast:
-	cd internal/forecast && go run ./cmd/main.go -c ../../config/forecast.yaml
+	cd internal/forecast && APP_ENV=$(APP_ENV) go run ./cmd/main.go -c ../../config/forecast.yaml
 
 # ── database migrations ──────────────────────────────────────────────────────
 # Incremental migrations for existing databases; fresh containers get their
@@ -159,7 +160,6 @@ apisix-up:
 	@echo "APISIX starting. HTTP :9080 | gRPC-h2c :9081 | Admin :9181 | Metrics :9091"
 	@echo "Next: make k8s-apply && make apisix-init  (kind NodePort :30082/:30083/:30003/:30006)"
 	@echo "Host-side make run-* : override GATEWAY_UPSTREAM=host.docker.internal:8083 (and the other three) then make apisix-init"
-	@echo "Gate 0: DISPATCH_AUTH via run-dispatch-secured + make apisix-gate0-probe"
 
 apisix-down:
 	$(DOCKER_COMPOSE) -f $(APISIX_COMPOSE) down
@@ -201,19 +201,6 @@ apisix-status:
 		echo "routes-configured: admin-unreachable"; \
 	fi
 
-# Dispatch / telemetry with auth.trust-proxy-headers=true (APISIX gRPC northbound).
-.PHONY: run-dispatch-secured run-telemetry-secured
-run-dispatch-secured:
-	@tmp=$$(mktemp /tmp/dispatch.secured.XXXXXX.yaml); \
-	sed 's/trust-proxy-headers: false/trust-proxy-headers: true/' config/dispatch.yaml > "$$tmp"; \
-	echo "Using secured config: $$tmp"; \
-	cd internal/dispatch && go run ./cmd/main.go -c "$$tmp"
-
-run-telemetry-secured:
-	@tmp=$$(mktemp /tmp/telemetry.secured.XXXXXX.yaml); \
-	sed 's/trust-proxy-headers: false/trust-proxy-headers: true/' config/telemetry.yaml > "$$tmp"; \
-	echo "Using secured config: $$tmp"; \
-	cd internal/telemetry && go run ./cmd/main.go -c "$$tmp"
 # ── Casdoor IdP (Phase 2 OIDC) ────────────────────────────────────────────────
 
 .PHONY: casdoor-up casdoor-down casdoor-init casdoor-status casdoor-logs casdoor-db casdoor-token
@@ -403,7 +390,7 @@ run-all: build-all
 			return 1; \
 		fi; \
 		( cd "$(PWD)/internal/$$name" && \
-			setsid env -u LOCAL_ENV $$bin > $$logfile 2>&1 < /dev/null & ); \
+			setsid env -u LOCAL_ENV APP_ENV=$(APP_ENV) AUTH_MODE=$(AUTH_MODE) RESOURCE_AUTH_MODE=$(AUTH_MODE) GATEWAY_AUTH_MODE=$(AUTH_MODE) DISPATCH_AUTH_MODE=$(AUTH_MODE) TELEMETRY_AUTH_MODE=$(AUTH_MODE) ALARM_AUTH_MODE=$(AUTH_MODE) $$bin > $$logfile 2>&1 < /dev/null & ); \
 		sleep 0.5; \
 		pid=$$(pgrep -n -f "$${bin}$$" || true); \
 		if [ -n "$$pid" ] && kill -0 $$pid 2>/dev/null; then \

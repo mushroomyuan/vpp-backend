@@ -185,7 +185,7 @@ proto 同时声明了 HTTP 路由（grpc-gateway 注解），但**服务没有�
 
 ## 鉴权与限流
 
-- `telemetry.auth.trust-proxy-headers=true` 时装配 gRPC PEP：读 RPC 要求 `x-userinfo` + 本地 Casbin；`IngestTelemetry` 通过 `SkipUserAuth` 走机器通道。
+- gRPC 入站只做服务 token 校验（`auth.service.*` / `auth.rpc-allowlist`）；用户读走 HTTP，由 `auth.mode` 控制 JWT 验签 + 本地 Casbin。`IngestTelemetry` 走机机通道。
 - 默认 `false`：本地直连 `:5003` 不做鉴权（仅供调试）。经 APISIX 时走 `:9081` 的 Path C OIDC。
 - Casbin catalog：
   - `QueryTelemetry` → `telemetry:telemetry` / `read`
@@ -254,7 +254,7 @@ internal/telemetry/
 | TimescaleDB（`timescale/timescaledb:latest-pg16`） | 时序原始记录 + 连续聚合 | `127.0.0.1:5432`，库 `telemetry` |
 | Redis 7 | CU 实时快照（db=1） | `127.0.0.1:6379` |
 | Kafka | SOE 事件发布 | `127.0.0.1:9092`，topic `vpp.soe.events` |
-| Casdoor（可选） | `trust-proxy-headers=true` 时的 JWT / Casbin 策略源 | `127.0.0.1:8000` |
+| Casdoor（可选） | `auth.mode != off` 时的 JWT / Casbin 策略源 | `127.0.0.1:8000` |
 | Jaeger OTLP | Tracing（可选） | `127.0.0.1:4318` |
 | Prometheus | `/metrics` | `:9103` |
 
@@ -282,10 +282,11 @@ telemetry:
   consul-addr: ""              # 空 = 不注册 Consul，走 K8s Service DNS
   metric-stale-age: 90s        # 单指标“陈旧”间隔
   auth:
-    trust-proxy-headers: false # 本地直连调试；经 APISIX 时置 true
+    mode: enforce # 认证 + 鉴权全开；本地直连调试可设 off
     authz:
-      casdoor-url: http://127.0.0.1:8000
-      # …见配置文件
+      casdoor:
+        url: http://127.0.0.1:8000
+        # …见配置文件
   rate-limit:                  # 逐 RPC 令牌桶，默认全关
     ingest:        { enabled: false, rps: 200, burst: 400 }
     query-aggregation: { enabled: false, rps: 50, burst: 100 }

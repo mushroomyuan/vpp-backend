@@ -42,24 +42,9 @@ func userClaims() gjwt.MapClaims {
 func newTestRouter(cfg Config, checker authz.PermissionChecker) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(Middleware(cfg, nil, checker))
+	r.Use(Middleware(cfg, checker))
 	r.GET("/api/tenants/default/sites", func(c *gin.Context) { c.Status(http.StatusOK) })
 	return r
-}
-
-func TestJWTAuth_ObserveVerifyFailureContinues(t *testing.T) {
-	r := newTestRouter(Config{
-		Mode:     authn.ModeObserve,
-		Verifier: fakeVerifier{err: errors.New("bad token")},
-	}, allowChecker{true})
-
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/tenants/default/sites", nil)
-	req.Header.Set("Authorization", "Bearer x")
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("code=%d", w.Code)
-	}
 }
 
 func TestJWTAuth_EnforceVerifyFailureRejects(t *testing.T) {
@@ -111,13 +96,24 @@ func TestJWTAuth_EnforceRBACDeny(t *testing.T) {
 	}
 }
 
-func TestLegacy_BypassWhenTrustFalse(t *testing.T) {
-	r := newTestRouter(Config{TrustProxyHeaders: false}, nil)
+func TestOffMode_BypassesWithoutVerifier(t *testing.T) {
+	r := newTestRouter(Config{Mode: authn.ModeOff}, nil)
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/tenants/default/sites", nil)
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d", w.Code)
+	}
+}
+
+func TestInvalidModeFailsClosed(t *testing.T) {
+	r := newTestRouter(Config{Mode: "observe"}, nil)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/tenants/default/sites", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("code=%d", w.Code)
 	}
 }
