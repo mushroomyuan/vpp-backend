@@ -17,13 +17,13 @@
 
 **北向接入已完成，且深度超出原计划：**
 
-- APISIX 作为基础设施网关：`/gateway/*` key-auth（EMS 机机）+ `/resource/*`、`/gateway/.../mappings*` Casdoor OIDC（人管）
+- APISIX 作为基础设施网关：`/gateway/*` 只做路由/限流（API key 由 Gateway 校验）+ `/resource/*`、`/gateway/.../mappings*` Casdoor OIDC（人管）
 - Casdoor 作为 IdP + PAP：签发 JWT，托管 Role/Permission
 - 本地 Casbin 作为 PDP：各服务本地决策，不依赖 Casdoor 请求热路径可用性
 - 分级 fail-closed 降级（健康/过期/失效三档）+ 冷启动安全网 + 磁盘快照，dispatch 控制面阈值比 resource 管理面更严格
 - 已推广到 resource（C7）、dispatch（C10a）、gateway mappings（C10b）、telemetry（C10c）；alarm HTTP PEP（Path C）已写好，北向 `/alarm/*` 未挂 APISIX
 
-详见 `docs/CASDOOR.md`、`docs/APISIX.md`、`docs/AUTHZ_CENTRALIZATION_PLAN.md`。
+详见 `docs/CASDOOR.md`、`docs/APISIX.md`、`discussion/AUTHZ_CENTRALIZATION_PLAN.md`。
 
 **2026-07 架构复审结论：无阻塞性问题。** 已识别的后续关注点见下方「已知限制 / 待处理」。
 

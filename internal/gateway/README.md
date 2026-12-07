@@ -514,7 +514,7 @@ curl http://127.0.0.1:9104/metrics | grep app_
 - [ ] **Kafka 消费者**：订阅 resource CU 生命周期事件，自动禁用/清理 stale mapping（v2）
 - [ ] **Resource 存在性校验**：创建映射时可选调用 resource gRPC 验证 CUCode（v2）
 - [ ] **单元 / 集成测试**：Application Handler mock 测试 + testcontainers 端到端
-- [x] **APISIX key-auth（Phase 1）**：外部 EMS 经 APISIX `:9080/gateway/*` 需 `X-API-KEY`；Gateway 应用内不重复校验
+- [x] **API key（Phase 1 → 服务内）**：外部 EMS 经 `:9080/gateway/*` 需 `X-API-KEY`；由 Gateway 的 `keyauth` 校验（APISIX 只路由/限流）
 - [x] **APISIX + Casdoor OIDC（Phase 2）**：管理端经 `:9080/resource/*`（Resource 侧 RBAC；与 Gateway EMS 线独立）
 - [ ] **mTLS**（真实 EMS 对接，APISIX `mutual-tls` 插件）
 
@@ -524,5 +524,4 @@ curl http://127.0.0.1:9104/metrics | grep app_
 |---|---|
 | EMS 为 log-only | v1 不连接真实 EMS，仅验证 dispatch → mapping → adapter 链路 |
 | 映射手动维护 | v1 无 Kafka 自动同步；CU 删除后需运维手动 `DisableMapping` |
-| 无应用内 HTTP 鉴权 | 认证由 APISIX key-auth 承担（Phase 1）；直连 `:8083` 仅用于本地调试 |
 | WSL 5004 端口 | 部分 WSL2 环境 TCP 5004 不可用，已改用 5005 |

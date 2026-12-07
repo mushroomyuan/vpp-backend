@@ -13,7 +13,7 @@ func TestNewOptions_ValidatePasses(t *testing.T) {
 	if opts.Decision.DecisionInterval <= 30*time.Second {
 		t.Fatalf("default decision-interval %s is not above the 30s Telemetry cycle", opts.Decision.DecisionInterval)
 	}
-	if opts.Decision.ServiceName != "vpp-decision" {
+	if opts.Decision.ServiceName != "decision" {
 		t.Fatalf("ServiceName = %q", opts.Decision.ServiceName)
 	}
 	if opts.Database.DBName != "decision" {

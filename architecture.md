@@ -78,8 +78,6 @@ flowchart TB
 
     subgraph Decision["vpp-decision"]
 
-        Dec_GRPC["gRPC :5008<br/>Policy CRUD"]
-
         Dec_HTTP["HTTP :8088<br/>/healthz + grpc-gateway"]
 
         Dec_APP["DecisionLoop + PlanExecutionLoop<br/>Policy → Objective → Plan → SubmitTask"]
@@ -122,7 +120,7 @@ flowchart TB
 
     APISIX -->|"/resource/* OIDC"| R_HTTP
 
-    APISIX -->|"/gateway/* key-auth"| G_HTTP
+    APISIX -->|"/gateway/* route+limit"| G_HTTP
 
     Casdoor -.->|JWKS / 签发 JWT| APISIX
 
@@ -227,7 +225,7 @@ flowchart TB
 | **decision** | resource             | gRPC `:5002` | ✅ **已通**    | `ResolveScope`；不读 Resource 库，不调用 `GetAsset` |
 | **decision** | telemetry            | gRPC `:5003` | ✅ **已通**    | `GetSnapshots`；per-metric 质量与新鲜度。当前值的权威源是 Telemetry 快照 |
 | **decision** | dispatch             | gRPC `:5006` | ✅ **已通**    | 一个 Plan step 提交一个 Task，`TriggerType=automatic`，带租户幂等键 |
-| 管理端       | **decision**         | gRPC `:5008` / HTTP `:8088` | ✅ **已通** | Policy CRUD / Enable / Disable；kind 为 ClusterIP，不挂 APISIX |
+| 管理端       | **decision**         | HTTP `:8088` | ✅ **已通** | Policy CRUD / Enable / Disable（进程内 grpc-gateway，无 gRPC 端口）；kind 为 ClusterIP，不挂 APISIX |
 | **forecast** | telemetry            | gRPC `:5003` | ✅ **已通**    | `QueryAggregation` AVG+LAST；熔断默认开；不查 Resource |
 | **forecast** | Redis db=2           | —            | ✅ **已通**    | 最新整批预测点；TTL = horizon + 一轮周期 |
 | **forecast** | Postgres `forecast`  | —            | ✅ **已通**    | `forecast_history` 权威历史；先写 PG 再写 Redis |
@@ -534,7 +532,7 @@ dispatch  ──Kafka vpp.dispatch.events (仅 task.failed，含 trigger_type)�
             → 失败：vpp.dispatch.events task.failed（含 trigger_type）→ alarm 属性展示
 
 ForecastProvider、Solver、ApprovalPolicy 仍是未接入的端口。
-本机：`make run-decision`；kind：ClusterIP `:5008` / `:8088`，镜像 `ghcr.io/mushroomyuan/vpp-backend/decision:latest`。replicas: 1。
+本机：`make run-decision`；kind：ClusterIP `:8088`，镜像 `ghcr.io/mushroomyuan/vpp-backend/decision:latest`。replicas: 1。
 
 ```
 
@@ -570,11 +568,11 @@ Decision ForecastProvider 本轮不接。
 | **dispatch** | **`:5006`** | — | **`:9105`** |
 | **simulator** | — | **`:8084`** | **`:9106`** |
 | **alarm** | — | **`:8087`**（直连；无 APISIX） | **`:9107`** |
-| **decision** | **`:5008`** | **`:8088`**（`/healthz` + Policy grpc-gateway） | **`:9108`** |
+| **decision** | — | **`:8088`**（`/healthz` + Policy grpc-gateway） | **`:9108`** |
 | **forecast** | **`:5007`** | **`:8089`**（仅 `/healthz`） | **`:9109`** |
 
-北向鉴权：管理端 → `:9080/resource/*`（Casdoor OIDC）；EMS → `:9080/gateway/*`（`key-auth`）。alarm 人管面 v1 不经 APISIX。decision / forecast 的北向也不挂 APISIX，kind 里用 port-forward。详见 [`docs/CASDOOR.md`](docs/CASDOOR.md)、[`docs/APISIX.md`](docs/APISIX.md)。本机 kind 部署见 [`docs/K8S_DEPLOYMENT.md`](docs/K8S_DEPLOYMENT.md)。
+北向鉴权：管理端 → `:9080/resource/*`（Casdoor OIDC）；EMS → `:9080/gateway/*` 只做路由/限流，API key 由 Gateway 校验。alarm 人管面 v1 不经 APISIX。decision / forecast 的北向也不挂 APISIX，kind 里用 port-forward。详见 [`docs/CASDOOR.md`](docs/CASDOOR.md)、[`docs/APISIX.md`](docs/APISIX.md)。本机 kind 部署见 [`docs/K8S_DEPLOYMENT.md`](docs/K8S_DEPLOYMENT.md)。
 
 ---
 
-**总结（v2）：** resource → Kafka 生产、gateway lifecycle 消费已实现。**dispatch 调度服务已初步打通**：SubmitTask → Gateway ExecuteCommand → Kafka `command.completed` → 任务完成；Gateway 对 `ExternalSystem=simulator` 走 `adapter/outbound/simulator`，其余仍为 `ems_log`。**alarm 已消费** `vpp.dispatch.events`（仅 `task.failed`，含 `trigger_type`）与 schema v2 的 `vpp.soe.events`，人管面直连 HTTP `:8087`。**decision 已落地**为 Policy → Objective → Plan → Dispatch：Resource `ResolveScope`、Telemetry `GetSnapshots`、Postgres 持久化与幂等执行；Policy API 在 gRPC `:5008`。**forecast v1 已落地**为独立批算服务：ticker → Telemetry `QueryAggregation` → 朴素算法 → Redis db=2 + Postgres `forecast_history`；只读 gRPC 已暴露，Decision `ForecastProvider` 本轮不接。Resource 不保存当前值或连接状态。Onboarding 创建流程为非对称设计，由管理端显式协调。**北向已接入 APISIX**：EMS `key-auth`（Phase 1）、Resource Casdoor OIDC + 应用内 RBAC（Phase 2 / C0–C4）。**`CancelTask` 已实现**：非终态 Action/Pending Command 置 Cancelled，`Sending` 中的 Command 不强制撤回（无 Gateway 侧撤回 RPC），其迟到回调由 `task.IsFinished()` 幂等守卫吞掉；发布 `task.cancelled` 事件。后续重点：Decision 接真实 Forecast、APISIX `/alarm/*`、Simulator Scenario Engine、APISIX metrics（Phase 3）。Gateway 点绑定翻译与 Alarm canonical SOE 已落地，见 [`docs/DECISION_FOLLOWUPS.md`](docs/DECISION_FOLLOWUPS.md)。
+**总结（v2）：** resource → Kafka 生产、gateway lifecycle 消费已实现。**dispatch 调度服务已初步打通**：SubmitTask → Gateway ExecuteCommand → Kafka `command.completed` → 任务完成；Gateway 对 `ExternalSystem=simulator` 走 `adapter/outbound/simulator`，其余仍为 `ems_log`。**alarm 已消费** `vpp.dispatch.events`（仅 `task.failed`，含 `trigger_type`）与 schema v2 的 `vpp.soe.events`，人管面直连 HTTP `:8087`。**decision 已落地**为 Policy → Objective → Plan → Dispatch：Resource `ResolveScope`、Telemetry `GetSnapshots`、Postgres 持久化与幂等执行；Policy API 在 HTTP `:8088`（进程内 grpc-gateway）。**forecast v1 已落地**为独立批算服务：ticker → Telemetry `QueryAggregation` → 朴素算法 → Redis db=2 + Postgres `forecast_history`；只读 gRPC 已暴露，Decision `ForecastProvider` 本轮不接。Resource 不保存当前值或连接状态。Onboarding 创建流程为非对称设计，由管理端显式协调。**北向已接入 APISIX**：EMS API key 由 Gateway `keyauth` 校验、APISIX 只做路由/限流（Phase 1）；Resource Casdoor OIDC + 应用内 RBAC（Phase 2 / C0–C4）。**`CancelTask` 已实现**：非终态 Action/Pending Command 置 Cancelled，`Sending` 中的 Command 不强制撤回（无 Gateway 侧撤回 RPC），其迟到回调由 `task.IsFinished()` 幂等守卫吞掉；发布 `task.cancelled` 事件。后续重点：Decision 接真实 Forecast、APISIX `/alarm/*`、Simulator Scenario Engine、APISIX metrics（Phase 3）。Gateway 点绑定翻译与 Alarm canonical SOE 已落地，见 [`docs/DECISION_FOLLOWUPS.md`](docs/DECISION_FOLLOWUPS.md)。

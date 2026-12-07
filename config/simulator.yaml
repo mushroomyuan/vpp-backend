@@ -14,7 +14,7 @@ resource:
   grpc-addr: 127.0.0.1:5002
 
 gateway:
-  # APISIX northbound entry (Phase 1 key-auth). Direct :8083 bypasses auth for local debug.
+  # APISIX northbound entry; the gateway verifies X-API-KEY on ingest.
   http-addr: http://127.0.0.1:9080/gateway
   api-key: vpp-dev-simulator-key
 

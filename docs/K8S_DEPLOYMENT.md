@@ -95,10 +95,9 @@ alarm 同样是 ClusterIP（HTTP `:8087`），**没有** extraPortMappings，也
 kubectl -n vpp port-forward svc/alarm 8087:8087
 ```
 
-decision 也是 ClusterIP（gRPC `:5008` + HTTP `:8088`），无 extraPortMappings，Policy API 不挂 APISIX。执行靠数据库 claim/lease，没有 leader election，**`replicas` 必须保持 1**。联调：
+decision 也是 ClusterIP（只有 HTTP `:8088`；Policy API 由进程内 grpc-gateway 暴露，不监听 gRPC 端口），无 extraPortMappings，不挂 APISIX。执行靠数据库 claim/lease，没有 leader election，**`replicas` 必须保持 1**。联调：
 
 ```bash
-kubectl -n vpp port-forward svc/decision 5008:5008
 kubectl -n vpp port-forward svc/decision 8088:8088
 curl -s http://127.0.0.1:8088/healthz
 ```
@@ -120,7 +119,7 @@ curl -s http://127.0.0.1:8089/healthz
 | 集群内 | ClusterIP + 上表端口号（8082/8083/5003/5006/8084/8087/8088/5007/8089） |
 | 本机 `make run-*`（可选） | 仍是 `:8082` 等；覆盖 `GATEWAY_UPSTREAM` 等再 `make apisix-init` |
 | alarm 人管面 | `kubectl -n vpp port-forward svc/alarm 8087:8087`（不经 APISIX） |
-| decision `/healthz` 与 Policy API | `kubectl -n vpp port-forward svc/decision 8088:8088` 与 `5008:5008`（不经 APISIX） |
+| decision `/healthz` 与 Policy API | `kubectl -n vpp port-forward svc/decision 8088:8088`（不经 APISIX） |
 | forecast gRPC / `/healthz` | `kubectl -n vpp port-forward svc/forecast 5007:5007` 或 `8089:8089`（不经 APISIX） |
 
 host `:30082/healthz` 能通，但**绕过 APISIX**。验收脚本：`make k8s-exposure-check`。

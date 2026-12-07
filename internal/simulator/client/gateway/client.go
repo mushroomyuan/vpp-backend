@@ -16,7 +16,7 @@ import (
 // Config for Gateway HTTP ingest.
 type Config struct {
 	BaseURL string // e.g. http://127.0.0.1:9080/gateway
-	APIKey  string // X-API-KEY when traffic goes through APISIX key-auth
+	APIKey  string // X-API-KEY presented to the gateway's keyauth middleware
 	Timeout time.Duration
 }
 

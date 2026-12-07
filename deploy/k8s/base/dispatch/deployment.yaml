@@ -52,6 +52,11 @@ spec:
                 secretKeyRef:
                   name: vpp-credentials
                   key: casdoor-password
+            - name: DISPATCH_AUTH_SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vpp-credentials
+                  key: dispatch-client-secret
           startupProbe:
             grpc:
               port: 5006

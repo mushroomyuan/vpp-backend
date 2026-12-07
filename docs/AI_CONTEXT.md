@@ -52,9 +52,9 @@
 
 ### 3.1 入口与装配（server.go）
 
-- gRPC `:5008`：DecisionService 7 个 RPC（Create/Get/List/Update/Delete/Enable/Disable Policy）；HTTP `:8088` 是 grpc-gateway 转发到本机 gRPC + `/healthz`；metrics `:9108`。
-- errgroup 并发运行：gRPC / DecisionLoop / PlanExecutionLoop / HTTP / metrics /（可选）authz syncer / signal handler；30s 优雅退出。
-- **鉴权**：decision 的 HTTP 层用 `ginauth` 验用户 JWT（`auth.mode`，仓库默认 `enforce`）；`enforce` 时同时启用本地 Casbin PDP / Casdoor sync。gRPC 端口用于内部调用，不是北向用户入口；旧 `x-userinfo` PEP 已删除。
+- HTTP `:8088`：Policy API（DecisionService 7 个 RPC：Create/Get/List/Update/Delete/Enable/Disable Policy）与 `/healthz`，由进程内 grpc-gateway 直接调用服务实现；**不监听 gRPC 端口**；metrics `:9108`。
+- errgroup 并发运行：DecisionLoop / PlanExecutionLoop / HTTP / metrics /（可选）authz syncer / signal handler；30s 优雅退出。
+- **鉴权**：decision 的 HTTP 层用 `ginauth` 验用户 JWT（`auth.mode`，仓库默认 `enforce`）；`enforce` 时同时启用本地 Casbin PDP / Casdoor sync。出站 gRPC 客户端用于调用 resource / telemetry / dispatch；旧 `x-userinfo` PEP 已删除。
 - 三个下游 client（resource/telemetry/dispatch）统一 5s 超时 + gobreaker 熔断（5 连败/最少 10 请求/失败率 0.5/开窗 30s，platform/resilience 拦截器）。
 
 ### 3.2 决策链（每 60s 一轮，DecisionLoop → RunDecisionCycle）
@@ -115,7 +115,7 @@
 ### 3.7 遗留观察点（非结论，待后续专题）
 
 1. `claimOnce` 全表扫 `status IN (pending,claimed)` 后在内存里挑到期行，无 LIMIT——outbox 行数大时有放大（正常流量下行数很小，风险低）。
-2. HTTP :8088 绑 127.0.0.1（仅本机），gRPC :5008 绑全网卡——kind ClusterIP 下可接受。
+2. HTTP :8088 绑 127.0.0.1（仅本机）；decision 没有 gRPC 监听，K8s ClusterIP 只暴露 HTTP。
 3. DecisionLoop 首轮要等一个 tick（60s）才跑；ExecutionLoop 启动即跑。
 4. 旧疑点 4/5 已解决：SOC 阈值逻辑与 OVERVIEW 文档一致，文档无显著漂移。
 5. Scope 缓存（`CachingScopeResolver`）的 RWMutex 升级与 singleflight 防击穿已评审确认合理但暂缓——前提是该缓存当前单调用方串行使用；cycle 并行化/多副本时复评。详见 `docs/DEFERRED_OPTIMIZATIONS.md`（D-1/D-2）。

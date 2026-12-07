@@ -92,6 +92,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	var userVerifier, serviceVerifier *jwt.Verifier
 	if cfg.Authn.IDPEnabled {
 		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Kind:        authn.VerifyKindUser,
 			Issuer:      cfg.Authn.Issuer,
 			Audience:    cfg.Authn.UserAudience,
 			JWKSURL:     cfg.Authn.JWKSURL,
@@ -104,6 +105,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 		}
 		if len(cfg.Authn.ServiceAudiences) > 0 {
 			serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+				Kind:             authn.VerifyKindService,
 				Issuer:           cfg.Authn.Issuer,
 				JWKSURL:          cfg.Authn.JWKSURL,
 				AllowedAudiences: cfg.Authn.ServiceAudiences,

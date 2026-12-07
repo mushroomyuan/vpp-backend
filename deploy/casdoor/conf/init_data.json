@@ -623,63 +623,6 @@
     },
     {
       "owner": "default",
-      "name": "vpp-dispatch-submit",
-      "createdTime": "2026-01-01T00:00:00Z",
-      "displayName": "VPP Dispatch Submit",
-      "description": "operator/admin: SubmitTask (control commands)",
-      "users": [],
-      "groups": [],
-      "roles": [
-        "default/operator",
-        "default/admin"
-      ],
-      "domains": [],
-      "model": "default/vpp-rbac",
-      "adapter": "",
-      "resourceType": "Custom",
-      "resources": [
-        "dispatch:tasks"
-      ],
-      "actions": [
-        "submit"
-      ],
-      "effect": "Allow",
-      "isEnabled": true,
-      "submitter": "admin",
-      "approver": "admin",
-      "approveTime": "2026-01-01T00:00:00Z",
-      "state": "Approved"
-    },
-    {
-      "owner": "default",
-      "name": "vpp-dispatch-cancel",
-      "createdTime": "2026-01-01T00:00:00Z",
-      "displayName": "VPP Dispatch Cancel",
-      "description": "admin only: CancelTask",
-      "users": [],
-      "groups": [],
-      "roles": [
-        "default/admin"
-      ],
-      "domains": [],
-      "model": "default/vpp-rbac",
-      "adapter": "",
-      "resourceType": "Custom",
-      "resources": [
-        "dispatch:tasks"
-      ],
-      "actions": [
-        "cancel"
-      ],
-      "effect": "Allow",
-      "isEnabled": true,
-      "submitter": "admin",
-      "approver": "admin",
-      "approveTime": "2026-01-01T00:00:00Z",
-      "state": "Approved"
-    },
-    {
-      "owner": "default",
       "name": "vpp-gateway-mappings-read",
       "createdTime": "2026-01-01T00:00:00Z",
       "displayName": "VPP Gateway Mappings Read",

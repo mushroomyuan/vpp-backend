@@ -189,7 +189,7 @@ services:
 
 | Route ID | 对外路径 | 方法 | 认证 | Upstream |
 |----------|---------|------|------|----------|
-| `gateway-proxy` | `/gateway/*` | 全方法 | key-auth | `host.docker.internal:30083`（kind NodePort） |
+| `gateway-proxy` | `/gateway/*` | 全方法 | 无（API key 由 gateway 校验） | `host.docker.internal:30083`（kind NodePort） |
 | `gateway-mappings`（priority 100） | `/gateway/api/v1/tenants/*/mappings*` | 全方法 | OIDC | `host.docker.internal:30083` |
 | `resource-proxy` | `/resource/*` | 全方法 | OIDC | `host.docker.internal:30082` |
 | `dispatch-http` | `/dispatch/*` | GET | OIDC | `host.docker.internal:30005`（dispatch HTTP） |
@@ -218,8 +218,8 @@ GET /gateway/api/v1/tenants/default/mappings
 |------|------|-----------|
 | **Route** | 匹配 URI，决定转发规则 | `/gateway/*` → gateway upstream |
 | **Upstream** | 后端服务节点 | `host.docker.internal:30083`（kind NodePort；本机 `make run-*` 可覆盖） |
-| **Consumer** | 调用方身份（API Key 持有者） | Phase 1 为 EMS 厂商创建 |
-| **Plugin** | 横切能力链 | Phase 0 仅 `proxy-rewrite`；Phase 1+ 加 `key-auth` 等 |
+| **Consumer** | 调用方身份（API Key 持有者） | 已不再使用：API key 校验下沉 gateway |
+| **Plugin** | 横切能力链 | `proxy-rewrite` / `limit-req` / `openid-connect` |
 | **Admin API** | 动态管理 routes/consumers | 宿主机 `:9181`，Header `X-API-KEY` |
 
 APISIX 底层是 OpenResty/nginx，但路由和插件通过 Admin API 或 etcd 管理，无需手写 nginx.conf。
@@ -424,9 +424,9 @@ make apisix-up && make apisix-init
 
 ---
 
-## 11. Phase 1：Gateway API Key 认证（EMS 线）
+## 11. Phase 1：/gateway/* 路由与限流（API key 已下沉到服务）
 
-Phase 1 在 `/gateway/*` 路由上启用 `key-auth` + `limit-req`（**EMS `telemetry:ingest` 等机机路径**）。
+`/gateway/*` 在 APISIX 侧只保留 `proxy-rewrite` + `limit-req`（**EMS `telemetry:ingest` 等机机路径**）。API key 由 Gateway 的 `keyauth` 中间件校验（ADR-002），APISIX 不再挂 `key-auth`、不再创建 consumer：校验侧只有 [`config/gateway.yaml`](../config/gateway.yaml) 一处配置（调用方仍持有同一把 key），不会出现两份校验配置不同步。
 
 **C10b：** `/gateway/api/v1/tenants/*/mappings*` 另有更高优先级的 **OIDC** 路由（`gateway-mappings`，priority 100），人管映射走 Casdoor，不再用 API Key。`make apisix-init` 会同时安装两条路由。详见 [`AUTHZ_TEST.md`](AUTHZ_TEST.md) §7.6。
 
@@ -434,10 +434,10 @@ Phase 1 在 `/gateway/*` 路由上启用 `key-auth` + `limit-req`（**EMS `telem
 
 | 项 | 值 |
 |----|-----|
-| Consumer | `simulator_default` |
-| Dev API Key | `vpp-dev-simulator-key`（见 [`conf/consumers.yaml`](../deploy/apisix/conf/consumers.yaml)） |
+| APISIX 插件 | `proxy-rewrite` + `limit-req`（不再有 `key-auth`） |
 | 限流 | 100 req/s，burst 200（按 `remote_addr`） |
-| 无 Key 访问 ingest 等 | HTTP **401** |
+| API key 校验方 | Gateway `keyauth`（`config/gateway.yaml` 的 `auth.external.keys`） |
+| 无 Key 访问 ingest 等 | HTTP **401**（由 Gateway 返回） |
 | 有 Key 访问 ingest | 正常转发到 gateway `:8083` |
 | mappings | 需 **Bearer**（OIDC），不是 API Key |
 
@@ -484,21 +484,13 @@ gateway:
   api-key: vpp-dev-simulator-key
 ```
 
-Simulator HTTP client 自动携带 `X-API-KEY` header。本地调试 Gateway 业务逻辑时仍可直连 `:8083`（绕过 APISIX）。
+Simulator HTTP client 自动携带 `X-API-KEY` header。本地调试时直连 `:8083` 也要带同一个 `X-API-KEY`——校验方是 Gateway，APISIX 不是。
 
 ### 11.5 新增 EMS 厂商
 
-通过 Admin API 创建新 consumer（每个厂商/tenant 独立 Key）：
+在 [`config/gateway.yaml`](../config/gateway.yaml) 的 `auth.external.keys` 追加一条 `{name, key}`，重启 gateway；每个厂商 / tenant 用独立 key。APISIX 不需要任何改动（没有 consumer 要建）。
 
-```bash
-curl --noproxy '*' -X PUT http://127.0.0.1:9181/apisix/admin/consumers/tenant-acme-ems \
-  -H "X-API-KEY: <admin-key>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "tenant-acme-ems",
-    "plugins": { "key-auth": { "key": "<generate-random-key>" } }
-  }'
-```
+生产环境不要把 key 写进镜像内配置：等有真集群后改为 Secret / 挂载文件，再谈轮换。
 
 ---
 
@@ -561,7 +553,7 @@ Gate 0（2026-08）曾实测：`openid-connect` 可在 gRPC-over-HTTP/2 上验 B
 | 阶段 | 内容 | 依赖 |
 |------|------|------|
 | **Phase 0** ✅ | 透明反代 gateway/resource | 无 |
-| **Phase 1** ✅ | `/gateway/*` 启用 `key-auth`（EMS API Key） | Simulator client 带 Key |
+| **Phase 1** ✅ | `/gateway/*` 路由 + 限流；API Key 校验下沉 Gateway | Simulator client 带 Key |
 | **Phase 2** ✅ | `/resource/*` 启用 Casdoor OIDC + Resource RBAC（C3） | [docs/CASDOOR.md](CASDOOR.md) |
 | **Phase 3** | APISIX metrics → Prometheus；access log → Loki | prometheus.yaml |
 | **Phase 4** | K8s APISIX Ingress Controller | K8s manifests |

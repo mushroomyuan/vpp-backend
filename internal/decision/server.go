@@ -96,6 +96,7 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 	var userVerifier *jwt.Verifier
 	if cfg.Authn.IDPEnabled {
 		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Kind:        authn.VerifyKindUser,
 			Issuer:      cfg.Authn.Issuer,
 			Audience:    cfg.Authn.UserAudience,
 			JWKSURL:     cfg.Authn.JWKSURL,

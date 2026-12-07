@@ -149,6 +149,7 @@ func createServer(
 	var userVerifier, serviceVerifier *jwt.Verifier
 	if appCfg.Authn.IDPEnabled {
 		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Kind:        authn.VerifyKindUser,
 			Issuer:      appCfg.Authn.Issuer,
 			Audience:    appCfg.Authn.UserAudience,
 			JWKSURL:     appCfg.Authn.JWKSURL,
@@ -163,6 +164,7 @@ func createServer(
 		}
 		if len(appCfg.Authn.ServiceAudiences) > 0 {
 			serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+				Kind:             authn.VerifyKindService,
 				Issuer:           appCfg.Authn.Issuer,
 				JWKSURL:          appCfg.Authn.JWKSURL,
 				AllowedAudiences: appCfg.Authn.ServiceAudiences,
@@ -190,6 +192,9 @@ func createServer(
 			Metrics:  authnMetrics,
 		}),
 	)
+	// Reflection is a streaming service and is intentionally outside the unary
+	// service-auth interceptor. It stays for local grpcurl only: it returns
+	// descriptors, not business data, and is not routed through APISIX.
 	reflection.Register(grpcSrv)
 	telemetrypb.RegisterTelemetryServiceServer(grpcSrv, telemetrySvc)
 

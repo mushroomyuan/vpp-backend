@@ -26,7 +26,7 @@
 
 ### 1.2 设计原则
 
-1. **身份在服务内自证，边界不再是安全边界。** 能连上业务端口不再等于放行——服务自己验签。APISIX 仍做前置验签，挡住无效流量，但不再是唯一执行点；服务不再读取它注入的 `X-Userinfo`。
+1. **身份在服务内自证，边界不再是安全边界。** 能连上业务端口不再等于放行——服务自己验签。APISIX 仍对用户面 OIDC 路由做前置验签、挡住无效流量，但不再是唯一执行点（`/gateway/*` 的 API key 只由服务校验）；服务不再读取它注入的 `X-Userinfo`。
 2. **认证与授权分离。** APISIX 与本文的认证层只回答"你是谁"；"你能做什么"一律由服务内 Casbin 判定。
 3. **策略集中管理，决策本地执行。** 请求热路径不调用 Casdoor。Casdoor 短时不可用不会立刻打穿业务，而是按 §8 分级降级。
 4. **两态：运行态与本地旁路。** 每个服务只有 `enforce`（认证 + 鉴权全开）与 `off`（认证 + 鉴权全关，仅 dev/test）。不存在 `observe` 或方法级 `enforce` 之类的中间态。
@@ -40,7 +40,7 @@
 | 东西向服务 token：出站注入                      | gateway、decision、dispatch                                                  |
 | 东西向服务 token：入站校验 + 调用方白名单        | resource、gateway、telemetry、dispatch                                      |
 | 外部系统 API key（gateway `telemetry:ingest`）   | 已下沉服务内，`enforce`                                                      |
-| 强制姿态                                        | 全部服务 `mode: enforce`；共享环境上线前需完成 §7 前置条件                   |
+| 强制姿态                                        | 六个已接入服务均为 `mode: enforce`；共享环境上线前需完成 §7 前置条件         |
 | 未覆盖                                          | forecast（尚无 Casdoor client）、simulator（仍匿名调 `resource.ListPoints`） |
 
 ---
@@ -49,11 +49,11 @@
 
 > 本节按**配置作用域**组织，不按代码目录组织。先看 §2.1 的总览，再按需查 §2.2–§2.8。
 >
-> **路径约定**：resource / gateway / dispatch / telemetry / alarm 的认证段位于 `<service>.auth.*`，授权段位于其下的 `auth.authz.*`；decision 是历史例外，认证段在顶层 `auth.*`。环境变量名 = 完整 YAML 路径中的 `.` 与 `-` 替换为 `_` 再大写，例如 `DISPATCH_AUTH_AUTHZ_CASDOOR_URL`、decision 的 `AUTH_AUTHZ_CASDOOR_URL`（见 [CONFIG_ENV_OVERRIDE.md](CONFIG_ENV_OVERRIDE.md)）。
+> **路径约定**：所有服务的认证段都位于 `<service>.auth.*`，授权段位于其下的 `auth.authz.*`（decision 已于 2026-12-07 从顶层 `auth.*` 归位为 `decision.auth.*`）。环境变量名 = 完整 YAML 路径中的 `.` 与 `-` 替换为 `_` 再大写，例如 `DISPATCH_AUTH_AUTHZ_CASDOOR_URL`、`DECISION_AUTH_AUTHZ_CASDOOR_URL`（见 [CONFIG_ENV_OVERRIDE.md](CONFIG_ENV_OVERRIDE.md)）。
 >
 > **默认值口径**：`代码默认` 指 YAML 键缺省时的行为；`仓库现值` 指当前 `config/*.yaml` 的值。两者不同的地方必须区分，否则会把“仓库现值”误当成“代码默认”。
 >
-> **审查结论**：当前配置项与遗留问题见 [AUTHN_AUTHZ_CONFIG_STATUS.md](AUTHN_AUTHZ_CONFIG_STATUS.md)；历史审查过程见 [AUTHN_AUTHZ_CONFIG_REVIEW.md](AUTHN_AUTHZ_CONFIG_REVIEW.md)。本节只描述**当前行为**。
+> **审查记录**：逐项配置审查与遗留问题清单已移至 [discussion/AUTHN_AUTHZ_CONFIG_STATUS.md](../discussion/AUTHN_AUTHZ_CONFIG_STATUS.md)（工作记录，非权威）；更早的审查过程见 [discussion/AUTHN_AUTHZ_CONFIG_REVIEW.md](../discussion/AUTHN_AUTHZ_CONFIG_REVIEW.md)。本文只描述**当前行为**。
 
 ### 2.1 作用域总览
 
@@ -65,6 +65,8 @@
 | 内部服务域   | 调用方是谁、允许调哪些方法                   | `auth.service.*`（`client-id` / `client-secret` / `refresh-margin` / `allowlist`） | `token.Source` + `grpcauth`         |
 | 外部系统域   | API key 是否有效                             | `auth.external.keys`                                                 | `keyauth`                           |
 | 授权数据面   | 策略从哪同步、降级阈值                       | `auth.authz.*`                                                       | `authz.Syncer` / `Checker`          |
+
+> 为简洁，下文把 `auth.authz.*` 简写为 `authz.*`；实际 YAML/env 路径都带 `auth.` 前缀（如 `DISPATCH_AUTH_AUTHZ_CASDOOR_URL`）。
 
 ### 2.2 共享 IdP：`auth.idp.*`、`auth.service.token-url`、`authz.casdoor.url`
 
@@ -79,13 +81,13 @@
 
 四个 URL 指向同一个 IdP，但用途不同：`issuer` 是 token 里的外部 origin，`jwks-url` / `token-url` / `casdoor.url` 是服务到 IdP 的内部地址。当前**没有交叉校验**，任意一个漂移都可能表现为 401 或“同步不到策略”。
 
-`auth.idp.*` 是用户 token 与服务 token 共用的**签名信任根**：两类 token 都由同一个 Casdoor 实例签发，靠 `aud` 做域隔离（用户面 `auth.user.audience`，服务面 `auth.service.allowlist[].callers` 并集），再用 `azp` + 方法白名单做调用方授权。因此 `IDPEnabled`（`issuer` 与 `jwks-url` 同时非空）同时决定用户 verifier 和 gRPC service verifier 是否构造——这是刻意的单信任根设计，不是两份可独立切换的配置。`enforce` 缺 `auth.idp.*` 会启动失败；配置了 IdP 但没有 `auth.service.allowlist[].callers` 时 service verifier 不构造，gRPC 请求 fail-closed（`Internal`）（见 [状态文档](AUTHN_AUTHZ_CONFIG_STATUS.md)）。
+`auth.idp.*` 是用户 token 与服务 token 共用的**签名信任根**：两类 token 都由同一个 Casdoor 实例签发，靠 `aud` 做域隔离（用户面 `auth.user.audience`，服务面 `auth.service.allowlist[].callers` 并集），再用 `azp` + 方法白名单做调用方授权。因此 `IDPEnabled`（`issuer` 与 `jwks-url` 同时非空）同时决定用户 verifier 和 gRPC service verifier 是否构造——这是刻意的单信任根设计，不是两份可独立切换的配置。`enforce` 缺 `auth.idp.*` 会启动失败；配置了 IdP 但没有 `auth.service.allowlist[].callers` 时 service verifier 不构造，gRPC 请求 fail-closed（`Internal`）。
 
 ### 2.3 人域：用户 JWT
 
 | 键                        | 代码默认                  | 仓库现值                        | 说明                                                                 |
 | ------------------------- | ------------------------- | ------------------------------- | -------------------------------------------------------------------- |
-| `auth.mode`               | 必填                      | `enforce`                       | 全局两态；`off` 仅 dev/test；空/未知值启动失败，语义见 §2.8             |
+| `auth.mode`               | `enforce`（NewOptions）    | `enforce`                       | 全局两态；省略时用代码默认，未知值启动失败；`off` 仅 dev/local/test/ci，语义见 §2.8 |
 | `auth.user.audience`       | 空（enforce 下启动失败）  | `vpp-resource-dev-client`       | 用户 token 的 `aud`；必须与 APISIX OIDC 的 client_id 一致；enforce 必填 |
 
 `ginauth` 的行为：
@@ -99,11 +101,12 @@
 
 | 键                             | 代码默认   | 仓库现值                | 说明                                                                 |
 | ------------------------------ | ---------- | ----------------------- | -------------------------------------------------------------------- |
-| `auth.service.client-id`       | 空         | 各服务 `vpp-<svc>-svc`  | 本服务的 Casdoor 应用；token 的 `aud`/`azp` 即此值；`ServiceEnabled` 需要它与 `token-url` 同时非空 |
-| `auth.service.client-secret`   | 空         | 各服务开发态明文        | 上面 client 的密钥；生产必须走 Secret / Vault                         |
+| `auth.service.client-id`       | 空         | gateway / dispatch / decision：`vpp-<svc>-svc` | 本服务的 Casdoor 应用；token 的 `aud`/`azp` 即此值；`ServiceEnabled` 需要它与 `token-url` 同时非空 |
+| `auth.service.client-secret`   | 空         | 仓库 config 为开发态明文；K8s 已由 Secret 注入（`<SERVICE>_AUTH_SERVICE_CLIENT_SECRET`） | 上面 client 的密钥；生产仍需 Vault / 轮换流程                         |
 | `auth.service.refresh-margin`  | `30s`      | `30s`                   | 到期前提前刷新的窗口                                                 |
 | `auth.service.allowlist[].method`  | —          | 各服务按 RPC 列出       | gRPC 全方法名，如 `/dispatchpb.DispatchService/GetTask`               |
 | `auth.service.allowlist[].callers` | —          | 各服务按调用方列出      | 允许的 `aud`/`azp` 列表（即调用方 client_id）；并集同时作为 gRPC aud 白名单 |
+
 两个独立开关：
 
 - **出站注入**由 `client-id` + `token-url` 是否非空决定（`ServiceEnabled`），与 `mode` 无关；
@@ -120,7 +123,7 @@
 | `auth.external.keys[].name` | —        | gateway：`vpp-simulator`          | 外部系统名（进指标与日志）                       |
 | `auth.external.keys[].key`  | —        | gateway：`vpp-dev-simulator-key`  | 静态 key（试点实现，生产应哈希入库并支持轮换）   |
 
-`len(keys) > 0` 才挂 `keyauth`；`enforce` 且 keys 为空时 gateway 启动失败，避免 `POST /telemetry:ingest` 匿名可达。APISIX 的 `/gateway/*` 路由仍保留 `key-auth`，同一把 key 在两个地方各有一份配置（见 [状态文档](AUTHN_AUTHZ_CONFIG_STATUS.md) §3.2）。
+`len(keys) > 0` 才挂 `keyauth`；`enforce` 且 keys 为空时 gateway 启动失败，避免 `POST /telemetry:ingest` 匿名可达。APISIX 的 `/gateway/*` 路由只保留 `proxy-rewrite` + `limit-req`，`keyauth` 是唯一执行点，校验侧只有 `config/gateway.yaml` 一处配置。
 
 ### 2.6 授权数据面：`auth.authz.*`
 
@@ -160,7 +163,7 @@
 
 几个容易踩的组合：
 
-- **`auth.mode` 未设置 / 写错（含 `observe`、`Enforce`）**：启动失败，不会静默降级。
+- **`auth.mode` 写错（含 `observe`、`Enforce`）**：启动失败，不会静默降级；省略时用代码默认 `enforce`。
 - **`off` 用于非 dev/test**：启动失败；`off` 必须显式允许（`APP_ENV=dev|local|test|ci`）。
 - **`enforce` 缺 `auth.idp.*`**：启动失败；不会出现 HTTP 500 / gRPC 旁路。
 - **`auth.user.audience: ""`**：enforce 启动失败；受众校验是用户面与服务 token 的域隔离前提。
@@ -172,12 +175,12 @@
 
 ### 2.9 各服务当前配置
 
-decision 的 `auth` 段在顶层，其余服务在 `<service>.auth`；授权段都在 `auth.authz`。
+所有服务的认证段都在 `<service>.auth`；授权段都在其下的 `auth.authz`。
 
 | 服务      | HTTP   | gRPC   | 用户 JWT PEP        | 入站白名单 | 出站注入 | APISIX 入口              |
 | --------- | ------ | ------ | ------------------- | ---------- | -------- | ------------------------ |
 | resource  | :8082  | :5002  | ✅                  | 2 条       | —        | `/resource/*`（OIDC）    |
-| gateway   | :8083  | :5005  | ✅（仅 mappings）   | 1 条       | ✅       | `/gateway/*`（key-auth，遗留） |
+| gateway   | :8083  | :5005  | ✅（仅 mappings）   | 1 条       | ✅       | `/gateway/*`（路由/限流；keyauth 在服务内） |
 | dispatch  | :8089  | :5006  | ✅（仅 GetTask）    | 3 条       | ✅       | `/dispatch/*`（GET）     |
 | telemetry | :8090  | :5003  | ✅                  | 3 条       | —        | `/telemetry/*`（GET）    |
 | decision  | :8088  | 无     | ✅                  | 不适用     | ✅       | 无（集群内 / port-forward） |
@@ -263,7 +266,7 @@ Casdoor 的 access token 里，`aud` 固定等于**发起 token 请求的应用�
                                   └─ 通过：Principal 写入 gin context 与 request context
 ```
 
-`ginauth` 是共享中间件，各服务只提供 `TenantID`（路径租户正则）与 `Catalog`（对象/动作映射）两个函数。租户前缀有两处不同：resource / gateway / dispatch / telemetry / decision 用 `/api/tenants/`，alarm 用 `/api/v1/tenants/`。
+`ginauth` 是共享中间件，各服务只提供 `TenantID`（路径租户正则）与 `Catalog`（对象/动作映射）两个函数。租户前缀分两组：resource / dispatch / telemetry / decision 用 `/api/tenants/`；gateway / alarm 用 `/api/v1/tenants/`。
 
 ### 4.2 服务 token（gRPC 东西向）
 
@@ -279,6 +282,8 @@ Casdoor 的 access token 里，`aud` 固定等于**发起 token 请求的应用�
 ```
 
 入站校验只做**身份 + 调用方白名单**，不做 RBAC：东西向调用的授权粒度就是"这个方法允许谁调"，不需要角色矩阵。代码见 [`platform/middleware/grpcauth/service_auth.go`](../internal/platform/middleware/grpcauth/service_auth.go)。
+
+gRPC health（`/grpc.health.v1.Health/`）是固定旁路：K8s `grpc` probe 不带 token，`grpcauth` 在鉴权前直接放行。reflection 是 bidi stream，不在 unary 拦截器内；服务保留它只为本地 `grpcurl` 调试，不经 APISIX、只返回 descriptor。
 
 ### 4.3 API key（HTTP 北向，外部系统）
 
@@ -312,9 +317,9 @@ Casdoor 的 access token 里，`aud` 固定等于**发起 token 请求的应用�
 | 层                       | 格式                            | 示例                                              |
 | ------------------------ | ------------------------------- | ------------------------------------------------- |
 | Casbin `obj`             | `{service}:{resource}`          | `dispatch:tasks`                                  |
-| Casbin `act`             | `{action}`                      | `submit` / `read` / `cancel` / `change-lifecycle` |
-| 完整权限 ID（文档/审计） | `{service}:{resource}:{action}` | `dispatch:tasks:submit`                           |
-| Casdoor Permission 名    | `catalog-{obj 冒号换 -}-{act}`  | `catalog-dispatch-tasks-submit`                   |
+| Casbin `act`             | `{action}`                      | `read` / `write` / `delete` / `ack` / `close` / `change-lifecycle` |
+| 完整权限 ID（文档/审计） | `{service}:{resource}:{action}` | `dispatch:tasks:read`                             |
+| Casdoor Permission 名    | `catalog-{obj 冒号换 -}-{act}`  | `catalog-dispatch-tasks-read`                     |
 
 当前目录（与各服务代码里的 `AuthzCatalog` 一一对应）：
 
@@ -325,7 +330,7 @@ Casdoor 的 access token 里，`aud` 固定等于**发起 token 请求的应用�
 | resource  | `resource:cus`                                                               | read、write                           |
 | resource  | `resource:tree`                                                              | read、write、change-lifecycle         |
 | gateway   | `gateway:mappings`                                                           | read、write、delete                   |
-| dispatch  | `dispatch:tasks`                                                             | submit、read、cancel                  |
+| dispatch  | `dispatch:tasks`                                                             | read                                  |
 | telemetry | `telemetry:telemetry` / `telemetry:snapshots` / `telemetry:aggregation`      | read                                  |
 | alarm     | `alarm:alerts`                                                               | read、ack、close                      |
 | decision  | `decision:policies`                                                          | read、write                           |
@@ -396,7 +401,7 @@ PEP 在查权限前，把请求翻译成目录里的两个值：**对象**（`re
 三点说明：
 
 - 只有 `resource` 需要多级对象判定，其余服务的对象由路径里的一个关键字决定。
-- `dispatch` 目录里的 `submit` / `cancel` 当前没有任何执行点会用到：HTTP 面只挂 `GET /tasks/:id`，gRPC 面只判调用方白名单、不判动作。
+- `dispatch` 目录只保留 `read`：HTTP 面只挂 `GET /tasks/:id`，`submit` / `cancel` 没有用户面执行点（gRPC 面只判调用方白名单、不判动作），因此不注册目录条目与种子权限。
 - `telemetry` 的 `IngestTelemetry` 在 proto 里有 HTTP 注解，但 grpc-gateway 挂载后该路径被显式遮蔽为 404，机机写接口不会变成用户面。
 
 ### 6.2 resource 的对象判定顺序
@@ -484,7 +489,7 @@ gRPC 面没有 RBAC，只有"这个方法允许谁调"：
 
 服务重启后、还没成功同步过一次时本地没有任何策略：此时**不会**放行任意角色，只放行 `SafetyNetRole`（默认 `admin`）。
 
-`PolicySyncer` 会把最近一次成功同步的策略连同时间戳落盘（`./data/<svc>-authz-snapshot.json`）。重启后优先加载快照并按快照时间戳走正常三档判断，避免把"服务重启几十秒"和"Casdoor 真失联"混为一谈、误入冷启动安全网。
+`Syncer` 会把最近一次成功同步的策略连同时间戳落盘（仓库默认 `./data/<svc>-authz-snapshot.json`；K8s ConfigMap 覆盖到 `/tmp` 的 emptyDir）。重启后优先加载快照并按快照时间戳走正常三档判断，避免把"服务重启几十秒"和"Casdoor 真失联"混为一谈、误入冷启动安全网。跨 Pod 持久化与 readiness gate 的取舍见 [DEFERRED_OPTIMIZATIONS.md](DEFERRED_OPTIMIZATIONS.md) D-18。
 
 ### 8.4 阈值分级
 
@@ -519,7 +524,7 @@ gRPC 面没有 RBAC，只有"这个方法允许谁调"：
 
 | 指标                                      | 类型    | 含义                                        |
 | ----------------------------------------- | ------- | ------------------------------------------- |
-| `authn_jwt_verify_total{service,result}`  | Counter | 验签结果：`ok` / `missing` / `expired` / `invalid_signature` / `keys_unavailable` 等 |
+| `authn_jwt_verify_total{service,kind,result}` | Counter | 验签结果；`kind` = `user` / `service`，`result` = `ok` / `missing` / `expired` / `invalid_signature` / `keys_unavailable` 等 |
 | `authn_svc_token_fetch_total{service,result}` | Counter | 出站取服务 token 的结果：`ok` / `fail` / `stale` |
 | `authn_svc_identity_denied_total{service,caller,method}` | Counter | 东西向调用被白名单拒绝            |
 | `authn_key_verify_total{service,result}`  | Counter | API key 校验结果：`ok` / `missing` / `invalid` |
@@ -557,13 +562,13 @@ gRPC 面没有 RBAC，只有"这个方法允许谁调"：
 3. **出站 token 失败即失败。** Casdoor 从"只是签发票据"变成东西向调用的硬依赖；这条没有匿名降级（理由见 §4.4），需要靠 Casdoor 可用性或后续的降级策略解决。
 4. **`:9081` 是明文 h2c，无 TLS。** Bearer 在 client ↔ APISIX、以及服务之间的东西向链路上都是明文；跨机部署前必须上 TLS（`:9443` 预留）。
 5. **开发态密钥入库**：RSA 私钥（`init_data.json` / `conf/certs/jwt.key`）、同步账号 `admin/123`、OIDC client secret、各服务 `client-secret`、种子用户口令均为开发值。
-6. **服务 token 用 `client_secret` 明文写在配置文件里**，读到配置即等于拿到该服务身份；生产需要密钥管理（Secret / Vault）。
+6. **服务 token 的 `client_secret` 在仓库 `config/*.yaml` 里仍是开发明文**，读到配置即等于拿到该服务身份；K8s 已改为 Secret 注入（gateway / dispatch / decision），生产仍需 Vault / 轮换流程。
 7. **本地 Casbin 没有角色继承**：角色完全来自 token，用户角色变更需重新登录才生效；权限矩阵变更在 ≤ 一个同步周期内生效。
 8. **目录只增不删**：代码里删掉的条目会在 Casdoor 残留；空 `Roles` 的条目不会产生任何允许。
 9. **快照是本地明文 JSON**，无签名/加密，可被同机进程篡改（篡改后按内容生效）。
 10. **同步是 N 个服务各自轮询**（B1），服务数量增长会放大 Casdoor 负载；集中同步 + 广播（B1′）未实施。
 11. **同步账号是 Casdoor 内置管理员**：泄露等同策略库写权限，目前仅靠配置文件保护。
-12. **decision 没有 APISIX 入口**，Policy API 只在集群内 / port-forward 暴露；它也是唯一没有种子权限的服务，切 `enforce` 前必须先绑角色。
+12. **decision 没有 APISIX 入口**，Policy API 只在集群内 / port-forward 暴露；它也是唯一启用了 authz 但没有种子权限的服务，切 `enforce` 前必须先绑角色。
 
 ---
 
@@ -575,7 +580,7 @@ gRPC 面没有 RBAC，只有"这个方法允许谁调"：
 | forecast 建 Casdoor client、simulator 补服务身份         | 未开始   | 这两条链路要纳入强制时                     |
 | 出站 token 的降级策略（取不到时匿名放行 vs 失败）        | 待决策   | Casdoor 可用性成为瓶颈时                   |
 | 外部系统 key registry（哈希存储 + 轮换 / 撤销 + 限额）   | 未开始   | 接入真实 EMS，脱离静态 key 表              |
-| B1′：单一 `PolicySyncer` 轮询 + Kafka 广播               | 未开始   | 服务数量或 Casdoor 轮询负载成为问题        |
+| B1′：单一 `Syncer` 轮询 + Kafka 广播               | 未开始   | 服务数量或 Casdoor 轮询负载成为问题        |
 | mTLS 作为第二凭据（服务间）                              | 未决策   | 需要传输层身份、或服务 token 泄露风险变高时 |
 | decision / forecast 北向接入 APISIX                      | 未实施   | 这两个服务需要统一入口时                   |
 | Casdoor HA（多副本 + 共享 Redis）                        | 基础设施 | 有 SLA 诉求时                              |

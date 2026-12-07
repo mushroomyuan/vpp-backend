@@ -9,7 +9,7 @@ func AuthzCatalog(owner, model string) authz.Catalog {
 		Model:   model,
 		Service: "dispatch",
 		Entries: []authz.CatalogEntry{
-			{Object: "dispatch:tasks", Actions: []string{"submit", authz.ActionRead, "cancel"}},
+			{Object: "dispatch:tasks", Actions: []string{authz.ActionRead}},
 		},
 	}
 }

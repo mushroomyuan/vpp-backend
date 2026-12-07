@@ -167,22 +167,6 @@ def main() -> int:
             DISPATCH_RESOURCES,
         ),
         _permission(
-            "vpp-dispatch-submit",
-            "VPP Dispatch Submit",
-            "operator/admin: SubmitTask (control commands)",
-            ["default/operator", "default/admin"],
-            ["submit"],
-            DISPATCH_RESOURCES,
-        ),
-        _permission(
-            "vpp-dispatch-cancel",
-            "VPP Dispatch Cancel",
-            "admin only: CancelTask",
-            ["default/admin"],
-            ["cancel"],
-            DISPATCH_RESOURCES,
-        ),
-        _permission(
             "vpp-gateway-mappings-read",
             "VPP Gateway Mappings Read",
             "viewer/operator/admin: list mappings",

@@ -125,10 +125,10 @@ func CreateFromOptions(opts *options.Options) *Config {
 	}
 
 	authnResolved := authn.Resolve(authn.Options{
-		Mode:    opts.Auth.Mode,
-		IDP:     opts.Auth.IDP,
-		User:    opts.Auth.User,
-		Service: opts.Auth.Service,
+		Mode:    opts.Decision.Auth.Mode,
+		IDP:     opts.Decision.Auth.IDP,
+		User:    opts.Decision.Auth.User,
+		Service: opts.Decision.Auth.Service,
 	})
 
 	return &Config{
@@ -162,7 +162,7 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Breaker: newBreaker("decision->dispatch", opts.Dispatch.CircuitBreaker),
 		},
 		Authn: authnResolved,
-		Authz: authz.Resolve(opts.Auth.Authz, authz.ResolveParams{
+		Authz: authz.Resolve(opts.Decision.Auth.Authz, authz.ResolveParams{
 			AuthEnabled:                authnResolved.Enabled(),
 			DefaultHealthyAfter:        time.Minute,
 			DefaultStaleAfter:          5 * time.Minute,

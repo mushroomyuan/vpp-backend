@@ -114,6 +114,20 @@ func TestServiceAuthEnforceNilResolverFailsClosed(t *testing.T) {
 	}
 }
 
+func TestServiceAuthEnforceHealthBypasses(t *testing.T) {
+	for _, method := range []string{
+		"/grpc.health.v1.Health/Check",
+		"/grpc.health.v1.Health/Watch",
+	} {
+		interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{Mode: authn.ModeEnforce})
+		info := &grpc.UnaryServerInfo{FullMethod: method}
+		got, err := interceptor(context.Background(), "req", info, okHandler)
+		if err != nil || got != "ok" {
+			t.Fatalf("%s should bypass service auth: got=%v err=%v", method, got, err)
+		}
+	}
+}
+
 func TestServiceAuthInvalidModeFailsClosed(t *testing.T) {
 	interceptor := ServiceAuthUnaryServerInterceptor(ServiceConfig{Mode: "observe"})
 	_, err := invokeService(t, interceptor, okHandler)

@@ -3,10 +3,10 @@ tracing:
   insecure: true
 
 decision:
-  service-name: vpp-decision
+  service-name: decision
   # /healthz stays on Gin. Policy RPCs are exposed here by grpc-gateway.
   http-addr: 127.0.0.1:8088
-  metrics-addr: :9108
+  metrics-addr: 127.0.0.1:9108
 
   # Must stay strictly greater than Telemetry's collection cycle
   # (Simulator default 30s).
@@ -27,44 +27,44 @@ decision:
   # How often due plan steps are claimed. This is not a leader election.
   execution-poll-interval: 1s
 
-# enforce verifies the user JWT in-service; off disables authentication and
-# authorization and is only valid in local/dev. The policy API is HTTP only
-# (no gRPC port), but the outbound gRPC clients carry the decision identity.
-auth:
-  mode: enforce
-  idp:
-    issuer: http://host.docker.internal:8000
-    jwks-url: http://127.0.0.1:8000/.well-known/jwks
-    jwks-refresh: 15m
-    clock-skew: 30s
-  # Northbound user surface: aud accepted on HTTP requests.
-  user:
-    audience: vpp-resource-dev-client
-  # East-west service surface: decision has no gRPC ingress, so only the
-  # outbound client_credentials source is configured.
-  # Casdoor sets aud/azp from this client-id; no scope is requested.
-  service:
-    token-url: http://127.0.0.1:8000/api/login/oauth/access_token
-    client-id: vpp-decision-svc
-    client-secret: vpp-decision-svc-secret
-    refresh-margin: 30s
-  authz:
-    casdoor:
-      url: http://127.0.0.1:8000
-      organization: built-in
-      application: app-built-in
-      username: admin
-      password: "123"
-    policy:
-      owner: default
-      model: vpp-rbac
-    snapshot-path: ./data/decision-authz-snapshot.json
-    sync-interval: 30s
-    healthy-after: 1m
-    stale-after: 5m
-    allow-read-when-invalid: false
-    register-catalog: true
-    deny-writes-when-stale: true
+  # enforce verifies the user JWT in-service; off disables authentication and
+  # authorization and is only valid in local/dev. The policy API is HTTP only
+  # (no gRPC port), but the outbound gRPC clients carry the decision identity.
+  auth:
+    mode: enforce
+    idp:
+      issuer: http://host.docker.internal:8000
+      jwks-url: http://127.0.0.1:8000/.well-known/jwks
+      jwks-refresh: 15m
+      clock-skew: 30s
+    # Northbound user surface: aud accepted on HTTP requests.
+    user:
+      audience: vpp-resource-dev-client
+    # East-west service surface: decision has no gRPC ingress, so only the
+    # outbound client_credentials source is configured.
+    # Casdoor sets aud/azp from this client-id; no scope is requested.
+    service:
+      token-url: http://127.0.0.1:8000/api/login/oauth/access_token
+      client-id: vpp-decision-svc
+      client-secret: vpp-decision-svc-secret
+      refresh-margin: 30s
+    authz:
+      casdoor:
+        url: http://127.0.0.1:8000
+        organization: built-in
+        application: app-built-in
+        username: admin
+        password: "123"
+      policy:
+        owner: default
+        model: vpp-rbac
+      snapshot-path: ./data/decision-authz-snapshot.json
+      sync-interval: 30s
+      healthy-after: 1m
+      stale-after: 5m
+      allow-read-when-invalid: false
+      register-catalog: true
+      deny-writes-when-stale: true
 
 # Opened at startup. Schema: migrations/decision and migrations/initdb/90-92.
 database:

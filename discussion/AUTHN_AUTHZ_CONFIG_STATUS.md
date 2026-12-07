@@ -6,7 +6,7 @@
 
 ## 1. 一句话结论
 
-认证侧已完成两态化、`scope` 删除、gRPC 改 `aud` 白名单、用户应用关闭 `client_credentials`；配置解析已改为启动 fail-fast；Casdoor 连接已合并为 `authz.casdoor` 块。授权侧的策略来源已收敛为 `authz.policy`（平台策略组织 + 裸模型名），`owner` / `model-filter` 的一致性由结构保证；剩余问题主要是 APISIX 双份 key-auth、凭据生产化、可观测性和少量结构性债务。IdP 信任根已收敛为 `auth.idp`：用户与服务 token 共用 `issuer` / `jwks-url` / `jwks-refresh` / `clock-skew`，用户受众单独放在 `auth.user.audience`，服务受众仍由 `auth.service.allowlist[].callers` 推导。
+认证侧已完成两态化、`scope` 删除、gRPC 改 `aud` 白名单、用户应用关闭 `client_credentials`；配置解析已改为启动 fail-fast；Casdoor 连接已合并为 `authz.casdoor` 块。授权侧的策略来源已收敛为 `authz.policy`（平台策略组织 + 裸模型名），`owner` / `model-filter` 的一致性由结构保证；北向 API key 已收敛到 gateway 单一执行点（U7/U8）；decision 的配置形状已与其余服务统一；剩余问题主要是静态 API key 的存储形态（U9）与 Vault 接入（§4）。IdP 信任根已收敛为 `auth.idp`：用户与服务 token 共用 `issuer` / `jwks-url` / `jwks-refresh` / `clock-skew`，用户受众单独放在 `auth.user.audience`，服务受众仍由 `auth.service.allowlist[].callers` 推导。
 
 ---
 
@@ -66,33 +66,44 @@
 | `ResolveParams.ServiceName` | 已删除；指标服务名仍由 `Wire(serviceName)` 提供，不再有未使用的重复字段 | [`authz/options.go`](../internal/platform/authz/options.go)、[`authz/wire.go`](../internal/platform/authz/wire.go) |
 | 读操作分类 | `ActionRead` + `IsReadAction` 统一；降级判断不再比较散落的 `"read"` 字面量 | [`authz/action.go`](../internal/platform/authz/action.go)、[`authz/casbin_checker.go`](../internal/platform/authz/casbin_checker.go) |
 
+### 2.6 可观测性与协议边界
+
+| 项 | 当前状态 | 证据 |
+| --- | --- | --- |
+| U12 verify 指标分链路 | `authn_jwt_verify_total` 增加 `kind` 标签（`user` / `service`）；两个 verifier 在构造时分别打点 | [`authn/metrics.go`](../internal/platform/authn/metrics.go)、[`jwt/verifier.go`](../internal/platform/authn/jwt/verifier.go)、各服务 `server.go` |
+| U13 health / reflection | gRPC health（`/grpc.health.v1.Health/`）在 `grpcauth` 显式跳过服务鉴权，K8s `grpc` probe 可用；reflection 保持注册，仅作本地 grpcurl 调试：streaming、不经 APISIX、只返回 descriptor | [`grpcauth/service_auth.go`](../internal/platform/middleware/grpcauth/service_auth.go)、各服务 `server.go` |
+| U14 dispatch 目录 | 只保留 `dispatch:tasks:read`；`submit` / `cancel` 的目录条目与 Casdoor seed 权限已移除（无用户面执行点；gRPC 由服务白名单控制） | [`dispatch/authz_catalog.go`](../internal/dispatch/adapter/inbound/http/authz_catalog.go)、[`build_init_data.py`](../deploy/casdoor/init/build_init_data.py) |
+
+### 2.7 北向边界与配置一致性
+
+| 项 | 当前状态 | 证据 |
+| --- | --- | --- |
+| U7 APISIX / 服务双份 key-auth | `/gateway/*` 只保留 `proxy-rewrite` + `limit-req`；`key-auth` 插件与 consumer 已删除，gateway 的 `keyauth` 是唯一执行点 | [`init.sh`](../deploy/apisix/init.sh)、[`routes/gateway.yaml`](../deploy/apisix/routes/gateway.yaml) |
+| U8 路由 YAML 与 `init.sh` 漂移 | `routes/gateway.yaml` 同步移除 consumer / `key-auth`，与 `init.sh` 保持一致；实际生效仍以 `init.sh` 为准 | [`routes/gateway.yaml`](../deploy/apisix/routes/gateway.yaml) |
+| U10 K8s Secret 注入 | decision 补齐 `DECISION_AUTH_AUTHZ_CASDOOR_PASSWORD`；gateway / dispatch / decision 的 `client-secret` 改由 Secret 注入（`<SERVICE>_AUTH_SERVICE_CLIENT_SECRET`）。dev 明文仍在 `config/*.yaml`，Vault / 轮换流程见 §4 | [`secret.yaml`](../deploy/k8s/base/secret.yaml)、各 deployment |
+| decision 配置形状 | `auth` 收进 `decision.auth.*`，与其余服务一致；`service-name` 改为 `decision`；metrics 绑 `127.0.0.1:9108`；K8s 移除不存在的 gRPC `:5008` | [`config/decision.yaml`](../config/decision.yaml)、[`options.go`](../internal/decision/options/options.go) |
+
 ---
 
 ## 3. 未处理
 
-> U1、U2、U6 已处理并从下表移除（见 §2.4）；U3、U4、U5 已处理（见 §2.5）；U15 已关闭（见 §2.2）；编号保留不复用。
+> U1、U2、U6 已处理并从下表移除（见 §2.4）；U3、U4、U5 已处理（见 §2.5）；U12–U14 已处理（见 §2.6）；U7、U8、U10 已处理（见 §2.7）；U11 转入 D-18；U15 已关闭（见 §2.2）；编号保留不复用。
 
 ### 3.1 授权数据面
 
-暂无未处理项。U2 已处理（见 §2.4）；U2b（每个 Pod 启动都注册，改一次性 Job）见 [DEFERRED_OPTIMIZATIONS.md](DEFERRED_OPTIMIZATIONS.md) D-15；U3–U5 已在 §2.5 关闭。
+暂无未处理项。U2 已处理（见 §2.4）；U2b（每个 Pod 启动都注册，改一次性 Job）见 [DEFERRED_OPTIMIZATIONS.md](../docs/DEFERRED_OPTIMIZATIONS.md) D-15；U3–U5 已在 §2.5 关闭。
 
 ### 3.2 部署与凭据
 
 | ID | 问题 | 现状 / 风险 | 建议 | 优先级 |
 | --- | --- | --- | --- | --- |
-| U7 | APISIX `key-auth` 与服务内 `keyauth` 双份执行 | 同一把 key 两个配置源；轮换漏一处；APISIX 先拒绝导致服务侧指标缺失 | 按 ADR-002 摘除 APISIX `key-auth`，保留路由/限流 | P1 |
-| U8 | APISIX 路由 YAML 与 `init.sh` 漂移 | [`routes/gateway.yaml`](../deploy/apisix/routes/gateway.yaml) 的 `key-auth: {}` 没写 `header: X-API-KEY`，按 YAML 应用会读默认 header | 单一生成源，或 CI 校验两者一致 | P2 |
-| U9 | 外部 API key 仍是静态明文，生产 registry/哈希/轮换未做 | 与 APISIX consumer 重复；轮换成本高 | 接 registry + 哈希存储；明确唯一执行点 | P2 |
-| U10 | 服务 `client-secret`、Casdoor `password` 在仓库配置中仍是开发明文 | dev 可接受；生产依赖 Secret/Vault 的流程未固化。K8s 目前只有 gateway/resource/dispatch/telemetry/alarm 用 Secret 注入 Casdoor password，decision 仍走配置默认；服务 client-secret 均未接入 | 生产走 Secret/Vault；补齐 decision；服务密钥同样处理 | P2 |
-| U11 | K8s 快照路径在 `/tmp` emptyDir | Pod 重建后快照丢失，仍会冷启动；只有同一 Pod 内容器重启能复用 | 需要跨 Pod 恢复则挂 PVC；否则接受并写入 runbook | P2 |
+| U9 | 外部 API key 仍是静态明文，registry/哈希/轮换未做 | 唯一执行点已是 gateway `keyauth`；但 key 仍随 `config/gateway.yaml` 构建进镜像，轮换要重建镜像，simulator 侧还有配置/Secret 副本 | 当前接受静态表；接 registry + 哈希存储、双 key 轮换窗口（触发条件：真实外部系统或轮换要求） | P3 |
+
+> U10 的 K8s 部分已关闭（见 §2.7）；生产 Vault / 轮换流程见 §4。U11 转入 [DEFERRED_OPTIMIZATIONS.md](../docs/DEFERRED_OPTIMIZATIONS.md) D-18。
 
 ### 3.3 可观测性与协议边界
 
-| ID | 问题 | 现状 / 风险 | 建议 | 优先级 |
-| --- | --- | --- | --- | --- |
-| U12 | `authn_jwt_verify_total` 没有 `kind=user|service` | 东西向验签失败混入用户面指标，排障分不清链路 | 加 `kind` 标签或拆成两个指标 | P2 |
-| U13 | gRPC health / reflection 与服务认证边界未定义 | health 走 unary 拦截器，无 token 会被拒；reflection 是 streaming，没有 service-auth stream 拦截器，实际不受 allowlist 保护 | 显式放行 health / reflection，或给 reflection 加认证/关闭 | P2 |
-| U14 | dispatch 授权目录包含 `dispatch:tasks` 的 `submit` / `cancel`，但执行点不判定 | 目录给运维“已配权限”的错觉 | 移除条目，或标注“仅登记”；接入执行点后再加 | P2 |
+暂无未处理项。U12–U14 已处理（见 §2.6）。
 
 ### 3.4 结构性债务
 
@@ -108,9 +119,10 @@
 | `snapshot-path` 由 `ServiceName` 派生 | 不采纳 | 改为六服务各自提供 `DefaultSnapshotPath`；显式值优先 |
 | 五个调参键下沉为代码默认 | 不采纳 | viper env 覆盖依赖 YAML key 存在；显式配置便于审查 |
 | 四个 IdP URL 合并 / `internal-url` 派生 | 暂缓（2026-12-03） | 路径是 IdP 特定；`issuer` / `jwks-url` / `token-url` / `casdoor.url` 按消费域独立 |
+| Vault / External Secrets 接入 | 暂缓（2026-12-07） | 只有 kind 单副本试点；K8s Secret 注入已补齐，Vault 需要真集群与 CA / 网络前提 |
 | 双证书 / mTLS / `kid` 固定 / 缩短 TTL | 未纳入本轮 | 需要单独的凭据与轮换方案 |
 
-> 2026-12-06 新增的暂缓项（access token TTL、单平台 API audience、共享 application、同步 hash/jitter、目录注册一次性、租户自定义角色）见 [DEFERRED_OPTIMIZATIONS.md](DEFERRED_OPTIMIZATIONS.md) D-11–D-17。
+> 2026-12-06 新增的暂缓项（access token TTL、单平台 API audience、共享 application、同步 hash/jitter、目录注册一次性、租户自定义角色）见 [DEFERRED_OPTIMIZATIONS.md](../docs/DEFERRED_OPTIMIZATIONS.md) D-11–D-17。
 
 ---
 
@@ -130,7 +142,7 @@
 | `service.allowlist[].method` / `callers` | 入站 gRPC 方法白名单；未列出的方法 fail-closed |
 | `external.keys` | gateway `enforce` 必填 |
 
-> `auth.jwt.*` 已迁移为 `auth.idp.*`：`issuer` / `jwks-url` / `jwks-refresh` / `clock-skew` 平移到 `auth.idp`，`audience` 移到 `auth.user.audience`，服务白名单从 `auth.rpc-allowlist` 移到 `auth.service.allowlist`。旧键不再读取；`enforce` 下漏改会因 `IDPEnabled=false` 启动失败，不会静默半开。K8s env 同步为 `*_AUTH_IDP_JWKS_URL`（decision 为 `AUTH_IDP_JWKS_URL`），旧 `*_AUTH_JWT_JWKS_URL` 不再生效。
+> `auth.jwt.*` 已迁移为 `auth.idp.*`：`issuer` / `jwks-url` / `jwks-refresh` / `clock-skew` 平移到 `auth.idp`，`audience` 移到 `auth.user.audience`，服务白名单从 `auth.rpc-allowlist` 移到 `auth.service.allowlist`。旧键不再读取；`enforce` 下漏改会因 `IDPEnabled=false` 启动失败，不会静默半开。K8s env 为 `<SERVICE>_AUTH_IDP_JWKS_URL`（decision 为 `DECISION_AUTH_IDP_JWKS_URL`），旧 `*_AUTH_JWT_JWKS_URL` 不再生效。
 
 ### 5.2 授权 `authz.*`
 

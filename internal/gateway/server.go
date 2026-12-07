@@ -105,6 +105,7 @@ func createServer(
 	var userVerifier, serviceVerifier *jwt.Verifier
 	if cfg.Authn.IDPEnabled {
 		userVerifier, err = jwt.NewVerifier(jwt.Config{
+			Kind:        authn.VerifyKindUser,
 			Issuer:      cfg.Authn.Issuer,
 			Audience:    cfg.Authn.UserAudience,
 			JWKSURL:     cfg.Authn.JWKSURL,
@@ -117,6 +118,7 @@ func createServer(
 		}
 		if len(cfg.Authn.ServiceAudiences) > 0 {
 			serviceVerifier, err = jwt.NewVerifier(jwt.Config{
+				Kind:             authn.VerifyKindService,
 				Issuer:           cfg.Authn.Issuer,
 				JWKSURL:          cfg.Authn.JWKSURL,
 				AllowedAudiences: cfg.Authn.ServiceAudiences,
@@ -227,6 +229,9 @@ func createServer(
 			Metrics:  authnMetrics,
 		}),
 	)
+	// Reflection is a streaming service and is intentionally outside the unary
+	// service-auth interceptor. It stays for local grpcurl only: it returns
+	// descriptors, not business data, and is not routed through APISIX.
 	reflection.Register(grpcSrv)
 	gatewaypb.RegisterGatewayServiceServer(grpcSrv, gatewaySvc)
 

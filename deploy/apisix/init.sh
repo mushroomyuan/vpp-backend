@@ -2,7 +2,8 @@
 # Idempotent APISIX Admin API bootstrap.
 #
 # Phase 0: transparent proxy for gateway + resource
-# Phase 1: key-auth + limit-req on /gateway/* (EMS / simulator)
+# Phase 1: limit-req on /gateway/* (EMS / simulator); the API key itself is
+#          verified by the gateway (service-side keyauth), not by APISIX.
 # Phase 2: openid-connect bearer_only on /resource/* (Casdoor OIDC)
 # Phase 2b / C10b: openid-connect on /gateway/.../mappings* (human-managed mappings)
 # User reads: dispatch/telemetry over HTTP (+OIDC); control writes stay gRPC-only.
@@ -20,10 +21,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APISIX_ADMIN_URL="${APISIX_ADMIN_URL:-http://127.0.0.1:9181}"
 APISIX_ADMIN_KEY="${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}"
-
-# Dev EMS/simulator API key (see deploy/apisix/conf/consumers.yaml).
-SIMULATOR_CONSUMER="${SIMULATOR_CONSUMER:-simulator_default}"
-SIMULATOR_API_KEY="${SIMULATOR_API_KEY:-vpp-dev-simulator-key}"
 
 # Casdoor OIDC (see deploy/casdoor/conf/credentials.yaml).
 OIDC_CLIENT_ID="${OIDC_CLIENT_ID:-vpp-resource-dev-client}"
@@ -100,21 +97,6 @@ put_upstream() {
   echo "Upstream ${id} -> ${host_port} (scheme=${scheme})"
 }
 
-put_consumer_key_auth() {
-  local username=$1
-  local api_key=$2
-  admin_curl -X PUT "${APISIX_ADMIN_URL}/apisix/admin/consumers/${username}" -d "{
-    \"username\": \"${username}\",
-    \"plugins\": {
-      \"key-auth\": {
-        \"key\": \"${api_key}\"
-      }
-    }
-  }"
-  echo
-  echo "Consumer ${username} (key-auth)"
-}
-
 put_resource_route() {
   # Path C: bearer_only + JWKS verify + X-Userinfo only (no Lua / no X-Roles split).
   local body
@@ -170,9 +152,6 @@ put_gateway_route() {
       "proxy-rewrite": {
         "regex_uri": ["^/gateway/(.*)", "/$1"]
       },
-      "key-auth": {
-        "header": "X-API-KEY"
-      },
       "limit-req": {
         "rate": 100,
         "burst": 200,
@@ -182,11 +161,11 @@ put_gateway_route() {
     }
   }'
   echo
-  echo "Route gateway-proxy: /gateway/* -> gateway-backend (key-auth + limit-req, priority 0)"
+  echo "Route gateway-proxy: /gateway/* -> gateway-backend (limit-req; API key enforced by gateway)"
 }
 
 put_gateway_mappings_route() {
-  # C10b: mappings use OIDC + X-Userinfo; higher priority than key-auth catch-all.
+  # C10b: mappings use OIDC + X-Userinfo; higher priority than the /gateway/* catch-all.
   local body
   body="$(OIDC_CLIENT_ID="${OIDC_CLIENT_ID}" \
     OIDC_CLIENT_SECRET="${OIDC_CLIENT_SECRET}" \
@@ -341,7 +320,10 @@ main() {
   put_upstream "telemetry-backend" "${TELEMETRY_HTTP_UPSTREAM}"
   put_upstream "alarm-backend" "${ALARM_HTTP_UPSTREAM}"
 
-  put_consumer_key_auth "${SIMULATOR_CONSUMER}" "${SIMULATOR_API_KEY}"
+  # API-key verification lives in the gateway (ADR-002); drop the old APISIX consumer.
+  "${CURL[@]}" -s -o /dev/null -w '' \
+    -X DELETE "${APISIX_ADMIN_URL}/apisix/admin/consumers/simulator_default" \
+    -H "X-API-KEY: ${APISIX_ADMIN_KEY}" || true
 
   put_gateway_route
   put_gateway_mappings_route
@@ -361,7 +343,7 @@ main() {
   echo "Phase 0+1+2(+C10b)+read/alarm HTTP routes installed."
   echo ""
   echo "Smoke test:"
-  echo "  # EMS ingest still needs API key (not OIDC)"
+  echo "  # EMS ingest without API key -> 401 from the gateway (not OIDC)"
   echo "  curl --noproxy '*' -s -o /dev/null -w '%{http_code}\\n' \\"
   echo "    http://127.0.0.1:9080/gateway/api/v1/tenants/default/telemetry:ingest"
   echo "  # mappings without Bearer → 401 (OIDC)"

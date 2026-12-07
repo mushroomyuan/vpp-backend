@@ -13,7 +13,7 @@
 | IdP | **Casdoor** | 用户 / 组织 / 角色；登录；JWT **签发** |
 | 认证 | **APISIX + 服务**（C2/C3） | APISIX 前置验 Bearer；服务侧再验 JWT（不使用 `X-Userinfo`） |
 | 细粒度授权 | **Resource**（C3） | 解析身份；租户校验；RBAC |
-| EMS 机机 | APISIX `key-auth` | **不经 Casdoor**（Phase 1 已完成） |
+| EMS 机机 | Gateway `keyauth`（APISIX 只路由/限流） | **不经 Casdoor**（API key 在服务内校验） |
 
 ```
 管理端 / curl
@@ -336,9 +336,9 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 | **C2** | APISIX `/resource/*`：`openid-connect` + `set_userinfo_header` | ✅ |
 | **C3** | Resource 验用户 JWT + 租户 + RBAC（按 §7.5 映射） | ✅ |
 | **C4** | 联调清单 + 与 APISIX.md / architecture 文档闭环 | ✅ |
-| **C5+** | 集中式授权（Casdoor PAP + 本地 Casbin PDP） | 见 [`AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md)；**C5–C10 已完成**（C10a/b/c） |
+| **C5+** | 集中式授权（Casdoor PAP + 本地 Casbin PDP） | 见 [`AUTHZ_CENTRALIZATION_PLAN.md`](../discussion/AUTHZ_CENTRALIZATION_PLAN.md)（历史计划）；**C5–C10 已完成**（C10a/b/c） |
 
-相关：[`docs/APISIX.md`](APISIX.md) §11.6；[`architecture.md`](../architecture.md) 北向入口；[`docs/AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md)；联调 [`docs/AUTHZ_TEST.md`](AUTHZ_TEST.md)；运维 [`docs/AUTHZ_RUNBOOK.md`](AUTHZ_RUNBOOK.md)。
+相关：[`docs/APISIX.md`](APISIX.md) §11.6；[`architecture.md`](../architecture.md) 北向入口；[`discussion/AUTHZ_CENTRALIZATION_PLAN.md`](../discussion/AUTHZ_CENTRALIZATION_PLAN.md)；联调 [`docs/AUTHZ_TEST.md`](AUTHZ_TEST.md)；运维 [`docs/AUTHZ_RUNBOOK.md`](AUTHZ_RUNBOOK.md)。
 
 ---
 

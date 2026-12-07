@@ -52,6 +52,11 @@ spec:
                 secretKeyRef:
                   name: vpp-credentials
                   key: casdoor-password
+            - name: GATEWAY_AUTH_SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vpp-credentials
+                  key: gateway-client-secret
           startupProbe:
             httpGet:
               path: /healthz

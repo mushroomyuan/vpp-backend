@@ -56,6 +56,8 @@ if err := viper.ReadInConfig(); err != nil {
 | `dispatch.auth.idp.jwks-url` | `DISPATCH_AUTH_IDP_JWKS_URL` |
 | `dispatch.auth.user.audience` | `DISPATCH_AUTH_USER_AUDIENCE` |
 | `decision.http-addr` | `DECISION_HTTP_ADDR` |
+| `decision.auth.idp.jwks-url` | `DECISION_AUTH_IDP_JWKS_URL` |
+| `decision.auth.service.client-secret` | `DECISION_AUTH_SERVICE_CLIENT_SECRET` |
 | `telemetry.grpc-addr`（decision / forecast 出站） | `TELEMETRY_GRPC_ADDR` |
 | `resource.grpc-addr`（decision 出站） | `RESOURCE_GRPC_ADDR` |
 | `resource-grpc.addr`（gateway 出站） | `RESOURCE_GRPC_ADDR` |
@@ -75,7 +77,7 @@ if err := viper.ReadInConfig(); err != nil {
 > `auth.jwt.*` 已迁移为 `auth.idp.*`，`audience` 变为 `auth.user.audience`，服务白名单变为
 > `auth.service.allowlist`；K8s manifests 已改用 `*_AUTH_IDP_JWKS_URL`，旧 `*_AUTH_JWT_JWKS_URL` 不再读取。
 
-其余四个服务（resource / telemetry / gateway / simulator）的 `options.go` 结构不完全相同，但规则一致：
+其余服务（resource / telemetry / gateway / simulator 等）的 `options.go` 结构不完全相同，但规则一致：
 直接对照各自的 `internal/<service>/options/options.go` 里的 `mapstructure` 标签推导即可。
 
 ## 3. 关键限制：key 必须已经存在于配置里

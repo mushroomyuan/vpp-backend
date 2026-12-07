@@ -118,7 +118,7 @@
 - **2026-12-04 复审不采纳 profile**：保留 `healthy-after` / `stale-after` / `deny-writes-when-stale` / `allow-read-when-invalid` 四个键，改为 `stale >= healthy` 启动校验（见 §2.6）。
 - **暂不采纳（2026-12-03 复审）**：`issuer` / `jwks-url` / `token-url` / `casdoor.url` 的“下沉共享”与 `internal-url` 派生；四个键按消费域保留独立，理由见 §2.4。
 
-> **若将来仍要下沉**：不能直接把重复的 YAML 行删掉来“下沉”。各服务用的是 viper `AutomaticEnv`，只有 key 已经存在（YAML 或 `SetDefault` / `BindEnv`）时才会读环境变量（见 [CONFIG_ENV_OVERRIDE.md](CONFIG_ENV_OVERRIDE.md) §3）。要真正去重，必须在代码里补 `SetDefault` / `BindEnv`，或统一配置加载器；否则 K8s 的 env 覆盖会静默失效。
+> **若将来仍要下沉**：不能直接把重复的 YAML 行删掉来“下沉”。各服务用的是 viper `AutomaticEnv`，只有 key 已经存在（YAML 或 `SetDefault` / `BindEnv`）时才会读环境变量（见 [CONFIG_ENV_OVERRIDE.md](../docs/CONFIG_ENV_OVERRIDE.md) §3）。要真正去重，必须在代码里补 `SetDefault` / `BindEnv`，或统一配置加载器；否则 K8s 的 env 覆盖会静默失效。
 
 
 ### 2.4 复审：四个 IdP 坐标保留独立键，不做合并/派生（2026-12-03）
@@ -387,4 +387,4 @@ auth:
 | `model-filter` 空值导入全部 | [`authz/policy.go`](../internal/platform/authz/policy.go)、[`authz/catalog.go`](../internal/platform/authz/catalog.go) |
 | APISIX key-auth 双份 | [`deploy/apisix/init.sh`](../deploy/apisix/init.sh)、[`config/gateway.yaml`](../config/gateway.yaml)、[`deploy/apisix/conf/consumers.yaml`](../deploy/apisix/conf/consumers.yaml) |
 | 路由 YAML 与 init.sh 漂移 | [`deploy/apisix/routes/gateway.yaml`](../deploy/apisix/routes/gateway.yaml)、[`deploy/apisix/init.sh`](../deploy/apisix/init.sh) |
-| dispatch 目录有未执行条目 | [`dispatch/authz_catalog.go`](../internal/dispatch/adapter/inbound/http/authz_catalog.go)、[`docs/AUTHN_AUTHZ_ARCHITECTURE.md`](AUTHN_AUTHZ_ARCHITECTURE.md) §6.1 |
+| dispatch 目录有未执行条目 | [`dispatch/authz_catalog.go`](../internal/dispatch/adapter/inbound/http/authz_catalog.go)、[`docs/AUTHN_AUTHZ_ARCHITECTURE.md`](../docs/AUTHN_AUTHZ_ARCHITECTURE.md) §6.1 |

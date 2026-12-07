@@ -3,7 +3,8 @@
 # Upstream: kind NodePort 30083.
 #
 # Higher priority than gateway-proxy so /mappings* uses OIDC + X-Userinfo,
-# while EMS telemetry:ingest continues on key-auth (/gateway/*).
+# while the /gateway/* catch-all only routes and rate-limits (the gateway
+# itself verifies the EMS API key).
 
 upstream_id: gateway-backend
 upstream:

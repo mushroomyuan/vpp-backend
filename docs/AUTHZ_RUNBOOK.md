@@ -1,6 +1,6 @@
 # Authz 运维 Runbook（C8）
 
-策略同步失败或档位降级时，按本页处理。架构见 [`AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md) §6；联调见 [`AUTHZ_TEST.md`](AUTHZ_TEST.md)。
+策略同步失败或档位降级时，按本页处理。架构见 [`AUTHN_AUTHZ_ARCHITECTURE.md`](AUTHN_AUTHZ_ARCHITECTURE.md)；联调见 [`AUTHZ_TEST.md`](AUTHZ_TEST.md)。
 
 ---
 
@@ -133,6 +133,35 @@ curl -X POST http://127.0.0.1:9090/-/reload   # 若开启了 lifecycle
 4. **不要**在 APISIX 上用 `proxy-rewrite` 删除 `x-userinfo`；服务已不读它，删除不会恢复鉴权，只会让历史脚本失效
 5. **IngestTelemetry 不走用户 OIDC**：gateway → `127.0.0.1:5003` 直连，由服务 token 保护
 6. **:9081 明文**：仅 localhost；跨机先配 `:9443` TLS
-7. **用 canary 实例观察** `authn_jwt_verify_total` / `authn_service_verify_total`，确认没有持续 401 后再全量 `enforce`
+7. **用 canary 实例观察** `authn_jwt_verify_total{kind="user"|"service"}`，确认没有持续 401 后再全量 `enforce`
 
 `auth.mode: off` 仅 dev/test 可用；生产配 `off` 会启动失败。旧的 `trust-proxy-headers` 已删除，不存在“打开 trust 开关”这一步。未满足以上条件就切 enforce = 误杀合法请求。
+
+---
+
+## 7. 北向 API key 的归属与轮换
+
+API key 只有一个校验方：gateway 的 `keyauth`（`config/gateway.yaml` 的 `auth.external.keys`）。APISIX 的 `/gateway/*` 路由只做 `proxy-rewrite` + `limit-req`，不挂 `key-auth`、不建 consumer；`make apisix-init` 会顺手删除历史 consumer `simulator_default`。
+
+**轮换一把 key**（当前试点：配置随镜像构建）：
+
+1. 改 `config/gateway.yaml` 的 `auth.external.keys[].key`；
+2. 重建 gateway 镜像并滚动重启（`/etc/vpp/config.yaml` 是构建时 COPY 进去的）；
+3. 同步改调用方（本地 `config/simulator.yaml`；K8s 改 Secret `vpp-credentials/simulator-api-key`，它是 simulator 的 `GATEWAY_API_KEY` 来源）并重启调用方；
+4. APISIX 不需要改。若请求仍在 APISIX 侧被拒（响应体是 APISIX 的 `{"message":"Missing API key in request"}`），说明还有旧路由带 `key-auth`——重新执行 `make apisix-init` 覆盖。
+
+**判断校验方**：无 key 请求 `:9080/gateway/.../telemetry:ingest` 应得到 401，且响应体是 gateway 的 `{"error":"missing API key"}`，不是 APISIX 的 `{"message":"Missing API key in request"}`。
+
+**已知限制**：K8s 里 gateway 仍从镜像内 YAML 读 key（未接 Secret），每次变更都要重建镜像。滚动期间可临时保留新旧两条同 `name` 的 `auth.external.keys` 条目实现双 key 并存，稳定后再删旧条目；不这样做就只能接受短暂 401。见状态文档 U9。
+
+---
+
+## 8. 策略快照是 Pod 本地缓存
+
+`authz.snapshot-path` 在 K8s 里落在 `/tmp` 的 emptyDir 上，生命周期等于 Pod：容器重启还在，Pod 重建 / 滚动 / 驱逐就没了。新 Pod 启动时先读快照再同步 Casdoor；没有快照且 Casdoor 不可达时，`TierInvalid` 只放行 safety-net 角色（admin），其他请求全拒——而 `/healthz` 仍返回 200，Pod 会 Ready。
+
+因此：
+
+- 不要把快照当持久数据；备份 / 恢复策略不覆盖它。
+- Casdoor 故障期间避免滚动重启 authz 服务；先确认 Casdoor 恢复再动 Pod。
+- 需要跨 Pod 复用再挂 PVC（单副本），但多副本各写各的，收益有限；更好的方向是 readiness gate + 同步重试。

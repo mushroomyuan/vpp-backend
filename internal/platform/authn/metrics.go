@@ -15,6 +15,13 @@ const (
 	VerifyKeysUnavailable  = "keys_unavailable"
 )
 
+// JWT verification kinds for authn_jwt_verify_total.
+const (
+	VerifyKindUser    = "user"
+	VerifyKindService = "service"
+	VerifyKindUnknown = "unknown"
+)
+
 // Result labels for authn_svc_token_fetch_total.
 const (
 	TokenFetchOK    = "ok"
@@ -53,9 +60,9 @@ func NewMetrics(service string) *Metrics {
 		service: service,
 		jwtVerify: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name:        "authn_jwt_verify_total",
-			Help:        "JWT verification outcomes partitioned by result.",
+			Help:        "JWT verification outcomes partitioned by token kind and result.",
 			ConstLabels: constLabels,
-		}, []string{"result"}),
+		}, []string{"kind", "result"}),
 		svcTokenFetch: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name:        "authn_svc_token_fetch_total",
 			Help:        "Service-token fetch outcomes partitioned by result.",
@@ -84,12 +91,16 @@ func (m *Metrics) Collector() prometheus.Collector {
 	return collectorGroup(m.collectors)
 }
 
-// ObserveJWTVerify increments authn_jwt_verify_total for the outcome.
-func (m *Metrics) ObserveJWTVerify(result string) {
+// ObserveJWTVerify increments authn_jwt_verify_total for the token kind and
+// outcome.
+func (m *Metrics) ObserveJWTVerify(kind, result string) {
 	if m == nil {
 		return
 	}
-	m.jwtVerify.WithLabelValues(result).Inc()
+	if kind == "" {
+		kind = VerifyKindUnknown
+	}
+	m.jwtVerify.WithLabelValues(kind, result).Inc()
 }
 
 // ObserveTokenFetch increments authn_svc_token_fetch_total for the outcome.

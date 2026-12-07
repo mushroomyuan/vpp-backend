@@ -1,7 +1,7 @@
 # 授权联调测试指南（Casdoor ↔ Resource / Dispatch / Gateway / Telemetry）
 
 > 对应阶段：**C5–C10**（resource / gateway HTTP PEP；dispatch / telemetry gRPC 只做服务 token 鉴权）。
-> 架构说明见 [`AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md)；Casdoor 部署见 [`CASDOOR.md`](CASDOOR.md)。
+> 架构说明见 [`AUTHN_AUTHZ_ARCHITECTURE.md`](AUTHN_AUTHZ_ARCHITECTURE.md)；Casdoor 部署见 [`CASDOOR.md`](CASDOOR.md)。
 
 ---
 
@@ -13,7 +13,7 @@
 | **B. 授权同步（B1）** | 各服务 `Syncer` | session 登录 + `get-permissions`，刷新本地 Casbin | 启动时 + 默认每 **30s** |
 | **C. 目录注册（C9）** | 服务启动 | `add-permission` / `update-permission` upsert 目录条目 | **启动一次**（先于 sync） |
 | **D. dispatch gRPC（C10a，历史）** | 调用方 | 旧 `x-userinfo` → 本地 Casbin；用户 PEP 已删除 | — |
-| **E. gateway mappings（C10b）** | APISIX OIDC + 服务 | APISIX 前置验 Bearer；服务侧再验 JWT → `gateway:mappings` Casbin | mappings HTTP；ingest 仍 key-auth |
+| **E. gateway mappings（C10b）** | APISIX OIDC + 服务 | APISIX 前置验 Bearer；服务侧再验 JWT → `gateway:mappings` Casbin | mappings HTTP；ingest 由 Gateway keyauth 校验 |
 | **F. telemetry gRPC（C10c，历史）** | 调用方 | 旧 `x-userinfo` → 只读 Casbin；用户 PEP 已删除 | — |
 
 要点：
@@ -262,7 +262,7 @@ curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
 APISIX（`make apisix-init`）：
 
 - `/gateway/api/v1/tenants/*/mappings*` → **OIDC**（`gateway-mappings`，priority 100）
-- `/gateway/*`（含 `telemetry:ingest`）→ **key-auth**（`gateway-proxy`，priority 0）
+- `/gateway/*`（含 `telemetry:ingest`）→ 只做路由/限流（`gateway-proxy`，priority 0）；API key 由 Gateway 校验
 
 ```bash
 # mappings 无 Bearer → 401
@@ -316,7 +316,7 @@ APISIX 的 gRPC 路由仍可做前置 OIDC，但服务侧不再做用户级 Casb
 | 项 | 路径 |
 |----|------|
 | 本指南 | `docs/AUTHZ_TEST.md` |
-| 改造计划 | [`AUTHZ_CENTRALIZATION_PLAN.md`](AUTHZ_CENTRALIZATION_PLAN.md) |
+| 改造计划（历史） | [`AUTHZ_CENTRALIZATION_PLAN.md`](../discussion/AUTHZ_CENTRALIZATION_PLAN.md) |
 | Casdoor 部署 / C4 清单 | [`CASDOOR.md`](CASDOOR.md) §11 |
 | Resource 配置 | [`config/resource.yaml`](../config/resource.yaml) |
 | Dispatch 配置 | [`config/dispatch.yaml`](../config/dispatch.yaml) |

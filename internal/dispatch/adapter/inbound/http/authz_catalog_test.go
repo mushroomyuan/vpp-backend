@@ -7,7 +7,7 @@ func TestAuthzCatalog(t *testing.T) {
 	if cat.Service != "dispatch" || len(cat.Entries) != 1 {
 		t.Fatalf("catalog = %+v", cat)
 	}
-	if e := cat.Entries[0]; e.Object != "dispatch:tasks" || len(e.Actions) != 3 {
+	if e := cat.Entries[0]; e.Object != "dispatch:tasks" || len(e.Actions) != 1 || e.Actions[0] != "read" {
 		t.Fatalf("entry = %+v", e)
 	}
 }

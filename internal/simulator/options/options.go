@@ -33,7 +33,7 @@ type ResourceOptions struct {
 
 type GatewayOptions struct {
 	HTTPAddr string `mapstructure:"http-addr"` // e.g. http://127.0.0.1:9080/gateway
-	APIKey   string `mapstructure:"api-key"`   // X-API-KEY for APISIX key-auth
+	APIKey   string `mapstructure:"api-key"`   // X-API-KEY for gateway ingest auth
 }
 
 type RuntimeOptions struct {

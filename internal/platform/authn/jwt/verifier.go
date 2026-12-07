@@ -34,6 +34,9 @@ type Config struct {
 	JWKSRefresh time.Duration
 	// ClockSkew tolerates clock drift when validating exp/nbf. Defaults to 30s.
 	ClockSkew time.Duration
+	// Kind labels authn_jwt_verify_total: "user" or "service". Defaults to
+	// "unknown" when unset.
+	Kind string
 	// HTTPClient overrides the default client used to fetch the JWKS.
 	HTTPClient *http.Client
 }
@@ -69,6 +72,9 @@ func NewVerifier(cfg Config, m *authn.Metrics) (*Verifier, error) {
 	}
 	if cfg.ClockSkew <= 0 {
 		cfg.ClockSkew = 30 * time.Second
+	}
+	if cfg.Kind == "" {
+		cfg.Kind = authn.VerifyKindUnknown
 	}
 	client := cfg.HTTPClient
 	if client == nil {
@@ -127,7 +133,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (jwt.MapClaims, 
 
 func (v *Verifier) observe(result string) {
 	if v.metrics != nil {
-		v.metrics.ObserveJWTVerify(result)
+		v.metrics.ObserveJWTVerify(v.cfg.Kind, result)
 	}
 }
 

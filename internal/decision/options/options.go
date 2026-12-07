@@ -19,7 +19,6 @@ type Options struct {
 	Telemetry UpstreamOptions `mapstructure:"telemetry"`
 	Resource  UpstreamOptions `mapstructure:"resource"`
 	Dispatch  UpstreamOptions `mapstructure:"dispatch"`
-	Auth      AuthOptions     `mapstructure:"auth"`
 }
 
 // AuthOptions configures HTTP identity middleware (service-side user JWT
@@ -44,6 +43,10 @@ type DecisionOptions struct {
 	HTTPAddr    string `mapstructure:"http-addr"`
 	MetricsAddr string `mapstructure:"metrics-addr"`
 	ServiceName string `mapstructure:"service-name"`
+
+	// Auth is nested under the service key so every service uses the same
+	// `<service>.auth.*` shape (and the same env prefix).
+	Auth AuthOptions `mapstructure:"auth"`
 
 	// DecisionInterval must stay strictly greater than Telemetry's
 	// collection cycle (Simulator default 30s).
@@ -115,13 +118,13 @@ type CircuitBreakerOptions struct {
 func NewOptions() *Options {
 	interval := 60 * time.Second
 	return &Options{
-		Auth: AuthOptions{Mode: authn.ModeEnforce},
 		Decision: DecisionOptions{
 			HTTPAddr:         "127.0.0.1:8088",
-			MetricsAddr:      ":9108",
-			ServiceName:      "vpp-decision",
+			MetricsAddr:      "127.0.0.1:9108",
+			ServiceName:      "decision",
 			DecisionInterval: interval,
 			DefaultCooldown:  0,
+			Auth:             AuthOptions{Mode: authn.ModeEnforce},
 		},
 		Database: DatabaseOptions{
 			Driver:                 "postgres",
@@ -216,19 +219,19 @@ func (o *Options) Validate() []error {
 	if o.Dispatch.GRPCAddr == "" {
 		errs = append(errs, fmt.Errorf("dispatch.grpc-addr must not be empty"))
 	}
-	if err := authn.ValidateMode(o.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
+	if err := authn.ValidateMode(o.Decision.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Auth.IDP.ValidateDurations(); err != nil {
+	if err := o.Decision.Auth.IDP.ValidateDurations(); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Auth.Service.ValidateDurations(); err != nil {
+	if err := o.Decision.Auth.Service.ValidateDurations(); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Auth.Authz.ValidateDurations(); err != nil {
+	if err := o.Decision.Auth.Authz.ValidateDurations(); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Auth.Authz.ValidatePolicy(); err != nil {
+	if err := o.Decision.Auth.Authz.ValidatePolicy(); err != nil {
 		errs = append(errs, err)
 	}
 	return errs

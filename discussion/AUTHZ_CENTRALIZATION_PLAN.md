@@ -537,7 +537,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 
 行为：`trust-proxy-headers: true` 时启用本地 PDP 并启动 Casdoor B1 同步；`false` 时仍旁路鉴权（本地直连调试）。
 
-联调步骤与验收清单：`[docs/AUTHZ_TEST.md](AUTHZ_TEST.md)`。
+联调步骤与验收清单：`[docs/AUTHZ_TEST.md](../docs/AUTHZ_TEST.md)`。
 
 ### C8 交付物
 
@@ -548,7 +548,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 | resource 注册到 `/metrics` | [`internal/platform/authz/wire.go`](../internal/platform/authz/wire.go) `Wire` |
 | 告警规则 | [`config/prometheus-authz-alerts.yaml`](../config/prometheus-authz-alerts.yaml) |
 | Prometheus 加载规则 | [`config/prometheus.yaml`](../config/prometheus.yaml) `rule_files` + [`compose.yaml`](../compose.yaml) volume |
-| 运维 Runbook | [`docs/AUTHZ_RUNBOOK.md`](AUTHZ_RUNBOOK.md) |
+| 运维 Runbook | [`docs/AUTHZ_RUNBOOK.md`](../docs/AUTHZ_RUNBOOK.md) |
 
 自检：`curl -s http://127.0.0.1:9102/metrics \| grep authz_`（需 `trust-proxy-headers: true` 且 authz 已启用）。
 
@@ -578,7 +578,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 | method → catalog | [`dispatch/.../catalog.go`](../internal/dispatch/adapter/inbound/grpc/catalog.go) |
 | AuthzCatalog + 接线 | `authz_catalog.go` / [`server.go`](../internal/dispatch/server.go) |
 | 控制类默认阈值 | [`config/dispatch.yaml`](../config/dispatch.yaml) `healthy-after: 1m` / `stale-after: 5m` / `deny-writes-when-stale: true` |
-| 种子角色绑定 | `vpp-dispatch-read/submit/cancel` in [`init_data.json`](../deploy/casdoor/conf/init_data.json) |
+| 种子角色绑定 | `vpp-dispatch-read` in [`init_data.json`](../deploy/casdoor/conf/init_data.json)（submit/cancel 无用户面执行点，已移除） |
 
 身份契约：gRPC metadata `x-userinfo`，载荷与 HTTP `X-Userinfo` 相同。联调可用 `grpcurl -H 'x-userinfo: …'`；生产级 APISIX gRPC 路由留待后续。
 
@@ -590,7 +590,7 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 | catalog / AuthzCatalog | `catalog.go` / `authz_catalog.go`（`gateway:mappings` × read/write/delete） |
 | 路由分组（ingest 不挂用户 PEP） | [`router.go`](../internal/gateway/adapter/inbound/http/router.go) |
 | 配置 + authz.Wire | [`config/gateway.yaml`](../config/gateway.yaml) / [`server.go`](../internal/gateway/server.go) |
-| APISIX 拆分 | `gateway-proxy` key-auth（priority 0）；`gateway-mappings` OIDC（priority 100）— [`init.sh`](../deploy/apisix/init.sh) / [`gateway-mappings.yaml`](../deploy/apisix/routes/gateway-mappings.yaml) |
+| APISIX 拆分 | `gateway-proxy` 路由 + 限流（priority 0）；`gateway-mappings` OIDC（priority 100）— [`init.sh`](../deploy/apisix/init.sh) / [`gateway-mappings.yaml`](../deploy/apisix/routes/gateway-mappings.yaml) |
 | 种子角色绑定 | `vpp-gateway-mappings-read/write/delete` |
 
 刻意不做：`telemetry:ingest` 用户 RBAC；`ExecuteCommand` 用户 RBAC。
@@ -632,9 +632,9 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 - [ ] Casdoor 侧新增至少一条通过 UI/API 配置的权限绑定，能在不改 resource 代码的情况下影响判断结果（验证"集中管理"确实生效）— 需联调确认
 - [x] 单测覆盖：健康态 / 过期态 / 失效态(降级) / 冷启动安全网 四种场景下的判断行为（platform/authz + resource PEP）
 - [x] `authz_policy_sync_last_success_timestamp` 等指标可在 `/metrics` 观察到 — **C8**
-- [x] 同步失败 / 档位降级有告警规则与 runbook — [`AUTHZ_RUNBOOK.md`](AUTHZ_RUNBOOK.md)、[`prometheus-authz-alerts.yaml`](../config/prometheus-authz-alerts.yaml)
+- [x] 同步失败 / 档位降级有告警规则与 runbook — [`AUTHZ_RUNBOOK.md`](../docs/AUTHZ_RUNBOOK.md)、[`prometheus-authz-alerts.yaml`](../config/prometheus-authz-alerts.yaml)
 - [x] 断开 Casdoor 网络后，dispatch 类接口表现为 fail-closed（冷启动安全网仅 admin；stale 时 `DenyWritesWhenStale` 拒绝 submit/cancel）— **C10a 单测**
-- [x] gateway mappings 人管 OIDC + 本地 Casbin；EMS ingest 仍 key-auth — **C10b**
+- [x] gateway mappings 人管 OIDC + 本地 Casbin；EMS ingest 的 API key 由 Gateway 校验（APISIX 只路由）— **C10b**
 - [x] telemetry 只读接入（read PEP；Ingest 机机旁路）— **C10c**
 
 ---
@@ -643,9 +643,9 @@ C6 **未**改 resource `auth.go`（接入属 C7）。
 
 ## 十二、参考资料
 
-- `[docs/CASDOOR.md](CASDOOR.md)` §6.1、§7.6 — 现有 RBAC 矩阵与身份契约分层原则
-- `[docs/AUTHZ_TEST.md](AUTHZ_TEST.md)` — Casdoor ↔ Resource 联调测试指南（C5–C7）
-- `[docs/AUTHZ_RUNBOOK.md](AUTHZ_RUNBOOK.md)` — 策略同步失败 / 降级运维手册（C8）
+- `[docs/CASDOOR.md](../docs/CASDOOR.md)` §6.1、§7.6 — 现有 RBAC 矩阵与身份契约分层原则
+- `[docs/AUTHZ_TEST.md](../docs/AUTHZ_TEST.md)` — Casdoor ↔ Resource 联调测试指南（C5–C7）
+- `[docs/AUTHZ_RUNBOOK.md](../docs/AUTHZ_RUNBOOK.md)` — 策略同步失败 / 降级运维手册（C8）
 - `[internal/platform/identity/identity.go](../internal/platform/identity/identity.go)` — `Principal` 稳定契约
 - `[internal/platform/authn/casdoor/userinfo.go](../internal/platform/authn/casdoor/userinfo.go)` — Casdoor claim → `Principal` 防腐层范例（本方案 `PermissionChecker` 延续同一思路）
 - `[internal/resource/adapter/inbound/http/auth.go](../internal/resource/adapter/inbound/http/auth.go)` — PEP（C7 已接 PermissionChecker）

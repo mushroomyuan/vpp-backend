@@ -2,7 +2,7 @@
 
 记录**评审确认合理、但当前不实施**的优化改动（部分条目是待后续服务审查处理的结构性问题）。每条包含：背景、暂缓理由（含当时的结构性前提）、复评触发条件。前提变化（如并发模型改变）时优先复核相关条目。
 
-最近更新：2026-12-06
+最近更新：2026-12-07（新增 D-18）
 
 ---
 
@@ -59,13 +59,13 @@
 ## D-8 gateway 数据面/控制面同进程：认证边界靠 APISIX 路由"挖洞"
 
 - **位置**：`internal/gateway/adapter/inbound/http/router.go`（PEP 只挂 mappings 组，ingest 不挂）；`deploy/apisix/init.sh`（`gateway-proxy` priority 0 + `gateway-mappings` priority 100）；`deploy/apisix/routes/gateway.yaml` / `gateway-mappings.yaml`。
-- **现象**：gateway 一个进程、一个端口同时提供机机数据面（`/api/v1/tenants/{t}/telemetry:ingest`，APISIX `key-auth`）与人管控制面（`/api/v1/tenants/{t}/mappings*`，Casdoor OIDC）。APISIX 一条路由只能挂一套认证，因此边缘拆成"`/gateway/*` 兜底 key-auth" + "`/gateway/api/v1/tenants/*/mappings*` 高优先级 OIDC"两条路由；服务内 PEP 也只挂在 mappings 路由组。**人管与机机的隔离由路径约定保证，不是结构保证。**
-- **风险**：① 新增人管接口若路径不落在 mappings 前缀下，会被 key-auth 兜底吃掉（缺 API Key → 401），或更糟：API Key 持有者可达、绕过用户 RBAC；② 路由表在 APISIX 配置与 Go 路由注册两处独立维护，漏挂 PEP / 漏加 OIDC 路由都不会编译期报错；③ 一个服务内两套身份模型，审计与限流（30 vs 100 rps）也按路径分裂；④ 边界被新代码打破时，表现为"401 缺 API Key"或"机器钥匙越权"，不易第一时间归因。
+- **现象**：gateway 一个进程、一个端口同时提供机机数据面（`/api/v1/tenants/{t}/telemetry:ingest`，Gateway `keyauth`）与人管控制面（`/api/v1/tenants/{t}/mappings*`，Casdoor OIDC）。APISIX 只做路由，一条路由只能挂一套认证，因此边缘拆成"`/gateway/*` 兜底转发" + "`/gateway/api/v1/tenants/*/mappings*` 高优先级 OIDC"两条路由；服务内用户 PEP 也只挂在 mappings 路由组。**人管与机机的隔离由路径约定保证，不是结构保证。**
+- **风险**：① 新增人管接口若路径不落在 mappings 前缀下，会走 `/gateway/*` 兜底路由且 Gateway 不挂用户 PEP（可能匿名可达），或更糟：API Key 持有者可达、绕过用户 RBAC；② 路由表在 APISIX 配置与 Go 路由注册两处独立维护，漏挂 PEP / 漏加 OIDC 路由都不会编译期报错；③ 一个服务内两套身份模型，审计与限流（30 vs 100 rps）也按路径分裂；④ 边界被新代码打破时，表现为"401 缺 API Key"或"机器钥匙越权"，不易第一时间归因。
 - **暂缓理由（2026-12-01）**：当前人管面只有 mappings 一组 CRUD，规模小；拆服务或拆监听会增加部署单元与配置面。先记录，待 gateway 服务审查时一并决定（若届时仍只有一组人管接口，护栏方案即可，无需拆分）。
 - **若实施，注意**（三档，成本递增）：
   1. **护栏（最小）**：路由注册处显式分组 + 启动校验或单测——mappings 组之外只允许机机路由；`init.sh` 的路由清单与 Go 路由表对齐，新增人管接口必须同时改两处，否则 CI 失败。
-  2. **路径收口（中）**：人管接口统一到 `/gateway/admin/*`，APISIX 只用一条 `/gateway/admin/*` 的 OIDC 路由，key-auth 兜底不再覆盖人管命名空间（从"挖洞"变成"分区"）。
-  3. **拆分（大）**：`gateway-data`（ingest，key-auth）与 `gateway-admin`（mappings，OIDC）分进程，或至少分 HTTP 端口/upstream，边界由结构保证；代价是多一个部署单元、一份配置与监控。
+  2. **路径收口（中）**：人管接口统一到 `/gateway/admin/*`，APISIX 只用一条 `/gateway/admin/*` 的 OIDC 路由，兜底转发不再覆盖人管命名空间（从"挖洞"变成"分区"）。
+  3. **拆分（大）**：`gateway-data`（ingest，API key）与 `gateway-admin`（mappings，OIDC）分进程，或至少分 HTTP 端口/upstream，边界由结构保证；代价是多一个部署单元、一份配置与监控。
 - **复评触发**：审查 gateway 服务时；gateway 出现第二类人管接口时；或出现因路由/PEP 漂移导致的 401、越权、审计缺失案例。
 - **关联**：与 D-9 同源（调用来源/信任域混在一个入口），层次不同（HTTP 路径 vs gRPC 方法）。
 
@@ -104,7 +104,7 @@
 
 **2026-12-06 认证鉴权评审新增项（D-11 – D-17）**
 
-> 仍处于“未处理”的 U2–U15 见 [AUTHN_AUTHZ_CONFIG_STATUS.md](AUTHN_AUTHZ_CONFIG_STATUS.md) §3；本备忘录只记录已决定暂缓或明确不做的项。
+> 逐项配置审查与“已处理/未处理”清单见 [discussion/AUTHN_AUTHZ_CONFIG_STATUS.md](../discussion/AUTHN_AUTHZ_CONFIG_STATUS.md)（工作记录，非权威）；本备忘录只记录已决定暂缓或明确不做的项。
 
 ## D-11 Access token TTL 24h → 30min（建议值，配合 refresh 静默刷新）
 
@@ -179,3 +179,14 @@
 | 每请求打 Casdoor（introspection/userinfo） | 不做 | 本地 JWT 验签 + 30s policy sync 已够；每请求打 IdP 把 Casdoor 变成硬依赖和延迟瓶颈 | 需要秒级撤销且 TTL 方案不可接受；届时优先 token version/denylist，而不是每请求 introspection |
 
 > 这些不是“以后一定做”，而是当前明确不选；触发条件出现时重新评估，不要因为顺手就加。
+
+## D-18 授权快照跨 Pod 持久化 / readiness gate（U11）
+
+- **位置**：`authz.snapshot-path`（K8s 落在 `/tmp` 的 emptyDir，见各服务 configmap）；`platform/server/http.go` 的 `/healthz`；`platform/authz/syncer.go` 的同步循环。
+- **现状**：快照只用于同一 Pod 内容器重启；Pod 重建 / 滚动 / 驱逐后丢失，新 Pod 冷启动要重新拉 Casdoor。若此时 Casdoor 不可达，`TierInvalid` 只放行 safety-net 角色（admin），而 `/healthz` 仍返回 200，Pod 会 Ready 并接流量。Syncer 失败后只按固定 `sync-interval`（30s）重试，没有退避。
+- **候选方案**：
+  1. **readiness gate（推荐）**：新增 `/readyz`，判据是“本地已有策略缓存”（`HasPolicies()`）；K8s `readinessProbe` 指向它，`livenessProbe` 继续用 `/healthz`。判据不要用 `tier != Invalid`——否则 Casdoor 长故障会把所有副本摘出 endpoints，把“部分降级”放大成“全站 503”。
+  2. **同步退避**：首次 / 失败同步按 1s→2s→…→30s 指数退避，成功后重置；让 Casdoor 短暂重启后能更快恢复，而不是等满一个 `sync-interval`。
+  3. **PVC**：给 `/tmp` 挂 RWO PVC，只对单副本有意义；多副本各写各的快照，共享卷有 last-writer 问题，且要引入 StorageClass / 备份 / 调度约束。
+- **暂缓理由（2026-12-07）**：当前只有 dev / kind 单副本试点，快照丢失的后果是冷启动多一次 Casdoor 拉取，不是数据丢失；readiness 方案要改 `platform/server` 的探针注册接口、六个 deployment 和 syncer 循环，收益要等真集群才体现。PVC 更不是首选。
+- **复评触发**：上多副本 / 生产集群；出现“Casdoor 故障 + Pod 重建”导致的拒绝服务；或 readiness 误判造成排障成本。

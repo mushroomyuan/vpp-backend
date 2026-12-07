@@ -29,7 +29,7 @@ func TestDefault_ListenAddrs(t *testing.T) {
 	if cfg.Telemetry.Addr == "" || cfg.Resource.Addr == "" || cfg.Dispatch.Addr == "" {
 		t.Fatal("upstream gRPC addrs must be set")
 	}
-	if cfg.ServiceName != "vpp-decision" {
+	if cfg.ServiceName != "decision" {
 		t.Errorf("ServiceName = %q", cfg.ServiceName)
 	}
 	if cfg.Database.Driver != "postgres" || cfg.Database.DBName != "decision" {
@@ -100,7 +100,7 @@ func TestRepoYAML_UnmarshalsAndValidates(t *testing.T) {
 	if cfg.ScopeCacheTTL != 30*time.Second || cfg.ScopeCacheMaxAge != 5*time.Minute || cfg.TelemetryStaleAge != 90*time.Second {
 		t.Errorf("cache ttl=%s max=%s stale=%s", cfg.ScopeCacheTTL, cfg.ScopeCacheMaxAge, cfg.TelemetryStaleAge)
 	}
-	if cfg.HTTPAddr != "127.0.0.1:8088" || cfg.MetricsAddr != ":9108" {
+	if cfg.HTTPAddr != "127.0.0.1:8088" || cfg.MetricsAddr != "127.0.0.1:9108" {
 		t.Errorf("listen addrs http=%q metrics=%q", cfg.HTTPAddr, cfg.MetricsAddr)
 	}
 	if cfg.Database.DBName != "decision" || cfg.Database.Host != "127.0.0.1" || cfg.Database.Port != 5432 {

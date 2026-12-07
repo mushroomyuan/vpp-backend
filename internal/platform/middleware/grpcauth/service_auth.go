@@ -5,6 +5,7 @@ package grpcauth
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
@@ -36,6 +37,12 @@ type ServiceConfig struct {
 	Metrics *authn.Metrics
 }
 
+// healthMethodPrefix is the standard gRPC health-checking service. Kubelet's
+// gRPC probes call Health/Check without credentials, so it must bypass the
+// service-auth allowlist. Health/Watch is a stream and is not covered by this
+// unary interceptor either.
+const healthMethodPrefix = "/grpc.health.v1.Health/"
+
 // ServiceAuthUnaryServerInterceptor enforces the east-west caller allowlist.
 // off bypasses everything; enforce rejects missing/invalid credentials with
 // Unauthenticated and non-allowlisted callers with PermissionDenied.
@@ -64,6 +71,9 @@ func enforceUnary(
 	handler grpc.UnaryHandler,
 	cfg ServiceConfig,
 ) (any, error) {
+	if strings.HasPrefix(info.FullMethod, healthMethodPrefix) {
+		return handler(ctx, req)
+	}
 	if cfg.Resolver == nil {
 		return nil, status.Error(codes.Internal, "service auth resolver not configured")
 	}

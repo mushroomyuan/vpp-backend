@@ -113,6 +113,9 @@ func createServer(appCfg *config.Config) (*forecastServer, error) {
 	}
 
 	grpcSrv := platformserver.NewGRPCServer()
+	// Reflection is a streaming service and is intentionally outside the unary
+	// service-auth interceptor. It stays for local grpcurl only: it returns
+	// descriptors, not business data, and is not routed through APISIX.
 	reflection.Register(grpcSrv)
 	forecastpb.RegisterForecastServiceServer(grpcSrv, inboundgrpc.NewServer(app))
 

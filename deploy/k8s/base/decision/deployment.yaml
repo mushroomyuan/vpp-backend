@@ -27,8 +27,6 @@ spec:
           ports:
             - name: http
               containerPort: 8088
-            - name: grpc
-              containerPort: 5008
           envFrom:
             - configMapRef:
                 name: vpp-infra
@@ -41,13 +39,21 @@ spec:
                   fieldPath: status.podIP
             - name: DECISION_HTTP_ADDR
               value: "$(POD_IP):8088"
-            - name: DECISION_GRPC_ADDR
-              value: "$(POD_IP):5008"
             - name: DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: vpp-credentials
                   key: postgres-password
+            - name: DECISION_AUTH_AUTHZ_CASDOOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: vpp-credentials
+                  key: casdoor-password
+            - name: DECISION_AUTH_SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vpp-credentials
+                  key: decision-client-secret
           startupProbe:
             httpGet:
               path: /healthz

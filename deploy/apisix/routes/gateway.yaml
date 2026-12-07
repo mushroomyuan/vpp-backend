@@ -1,20 +1,17 @@
-# Gateway EMS catch-all (Phase 1 key-auth).
+# Gateway EMS catch-all (Phase 0: routing + rate limit).
 # Applied by deploy/apisix/init.sh via Admin API.
+# API-key verification is owned by the gateway (service-side keyauth); APISIX
+# only routes and rate-limits, so the key has a single configuration source.
 # Upstream: kind NodePort 30083 (host.docker.internal from the APISIX container).
 #
 # Mappings human-admin traffic uses a higher-priority OIDC route
-# (see gateway-mappings.yaml). This route covers telemetry:ingest and
-# any other /gateway/* paths that remain machine-authenticated.
+# (see gateway-mappings.yaml).
 
 upstream_id: gateway-backend
 upstream:
   type: roundrobin
   nodes:
     host.docker.internal:30083: 1
-
-consumer:
-  username: simulator_default
-  api_key: vpp-dev-simulator-key   # see conf/consumers.yaml
 
 route:
   name: gateway-proxy
@@ -26,7 +23,6 @@ route:
       regex_uri:
         - "^/gateway/(.*)"
         - "/$1"
-    key-auth: {}
     limit-req:
       rate: 100
       burst: 200
