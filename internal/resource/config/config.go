@@ -43,10 +43,10 @@ type KafkaConfig struct {
 func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Resource.Auth
 	authnResolved := authn.Resolve(authn.Options{
-		Mode:         a.Mode,
-		JWT:          a.JWT,
-		Service:      a.Service,
-		RPCAllowlist: a.RPCAllowlist,
+		Mode:    a.Mode,
+		IDP:     a.IDP,
+		User:    a.User,
+		Service: a.Service,
 	})
 	return &Config{
 		GRPCAddr:          opts.Resource.GRPCAddr,

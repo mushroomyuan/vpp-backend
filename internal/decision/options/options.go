@@ -28,11 +28,12 @@ type AuthOptions struct {
 	// Mode is enforce|off. off disables authentication and authorization
 	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
-	// JWT verifies northbound user tokens.
-	JWT authn.JWTConfig `mapstructure:"jwt"`
-	// Service is the outbound client_credentials source for east-west gRPC
-	// calls (resource, telemetry, dispatch). Empty client-id disables
-	// outbound token injection.
+	// IDP is the shared identity-provider trust root used to verify tokens.
+	IDP authn.IDPConfig `mapstructure:"idp"`
+	// User constrains northbound user tokens.
+	User authn.UserConfig `mapstructure:"user"`
+	// Service is the east-west service surface. Decision has no gRPC ingress,
+	// so only the outbound client_credentials source is configured.
 	Service authn.ServiceConfig `mapstructure:"service"`
 	// The shared YAML shape lives in platform/authz.Options (decision adds
 	// service defaults in config.ResolveParams, not in the YAML schema).
@@ -218,7 +219,7 @@ func (o *Options) Validate() []error {
 	if err := authn.ValidateMode(o.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Auth.JWT.ValidateDurations(); err != nil {
+	if err := o.Auth.IDP.ValidateDurations(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := o.Auth.Service.ValidateDurations(); err != nil {

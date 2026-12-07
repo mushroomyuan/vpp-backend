@@ -123,12 +123,12 @@
   1. 北向用户 API 只用一个平台级 `aud`，六个服务共用，不按微服务拆；`aud` 是信任边界/API 标识，不是部署单元。
   2. 前端一个 Web 应用，Casdoor 用**共享 application**：一个应用实例服务所有租户 org，某租户的 clientId 为 `<clientId>-org-<org>`（shared app 只能由 `built-in` 组织创建；规则见 [Casdoor Shared Application](https://casdoor.ai/docs/application/shared-application/)）。
   3. 租户仍以 Casdoor org 为身份投影：`owner` claim = 租户；`aud` = 平台 API；`roles` = 权限；路径 `{tenant}` 必须等于 `owner`。
-- **现状**：用户 verifier 只支持单值 `auth.jwt.audience`；Casdoor 应用 `vpp-resource` 绑 `default` org；`deploy/casdoor/token.sh` 走 password grant；Casdoor 3.125.0 的 password grant 忽略 `resource`，token 的 `aud` 等于 clientId（共享应用则是 `-org-` 后缀的 clientId），不是 API 标识。
-- **暂缓理由（2026-12-06）**：前端未开发，当前只有一个租户 `default`；现在把 `auth.jwt.audience` 切成 API 标识会让现有 password-grant token 全部 401。落地前提是前端改用授权码 + PKCE 并在 authorize/token 请求带 `resource`，这属于前端工作。
+- **现状**：用户 verifier 只支持单值 `auth.user.audience`；Casdoor 应用 `vpp-resource` 绑 `default` org；`deploy/casdoor/token.sh` 走 password grant；Casdoor 3.125.0 的 password grant 忽略 `resource`，token 的 `aud` 等于 clientId（共享应用则是 `-org-` 后缀的 clientId），不是 API 标识。
+- **暂缓理由（2026-12-06）**：前端未开发，当前只有一个租户 `default`；现在把 `auth.user.audience` 切成 API 标识会让现有 password-grant token 全部 401。落地前提是前端改用授权码 + PKCE 并在 authorize/token 请求带 `resource`，这属于前端工作。
 - **若实施，注意**：
-  1. 定值：生产 `https://api.vpp.example.com`（换成真实域名），开发可用 APISIX 地址或继续用 clientId；六个服务 `auth.jwt.audience` 一致，靠 env 覆盖区分环境。
+  1. 定值：生产 `https://api.vpp.example.com`（换成真实域名），开发可用 APISIX 地址或继续用 clientId；六个服务 `auth.user.audience` 一致，靠 env 覆盖区分环境。
   2. 前端登录：授权码 + PKCE，`resource` 在 authorize 与 token 两处一致；租户从子域名/企业代码解析，选 `<clientId>-org-<tenant>` 登录。
-  3. 后端：单值 aud 够用，不改代码；若过渡期 password grant 必须与前端共存，再加 `auth.jwt.audiences` 列表（两个值），否则不要加。
+  3. 后端：单值 aud 够用，不改代码；若过渡期 password grant 必须与前端共存，再加 `auth.user.audiences` 列表（两个值），否则不要加。
   4. APISIX `openid-connect` 默认不校验 `aud == client_id`；上线前用带 `resource` 的 token 实测 `set_userinfo_header`，必要时调 `claim_validator`。
   5. shared app 的 `-org-` 后缀只影响登录 clientId，不影响 token 的 `aud`（有 `resource` 时）。
 - **复评触发**：前端登录页开发；第二个租户开通；APISIX 开启 aud 校验；Casdoor 升级后 password grant 支持 `resource`（届时可简化前端流程）。

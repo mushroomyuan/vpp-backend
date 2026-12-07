@@ -22,11 +22,11 @@ func TestLoadAuthConfig(t *testing.T) {
 	if cfg.Authn.Mode != "enforce" {
 		t.Fatalf("mode=%q", cfg.Authn.Mode)
 	}
-	if !cfg.Authn.JWTEnabled {
-		t.Fatal("JWTEnabled should be true")
+	if !cfg.Authn.IDPEnabled {
+		t.Fatal("IDPEnabled should be true")
 	}
-	if cfg.Authn.Audience != "vpp-resource-dev-client" {
-		t.Fatalf("audience=%q", cfg.Authn.Audience)
+	if cfg.Authn.UserAudience != "vpp-resource-dev-client" {
+		t.Fatalf("audience=%q", cfg.Authn.UserAudience)
 	}
 	if cfg.Authn.Issuer != "http://host.docker.internal:8000" {
 		t.Fatalf("issuer=%q", cfg.Authn.Issuer)

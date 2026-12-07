@@ -23,22 +23,26 @@ resource:
   auth:
     # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
     mode: enforce
-    jwt:
+    idp:
       # iss claim is Casdoor's configured origin (host.docker.internal), not 127.0.0.1.
       issuer: http://host.docker.internal:8000
-      # aud = the user-facing OIDC client_id (APISIX openid-connect client).
-      audience: vpp-resource-dev-client
       jwks-url: http://127.0.0.1:8000/.well-known/jwks
       jwks-refresh: 15m
       clock-skew: 30s
-    # resource does not call out (no service.*); inbound gRPC allowlist only.
-    rpc-allowlist:
-      - method: /resourcepb.ResourceService/ListPoints
-        callers: [vpp-gateway-svc]
-        # simulator must send a service token before this method can run
-        # under enforce; that migration is a rollout prerequisite.
-      - method: /resourcepb.ResourceService/ResolveScope
-        callers: [vpp-decision-svc]
+    # Northbound user surface: aud = the user-facing OIDC client_id
+    # (APISIX openid-connect client).
+    user:
+      audience: vpp-resource-dev-client
+    # East-west service surface. Resource does not call out, so only the
+    # inbound gRPC caller allowlist is configured.
+    service:
+      allowlist:
+        - method: /resourcepb.ResourceService/ListPoints
+          callers: [vpp-gateway-svc]
+          # simulator must send a service token before this method can run
+          # under enforce; that migration is a rollout prerequisite.
+        - method: /resourcepb.ResourceService/ResolveScope
+          callers: [vpp-decision-svc]
     # Local Casbin PDP + Casdoor policy sync (AUTHZ C7).
     authz:
       # Casdoor B1 sync starts automatically when auth.mode=enforce.

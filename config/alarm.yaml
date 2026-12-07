@@ -14,12 +14,14 @@ alarm:
   auth:
     # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
     mode: enforce
-    jwt:
+    idp:
       issuer: http://host.docker.internal:8000
-      audience: vpp-resource-dev-client
       jwks-url: http://127.0.0.1:8000/.well-known/jwks
       jwks-refresh: 15m
       clock-skew: 30s
+    # Northbound user surface: aud accepted on HTTP requests.
+    user:
+      audience: vpp-resource-dev-client
     authz:
       casdoor:
         url: http://127.0.0.1:8000

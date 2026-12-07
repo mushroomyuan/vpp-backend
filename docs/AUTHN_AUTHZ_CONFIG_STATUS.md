@@ -1,4 +1,4 @@
-# 认证鉴权配置现状（2026-12-06）
+# 认证鉴权配置现状（2026-12-07）
 
 > 用途：当前配置项与遗留问题的状态页。逐项审查过程和 2026-12-03 的原始判断保留在 [AUTHN_AUTHZ_CONFIG_REVIEW.md](AUTHN_AUTHZ_CONFIG_REVIEW.md)（历史文档）。
 >
@@ -6,7 +6,7 @@
 
 ## 1. 一句话结论
 
-认证侧已完成两态化、`scope` 删除、gRPC 改 `aud` 白名单、用户应用关闭 `client_credentials`；配置解析已改为启动 fail-fast；Casdoor 连接已合并为 `authz.casdoor` 块。授权侧的策略来源已收敛为 `authz.policy`（平台策略组织 + 裸模型名），`owner` / `model-filter` 的一致性由结构保证；剩余问题主要是 APISIX 双份 key-auth、凭据生产化、可观测性和少量结构性债务。
+认证侧已完成两态化、`scope` 删除、gRPC 改 `aud` 白名单、用户应用关闭 `client_credentials`；配置解析已改为启动 fail-fast；Casdoor 连接已合并为 `authz.casdoor` 块。授权侧的策略来源已收敛为 `authz.policy`（平台策略组织 + 裸模型名），`owner` / `model-filter` 的一致性由结构保证；剩余问题主要是 APISIX 双份 key-auth、凭据生产化、可观测性和少量结构性债务。IdP 信任根已收敛为 `auth.idp`：用户与服务 token 共用 `issuer` / `jwks-url` / `jwks-refresh` / `clock-skew`，用户受众单独放在 `auth.user.audience`，服务受众仍由 `auth.service.allowlist[].callers` 推导。
 
 ---
 
@@ -26,17 +26,18 @@
 
 | 项 | 当前状态 | 证据 |
 | --- | --- | --- |
-| `auth.jwt.audience` | `enforce` 下必填；为空启动失败 | [`ValidateResolved`](../internal/platform/authn/validate.go) |
+| `auth.user.audience` | `enforce` 下必填；为空启动失败 | [`ValidateResolved`](../internal/platform/authn/validate.go) |
 | 用户 JWT 校验 | 签名、`iss`、`exp`、`aud` 必过；`aud` 必须等于用户 client | [`jwt/verifier.go`](../internal/platform/authn/jwt/verifier.go) |
-| 用户 audience 与 gRPC caller 隔离 | `auth.jwt.audience` 不得出现在 `rpc-allowlist[].callers` 并集中，否则启动失败 | [`ValidateResolved`](../internal/platform/authn/validate.go) |
-| 缺 JWT 配置 | `enforce` 缺 `issuer` / `jwks-url` 启动失败，不再运行期 500 或 gRPC 旁路 | [`ValidateResolved`](../internal/platform/authn/validate.go)、各服务 `server.go` |
+| 用户 audience 与 gRPC caller 隔离 | `auth.user.audience` 不得出现在 `auth.service.allowlist[].callers` 并集中，否则启动失败 | [`ValidateResolved`](../internal/platform/authn/validate.go) |
+| 缺 IdP 配置 | `enforce` 缺 `auth.idp.issuer` / `auth.idp.jwks-url` 启动失败，不再运行期 500 或 gRPC 旁路 | [`ValidateResolved`](../internal/platform/authn/validate.go)、各服务 `server.go` |
+| IdP 信任根与消费域 | 用户与服务 token 共用 `auth.idp.issuer` / `jwks-url` / `jwks-refresh` / `clock-skew`；用户受众在 `auth.user.audience`，服务白名单在 `auth.service.allowlist`；`IDPEnabled` 取代误导性的 `JWTEnabled`——一个信任根、按所有权分消费面（user / service / external） | [`authn/options.go`](../internal/platform/authn/options.go)、各服务 `server.go` |
 
 ### 2.3 东西向服务 token
 
 | 项 | 当前状态 | 证据 |
 | --- | --- | --- |
 | `auth.service.scope` | 已删除；token 请求不再带 `scope` | [`token/source.go`](../internal/platform/authn/token/source.go) |
-| gRPC 调用方认证 | 验签后要求 `aud` ∈ `rpc-allowlist[].callers` 并集，且 `azp` 命中该方法的 `callers` | [`grpcauth/service_auth.go`](../internal/platform/middleware/grpcauth/service_auth.go) |
+| gRPC 调用方认证 | 验签后要求 `aud` ∈ `auth.service.allowlist[].callers` 并集，且 `azp` 命中该方法的 `callers` | [`grpcauth/service_auth.go`](../internal/platform/middleware/grpcauth/service_auth.go) |
 | 缺服务 verifier | `Resolver == nil` 时 `Internal` 拒绝，不再直接放行 | [`grpcauth/service_auth.go`](../internal/platform/middleware/grpcauth/service_auth.go) |
 | 用户应用 `client_credentials` | 已从 Casdoor seed、`init.sh` 和用户应用移除；`init.sh` 幂等且带负向 smoke | [`deploy/casdoor/init.sh`](../deploy/casdoor/init.sh)、[`deploy/casdoor/conf/init_data.json`](../deploy/casdoor/conf/init_data.json) |
 
@@ -69,7 +70,7 @@
 
 ## 3. 未处理
 
-> U1、U2、U6 已处理并从下表移除（见 §2.4）；U3、U4、U5 已处理（见 §2.5）；编号保留不复用。
+> U1、U2、U6 已处理并从下表移除（见 §2.4）；U3、U4、U5 已处理（见 §2.5）；U15 已关闭（见 §2.2）；编号保留不复用。
 
 ### 3.1 授权数据面
 
@@ -95,9 +96,7 @@
 
 ### 3.4 结构性债务
 
-| ID | 问题 | 现状 / 风险 | 建议 | 优先级 |
-| --- | --- | --- | --- | --- |
-| U15 | `JWTEnabled` 仍同时决定用户 verifier 与服务 verifier 的构造 | 功能上已 fail-closed，但用户 JWT 配置仍牵连东西向验签；换 IdP / 验签策略会互相影响 | 拆分 user/service verifier 配置，或明确“共享 IdP 是设计” | P3 |
+暂无未处理项。U15（`JWTEnabled` 同时决定用户 verifier 与服务 verifier 的构造，配置形状暗示两个可独立切换的信任根）已关闭（2026-12-07）：共享信任根收敛为 `auth.idp`，用户受众在 `auth.user.audience`，服务白名单在 `auth.service.allowlist`；一个信任根、按所有权分消费面。见 §2.2。
 
 ---
 
@@ -122,13 +121,16 @@
 | 键 | 默认 / 要求 |
 | --- | --- |
 | `mode` | 必填；`enforce` / `off`；`off` 仅 dev/test |
-| `jwt.issuer` / `jwt.jwks-url` / `jwt.audience` | `enforce` 必填 |
-| `jwt.jwks-refresh` | `15m` |
-| `jwt.clock-skew` | `30s` |
+| `idp.issuer` / `idp.jwks-url` | `enforce` 必填 |
+| `idp.jwks-refresh` | `15m` |
+| `idp.clock-skew` | `30s` |
+| `user.audience` | `enforce` 必填；用户 token 的 `aud` |
 | `service.token-url` / `client-id` / `client-secret` | 出站 token 需要；`client-id` 为空则关闭出站注入 |
 | `service.refresh-margin` | `30s` |
-| `rpc-allowlist[].method` / `callers` | gRPC 方法白名单；未列出的方法 fail-closed |
+| `service.allowlist[].method` / `callers` | 入站 gRPC 方法白名单；未列出的方法 fail-closed |
 | `external.keys` | gateway `enforce` 必填 |
+
+> `auth.jwt.*` 已迁移为 `auth.idp.*`：`issuer` / `jwks-url` / `jwks-refresh` / `clock-skew` 平移到 `auth.idp`，`audience` 移到 `auth.user.audience`，服务白名单从 `auth.rpc-allowlist` 移到 `auth.service.allowlist`。旧键不再读取；`enforce` 下漏改会因 `IDPEnabled=false` 启动失败，不会静默半开。K8s env 同步为 `*_AUTH_IDP_JWKS_URL`（decision 为 `AUTH_IDP_JWKS_URL`），旧 `*_AUTH_JWT_JWKS_URL` 不再生效。
 
 ### 5.2 授权 `authz.*`
 
@@ -172,6 +174,6 @@ git diff --check
 
 - `GATEWAY_AUTH_AUTHZ_STALE_AFTER=1m GATEWAY_AUTH_AUTHZ_HEALTHY_AFTER=5m` → 启动失败；
 - `GATEWAY_AUTH_AUTHZ_POLICY_MODEL=default/vpp-rbac` → 启动失败（model 必须是裸名）；
-- `GATEWAY_AUTH_JWT_CLOCK_SKEW=bogus` → 启动失败；
+- `GATEWAY_AUTH_IDP_CLOCK_SKEW=bogus` → 启动失败；
 - 启动日志应包含 `authz degradation policy`，并显示 `policy_owner` / `policy_model` / `healthy_after` / `stale_after`；
 - 同步后若 `rules=0`，日志应出现 `authz policy sync imported 0 rules` 或 `returned no permissions` 的 WARN。

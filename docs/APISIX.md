@@ -541,7 +541,7 @@ Casdoor `origin` 必须是 `host.docker.internal:8000`，否则 APISIX 容器无
 
 Gate 0（2026-08）曾实测：`openid-connect` 可在 gRPC-over-HTTP/2 上验 Bearer、注入 `x-userinfo`，且客户端伪造的 `x-userinfo` 会被覆盖。
 
-> **已废弃**：服务侧 gRPC 用户 PEP 已随 `trust-proxy-headers` 删除。当前 dispatch / telemetry 的 gRPC 入站只做服务 token 校验（`auth.service.*` + `auth.rpc-allowlist`）；用户授权走 HTTP。以下路由仅保留 APISIX 转发 / 前置验签能力，不再构成用户级授权链路。
+> **已废弃**：服务侧 gRPC 用户 PEP 已随 `trust-proxy-headers` 删除。当前 dispatch / telemetry 的 gRPC 入站只做服务 token 校验（`auth.service.*` + `auth.service.allowlist`）；用户授权走 HTTP。以下路由仅保留 APISIX 转发 / 前置验签能力，不再构成用户级授权链路。
 
 | 项 | 值 |
 |----|-----|

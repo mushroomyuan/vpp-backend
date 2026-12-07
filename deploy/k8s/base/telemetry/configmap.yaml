@@ -4,6 +4,6 @@ metadata:
   name: telemetry-config
 data:
   TELEMETRY_AUTH_AUTHZ_CASDOOR_URL: http://host.docker.internal:8000
-  TELEMETRY_AUTH_JWT_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
+  TELEMETRY_AUTH_IDP_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
   TELEMETRY_AUTH_AUTHZ_SNAPSHOT_PATH: /tmp/telemetry-authz-snapshot.json
   TIMESCALEDB_DBNAME: telemetry

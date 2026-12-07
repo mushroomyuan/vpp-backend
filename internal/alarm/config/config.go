@@ -49,7 +49,8 @@ func CreateFromOptions(opts *options.Options) (*Config, error) {
 
 	authnResolved := authn.Resolve(authn.Options{
 		Mode: a.Mode,
-		JWT:  a.JWT,
+		IDP:  a.IDP,
+		User: a.User,
 	})
 
 	return &Config{

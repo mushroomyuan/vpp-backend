@@ -11,6 +11,8 @@
 > **2026-12-03 复审**：`auth.jwt.issuer` / `auth.jwt.jwks-url` / `auth.service.token-url` / `authz.casdoor.url` 的“下沉共享”与 `internal-url` 派生**暂不采纳**，四个键按消费域保留独立（见 §2.4）。
 >
 > **2026-12-03 双模式决策（已实施）**：`observe` 已删除；`auth.mode` 只剩 `enforce` / `off`，`off` 同时关闭认证与鉴权且仅 dev/test 可用；`rpc-allowlist[].enforce` 与 `authz.disabled` 已删除。本文 §3.1/§3.2/§5 中关于三态、按域拆分、authz observe 的内容已被取代，仅作审查历史保留。
+>
+> **2026-12-07 U15 关闭**：`auth.jwt.*` 收敛为 `auth.idp.*`；用户受众为 `auth.user.audience`，服务白名单为 `auth.service.allowlist`。一个信任根、按所有权分消费面。本文正文保留审查时的键名，仅作历史记录。
 
 ---
 

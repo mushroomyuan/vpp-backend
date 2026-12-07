@@ -52,6 +52,9 @@ if err := viper.ReadInConfig(); err != nil {
 | `dispatch.auth.authz.policy.owner` | `DISPATCH_AUTH_AUTHZ_POLICY_OWNER` |
 | `dispatch.auth.authz.policy.model` | `DISPATCH_AUTH_AUTHZ_POLICY_MODEL` |
 | `dispatch.auth.authz.register-catalog` | `DISPATCH_AUTH_AUTHZ_REGISTER_CATALOG` |
+| `dispatch.auth.idp.issuer` | `DISPATCH_AUTH_IDP_ISSUER` |
+| `dispatch.auth.idp.jwks-url` | `DISPATCH_AUTH_IDP_JWKS_URL` |
+| `dispatch.auth.user.audience` | `DISPATCH_AUTH_USER_AUDIENCE` |
 | `decision.http-addr` | `DECISION_HTTP_ADDR` |
 | `telemetry.grpc-addr`（decision / forecast 出站） | `TELEMETRY_GRPC_ADDR` |
 | `resource.grpc-addr`（decision 出站） | `RESOURCE_GRPC_ADDR` |
@@ -68,6 +71,9 @@ if err := viper.ReadInConfig(); err != nil {
 >
 > `authz.disable-register-catalog` 已改为正向 `authz.register-catalog`（默认 `true`）；旧
 > `*_AUTH_AUTHZ_DISABLE_REGISTER_CATALOG` 不再读取，用 `*_AUTH_AUTHZ_REGISTER_CATALOG=false` 跳过注册。
+>
+> `auth.jwt.*` 已迁移为 `auth.idp.*`，`audience` 变为 `auth.user.audience`，服务白名单变为
+> `auth.service.allowlist`；K8s manifests 已改用 `*_AUTH_IDP_JWKS_URL`，旧 `*_AUTH_JWT_JWKS_URL` 不再读取。
 
 其余四个服务（resource / telemetry / gateway / simulator）的 `options.go` 结构不完全相同，但规则一致：
 直接对照各自的 `internal/<service>/options/options.go` 里的 `mapstructure` 标签推导即可。

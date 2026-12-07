@@ -15,21 +15,26 @@ telemetry:
   auth:
     # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
     mode: enforce
-    jwt:
+    idp:
       issuer: http://host.docker.internal:8000
-      audience: vpp-resource-dev-client
       jwks-url: http://127.0.0.1:8000/.well-known/jwks
       jwks-refresh: 15m
       clock-skew: 30s
-    rpc-allowlist:
-      - method: /telemetrypb.TelemetryService/IngestTelemetry
-        callers: [vpp-gateway-svc]
-      - method: /telemetrypb.TelemetryService/GetSnapshots
-        callers: [vpp-decision-svc]
-      - method: /telemetrypb.TelemetryService/QueryAggregation
-        # forecast must send a service token before this method can run under
-        # enforce; that migration is a rollout prerequisite.
-        callers: [vpp-forecast-svc]
+    # Northbound user surface: aud accepted on HTTP requests.
+    user:
+      audience: vpp-resource-dev-client
+    # East-west service surface. Telemetry does not call out, so only the
+    # inbound gRPC caller allowlist is configured.
+    service:
+      allowlist:
+        - method: /telemetrypb.TelemetryService/IngestTelemetry
+          callers: [vpp-gateway-svc]
+        - method: /telemetrypb.TelemetryService/GetSnapshots
+          callers: [vpp-decision-svc]
+        - method: /telemetrypb.TelemetryService/QueryAggregation
+          # forecast must send a service token before this method can run under
+          # enforce; that migration is a rollout prerequisite.
+          callers: [vpp-forecast-svc]
     authz:
       casdoor:
         url: http://127.0.0.1:8000

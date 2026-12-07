@@ -18,28 +18,31 @@ dispatch:
   auth:
     # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
     mode: enforce
-    jwt:
+    idp:
       issuer: http://host.docker.internal:8000
-      audience: vpp-resource-dev-client
       jwks-url: http://127.0.0.1:8000/.well-known/jwks
       jwks-refresh: 15m
       clock-skew: 30s
-    # Outbound client_credentials source: dispatch calls gateway ExecuteCommand.
-    # Casdoor sets aud/azp from this client-id; no scope is requested.
+    # Northbound user surface: aud accepted on HTTP requests.
+    user:
+      audience: vpp-resource-dev-client
+    # East-west service surface: outbound client_credentials source (dispatch
+    # calls gateway ExecuteCommand) plus inbound gRPC caller allowlist.
     service:
+      # Casdoor sets aud/azp from this client-id; no scope is requested.
       token-url: http://127.0.0.1:8000/api/login/oauth/access_token
       client-id: vpp-dispatch-svc
       client-secret: vpp-dispatch-svc-secret
       refresh-margin: 30s
-    # All three gRPC methods are called only by decision, which sends service
-    # tokens; enforce rejects callers outside these allowlists.
-    rpc-allowlist:
-      - method: /dispatchpb.DispatchService/SubmitTask
-        callers: [vpp-decision-svc]
-      - method: /dispatchpb.DispatchService/CancelTask
-        callers: [vpp-decision-svc]
-      - method: /dispatchpb.DispatchService/GetTask
-        callers: [vpp-decision-svc]
+      # All three gRPC methods are called only by decision, which sends
+      # service tokens; enforce rejects callers outside these allowlists.
+      allowlist:
+        - method: /dispatchpb.DispatchService/SubmitTask
+          callers: [vpp-decision-svc]
+        - method: /dispatchpb.DispatchService/CancelTask
+          callers: [vpp-decision-svc]
+        - method: /dispatchpb.DispatchService/GetTask
+          callers: [vpp-decision-svc]
     authz:
       casdoor:
         url: http://127.0.0.1:8000

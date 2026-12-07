@@ -29,8 +29,10 @@ type AuthOptions struct {
 	// Mode is enforce|off. off disables authentication and authorization
 	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
-	// JWT verifies northbound user tokens.
-	JWT authn.JWTConfig `mapstructure:"jwt"`
+	// IDP is the shared identity-provider trust root used to verify tokens.
+	IDP authn.IDPConfig `mapstructure:"idp"`
+	// User constrains northbound user tokens.
+	User authn.UserConfig `mapstructure:"user"`
 	// The shared YAML shape lives in platform/authz.Options.
 	Authz authz.Options `mapstructure:"authz"`
 }
@@ -150,7 +152,7 @@ func (o *Options) Validate() []error {
 	if err := authn.ValidateMode(o.Alarm.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Alarm.Auth.JWT.ValidateDurations(); err != nil {
+	if err := o.Alarm.Auth.IDP.ValidateDurations(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := o.Alarm.Auth.Authz.ValidateDurations(); err != nil {

@@ -352,7 +352,7 @@ operator / viewer 同结构，仅 `name` 为 `operator` / `viewer`。
 - [`internal/platform/authn/claims.go`](../internal/platform/authn/claims.go)（C3 · Casdoor ACL）
 - [`internal/platform/authz/`](../internal/platform/authz/)（C6 · PermissionChecker / Casbin / Syncer）
 - [`internal/resource/adapter/inbound/http/auth.go`](../internal/resource/adapter/inbound/http/auth.go)（C7 · PEP）
-- [`config/resource.yaml`](../config/resource.yaml) — `auth.mode` / `auth.jwt.*` / `auth.authz.*`
+- [`config/resource.yaml`](../config/resource.yaml) — `auth.mode` / `auth.idp.*` / `auth.authz.*`
 - [`docs/K8S_DEPLOYMENT.md`](K8S_DEPLOYMENT.md) — 本机 kind；Resource 经 APISIX NodePort
 - [`docs/AUTHZ_TEST.md`](AUTHZ_TEST.md)（C5–C7 联调测试）
 

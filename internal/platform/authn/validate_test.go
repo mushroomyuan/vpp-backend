@@ -3,6 +3,7 @@ package authn
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateMode(t *testing.T) {
@@ -42,23 +43,23 @@ func TestValidateMode(t *testing.T) {
 
 func TestValidateResolved(t *testing.T) {
 	base := Resolved{
-		Mode:       ModeEnforce,
-		JWTEnabled: true,
-		Audience:   "vpp-resource-dev-client",
+		Mode:         ModeEnforce,
+		IDPEnabled:   true,
+		UserAudience: "vpp-resource-dev-client",
 	}
 	if err := ValidateResolved(base); err != nil {
 		t.Fatalf("valid resolved: %v", err)
 	}
 	if err := ValidateResolved(Resolved{Mode: ModeOff}); err != nil {
-		t.Fatalf("off must not require JWT: %v", err)
+		t.Fatalf("off must not require the IdP trust root: %v", err)
 	}
-	noJWT := base
-	noJWT.JWTEnabled = false
-	if err := ValidateResolved(noJWT); err == nil || !strings.Contains(err.Error(), "issuer") {
-		t.Fatalf("missing JWT err = %v", err)
+	noIDP := base
+	noIDP.IDPEnabled = false
+	if err := ValidateResolved(noIDP); err == nil || !strings.Contains(err.Error(), "issuer") {
+		t.Fatalf("missing IdP trust root err = %v", err)
 	}
 	noAud := base
-	noAud.Audience = ""
+	noAud.UserAudience = ""
 	if err := ValidateResolved(noAud); err == nil || !strings.Contains(err.Error(), "audience") {
 		t.Fatalf("missing audience err = %v", err)
 	}
@@ -66,7 +67,7 @@ func TestValidateResolved(t *testing.T) {
 		t.Fatal("legacy observe must fail")
 	}
 	clash := base
-	clash.ServiceAudiences = []string{clash.Audience}
+	clash.ServiceAudiences = []string{clash.UserAudience}
 	if err := ValidateResolved(clash); err == nil || !strings.Contains(err.Error(), "must not be a gRPC service caller") {
 		t.Fatalf("user audience as service caller err = %v", err)
 	}
@@ -74,10 +75,10 @@ func TestValidateResolved(t *testing.T) {
 
 func TestResolveServiceAudiences(t *testing.T) {
 	got := Resolve(Options{
-		RPCAllowlist: []RPCAllow{
+		Service: ServiceConfig{Allowlist: []RPCAllow{
 			{Method: "/a", Callers: []string{"vpp-b-svc", "vpp-a-svc"}},
 			{Method: "/b", Callers: []string{"vpp-a-svc", " "}},
-		},
+		}},
 	}).ServiceAudiences
 	if len(got) != 2 || got[0] != "vpp-a-svc" || got[1] != "vpp-b-svc" {
 		t.Fatalf("service audiences = %v, want [vpp-a-svc vpp-b-svc]", got)
@@ -99,15 +100,37 @@ func TestValidateExternalForEnforce(t *testing.T) {
 	}
 }
 
+func TestResolveIDPTrustRoot(t *testing.T) {
+	r := Resolve(Options{
+		IDP: IDPConfig{
+			Issuer:  "http://idp.test",
+			JWKSURL: "http://idp.test/jwks",
+		},
+		User: UserConfig{Audience: "vpp-api"},
+	})
+	if !r.IDPEnabled || r.Issuer != "http://idp.test" || r.JWKSURL != "http://idp.test/jwks" {
+		t.Fatalf("idp trust root = %+v", r)
+	}
+	if r.UserAudience != "vpp-api" {
+		t.Fatalf("user audience = %q", r.UserAudience)
+	}
+	if r.JWKSRefresh != 15*time.Minute || r.ClockSkew != 30*time.Second {
+		t.Fatalf("defaults = %v/%v", r.JWKSRefresh, r.ClockSkew)
+	}
+	if Resolve(Options{IDP: IDPConfig{Issuer: "http://idp.test"}}).IDPEnabled {
+		t.Fatal("IDPEnabled must require both issuer and jwks-url")
+	}
+}
+
 func TestValidateDurations(t *testing.T) {
-	if err := (JWTConfig{}).ValidateDurations(); err != nil {
-		t.Fatalf("empty jwt durations must be allowed: %v", err)
+	if err := (IDPConfig{}).ValidateDurations(); err != nil {
+		t.Fatalf("empty idp durations must be allowed: %v", err)
 	}
 	if err := (ServiceConfig{}).ValidateDurations(); err != nil {
 		t.Fatalf("empty service durations must be allowed: %v", err)
 	}
-	if err := (JWTConfig{JWKSRefresh: "15m", ClockSkew: "30s"}).ValidateDurations(); err != nil {
-		t.Fatalf("valid jwt durations: %v", err)
+	if err := (IDPConfig{JWKSRefresh: "15m", ClockSkew: "30s"}).ValidateDurations(); err != nil {
+		t.Fatalf("valid idp durations: %v", err)
 	}
 	if err := (ServiceConfig{RefreshMargin: "30s"}).ValidateDurations(); err != nil {
 		t.Fatalf("valid service durations: %v", err)
@@ -117,8 +140,8 @@ func TestValidateDurations(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"jwks-refresh", (JWTConfig{JWKSRefresh: "15M"}).ValidateDurations(), "auth.jwt.jwks-refresh"},
-		{"clock-skew", (JWTConfig{ClockSkew: "0s"}).ValidateDurations(), "auth.jwt.clock-skew"},
+		{"jwks-refresh", (IDPConfig{JWKSRefresh: "15M"}).ValidateDurations(), "auth.idp.jwks-refresh"},
+		{"clock-skew", (IDPConfig{ClockSkew: "0s"}).ValidateDurations(), "auth.idp.clock-skew"},
 		{"refresh-margin", (ServiceConfig{RefreshMargin: "-1s"}).ValidateDurations(), "auth.service.refresh-margin"},
 	}
 	for _, tc := range cases {

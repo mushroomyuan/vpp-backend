@@ -147,10 +147,10 @@ func createServer(
 	}
 
 	var userVerifier, serviceVerifier *jwt.Verifier
-	if appCfg.Authn.JWTEnabled {
+	if appCfg.Authn.IDPEnabled {
 		userVerifier, err = jwt.NewVerifier(jwt.Config{
 			Issuer:      appCfg.Authn.Issuer,
-			Audience:    appCfg.Authn.Audience,
+			Audience:    appCfg.Authn.UserAudience,
 			JWKSURL:     appCfg.Authn.JWKSURL,
 			JWKSRefresh: appCfg.Authn.JWKSRefresh,
 			ClockSkew:   appCfg.Authn.ClockSkew,

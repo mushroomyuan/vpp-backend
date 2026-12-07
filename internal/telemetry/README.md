@@ -185,7 +185,7 @@ proto 同时声明了 HTTP 路由（grpc-gateway 注解），但**服务没有�
 
 ## 鉴权与限流
 
-- gRPC 入站只做服务 token 校验（`auth.service.*` / `auth.rpc-allowlist`）；用户读走 HTTP，由 `auth.mode` 控制 JWT 验签 + 本地 Casbin。`IngestTelemetry` 走机机通道。
+- gRPC 入站只做服务 token 校验（`auth.service.*` / `auth.service.allowlist`）；用户读走 HTTP，由 `auth.mode` 控制 JWT 验签 + 本地 Casbin。`IngestTelemetry` 走机机通道。
 - 默认 `false`：本地直连 `:5003` 不做鉴权（仅供调试）。经 APISIX 时走 `:9081` 的 Path C OIDC。
 - Casbin catalog：
   - `QueryTelemetry` → `telemetry:telemetry` / `read`

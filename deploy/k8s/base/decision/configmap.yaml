@@ -5,7 +5,7 @@ metadata:
 data:
   AUTH_AUTHZ_CASDOOR_URL: http://host.docker.internal:8000
   AUTH_AUTHZ_SNAPSHOT_PATH: /tmp/decision-authz-snapshot.json
-  AUTH_JWT_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
+  AUTH_IDP_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
   AUTH_SERVICE_TOKEN_URL: http://host.docker.internal:8000/api/login/oauth/access_token
   TELEMETRY_GRPC_ADDR: telemetry.vpp.svc.cluster.local:5003
   RESOURCE_GRPC_ADDR: resource.vpp.svc.cluster.local:5002

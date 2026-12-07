@@ -22,8 +22,8 @@ func TestLoadAuthConfig(t *testing.T) {
 	if cfg.Authn.Mode != "enforce" {
 		t.Fatalf("mode=%q", cfg.Authn.Mode)
 	}
-	if !cfg.Authn.JWTEnabled {
-		t.Fatal("JWTEnabled should be true")
+	if !cfg.Authn.IDPEnabled {
+		t.Fatal("IDPEnabled should be true")
 	}
 	if !cfg.Authn.ServiceEnabled {
 		t.Fatal("ServiceEnabled should be true (gateway is an outbound caller)")

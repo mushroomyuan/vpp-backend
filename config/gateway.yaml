@@ -14,22 +14,25 @@ gateway:
   auth:
     # mode: enforce (runtime) | off (local/dev only; disables authn + authz).
     mode: enforce
-    jwt:
+    idp:
       issuer: http://host.docker.internal:8000
-      audience: vpp-resource-dev-client
       jwks-url: http://127.0.0.1:8000/.well-known/jwks
       jwks-refresh: 15m
       clock-skew: 30s
-    # Outbound client_credentials source: gateway calls resource + telemetry.
-    # Casdoor sets aud/azp from this client-id; no scope is requested.
+    # Northbound user surface: aud accepted on HTTP requests.
+    user:
+      audience: vpp-resource-dev-client
+    # East-west service surface: outbound client_credentials source (gateway
+    # calls resource + telemetry) plus inbound gRPC caller allowlist.
     service:
+      # Casdoor sets aud/azp from this client-id; no scope is requested.
       token-url: http://127.0.0.1:8000/api/login/oauth/access_token
       client-id: vpp-gateway-svc
       client-secret: vpp-gateway-svc-secret
       refresh-margin: 30s
-    rpc-allowlist:
-      - method: /gatewaypb.GatewayService/ExecuteCommand
-        callers: [vpp-dispatch-svc]
+      allowlist:
+        - method: /gatewaypb.GatewayService/ExecuteCommand
+          callers: [vpp-dispatch-svc]
     # Inbound API-key verification for the EMS ingest endpoint (external systems).
     # Pilot: static keys; production moves to a hashed registry.
     external:

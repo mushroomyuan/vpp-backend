@@ -59,34 +59,34 @@
 
 | 作用域       | 回答的问题                                   | 配置段                                                              | 代码消费者                          |
 | ------------ | -------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------- |
-| 共享 IdP     | token 由谁签发、公钥和管理 API 在哪          | `auth.jwt.issuer` / `jwks-url` / `jwks-refresh` / `clock-skew`、`auth.service.token-url`、`authz.casdoor.url` | JWT verifier / token source / Casdoor client |
+| 共享 IdP     | token 由谁签发、公钥和管理 API 在哪          | `auth.idp.issuer` / `jwks-url` / `jwks-refresh` / `clock-skew`、`auth.service.token-url`、`authz.casdoor.url` | JWT verifier / token source / Casdoor client |
 | 全局姿态     | 三个信任域一起 `enforce` / `off`             | `auth.mode`                                                          | `ginauth` / `grpcauth` / `keyauth`  |
-| 人域         | 用户 token 是否可信、能做什么                | `auth.jwt.audience`、`auth.authz.*`                                  | `ginauth` + `authz`                 |
-| 内部服务域   | 调用方是谁、允许调哪些方法                   | `auth.service.client-id` / `client-secret` / `refresh-margin`、`auth.rpc-allowlist` | `token.Source` + `grpcauth`         |
+| 人域         | 用户 token 是否可信、能做什么                | `auth.user.audience`、`auth.authz.*`                                  | `ginauth` + `authz`                 |
+| 内部服务域   | 调用方是谁、允许调哪些方法                   | `auth.service.*`（`client-id` / `client-secret` / `refresh-margin` / `allowlist`） | `token.Source` + `grpcauth`         |
 | 外部系统域   | API key 是否有效                             | `auth.external.keys`                                                 | `keyauth`                           |
 | 授权数据面   | 策略从哪同步、降级阈值                       | `auth.authz.*`                                                       | `authz.Syncer` / `Checker`          |
 
-### 2.2 共享 IdP：`auth.jwt.*`、`auth.service.token-url`、`authz.casdoor.url`
+### 2.2 共享 IdP：`auth.idp.*`、`auth.service.token-url`、`authz.casdoor.url`
 
 | 键                        | 代码默认                  | 仓库现值                                          | 说明                                                                 |
 | ------------------------- | ------------------------- | ------------------------------------------------- | -------------------------------------------------------------------- |
-| `auth.jwt.issuer`         | 空（无默认）              | `http://host.docker.internal:8000`                | 用户与服务 JWT 验签共用的 `iss`；Casdoor 的外部 origin                |
-| `auth.jwt.jwks-url`       | 空（无默认）              | `http://127.0.0.1:8000/.well-known/jwks`          | 公钥来源；用户与服务 verifier 共用                                   |
-| `auth.jwt.jwks-refresh`   | `15m`                     | `15m`                                             | JWKS 缓存 TTL                                                        |
-| `auth.jwt.clock-skew`     | `30s`                     | `30s`                                             | `exp` / `nbf` 容差                                                   |
+| `auth.idp.issuer`         | 空（无默认）              | `http://host.docker.internal:8000`                | 用户与服务 JWT 验签共用的 `iss`；Casdoor 的外部 origin                |
+| `auth.idp.jwks-url`       | 空（无默认）              | `http://127.0.0.1:8000/.well-known/jwks`          | 公钥来源；用户与服务 verifier 共用                                   |
+| `auth.idp.jwks-refresh`   | `15m`                     | `15m`                                             | JWKS 缓存 TTL                                                        |
+| `auth.idp.clock-skew`     | `30s`                     | `30s`                                             | `exp` / `nbf` 容差                                                   |
 | `auth.service.token-url`  | 空（无默认）              | `http://127.0.0.1:8000/api/login/oauth/access_token` | `client_credentials` 端点；与 `client-id` 同时非空才启用出站注入       |
 | `authz.casdoor.url`       | `http://127.0.0.1:8000`   | `http://127.0.0.1:8000`                           | Admin API 与策略同步基址                                             |
 
 四个 URL 指向同一个 IdP，但用途不同：`issuer` 是 token 里的外部 origin，`jwks-url` / `token-url` / `casdoor.url` 是服务到 IdP 的内部地址。当前**没有交叉校验**，任意一个漂移都可能表现为 401 或“同步不到策略”。
 
-`auth.jwt.*` 不只为用户 token 服务：各服务的 gRPC 服务 verifier 也复用它。`enforce` 缺 `auth.jwt.*` 会启动失败；配置了 JWT 但没有 `rpc-allowlist[].callers` 时 service verifier 不构造，gRPC 请求 fail-closed（`Internal`）（见 [状态文档](AUTHN_AUTHZ_CONFIG_STATUS.md)）。
+`auth.idp.*` 是用户 token 与服务 token 共用的**签名信任根**：两类 token 都由同一个 Casdoor 实例签发，靠 `aud` 做域隔离（用户面 `auth.user.audience`，服务面 `auth.service.allowlist[].callers` 并集），再用 `azp` + 方法白名单做调用方授权。因此 `IDPEnabled`（`issuer` 与 `jwks-url` 同时非空）同时决定用户 verifier 和 gRPC service verifier 是否构造——这是刻意的单信任根设计，不是两份可独立切换的配置。`enforce` 缺 `auth.idp.*` 会启动失败；配置了 IdP 但没有 `auth.service.allowlist[].callers` 时 service verifier 不构造，gRPC 请求 fail-closed（`Internal`）（见 [状态文档](AUTHN_AUTHZ_CONFIG_STATUS.md)）。
 
 ### 2.3 人域：用户 JWT
 
 | 键                        | 代码默认                  | 仓库现值                        | 说明                                                                 |
 | ------------------------- | ------------------------- | ------------------------------- | -------------------------------------------------------------------- |
 | `auth.mode`               | 必填                      | `enforce`                       | 全局两态；`off` 仅 dev/test；空/未知值启动失败，语义见 §2.8             |
-| `auth.jwt.audience`       | 空（enforce 下启动失败）  | `vpp-resource-dev-client`       | 用户 token 的 `aud`；必须与 APISIX OIDC 的 client_id 一致；enforce 必填 |
+| `auth.user.audience`       | 空（enforce 下启动失败）  | `vpp-resource-dev-client`       | 用户 token 的 `aud`；必须与 APISIX OIDC 的 client_id 一致；enforce 必填 |
 
 `ginauth` 的行为：
 
@@ -95,23 +95,23 @@
 
 `off` 是完整旁路，不是“只观察认证”；它同时关闭鉴权，详见 §2.6、§8.1。
 
-### 2.4 内部服务域：`auth.service.*`、`auth.rpc-allowlist`
+### 2.4 内部服务域：`auth.service.*`
 
 | 键                             | 代码默认   | 仓库现值                | 说明                                                                 |
 | ------------------------------ | ---------- | ----------------------- | -------------------------------------------------------------------- |
 | `auth.service.client-id`       | 空         | 各服务 `vpp-<svc>-svc`  | 本服务的 Casdoor 应用；token 的 `aud`/`azp` 即此值；`ServiceEnabled` 需要它与 `token-url` 同时非空 |
 | `auth.service.client-secret`   | 空         | 各服务开发态明文        | 上面 client 的密钥；生产必须走 Secret / Vault                         |
 | `auth.service.refresh-margin`  | `30s`      | `30s`                   | 到期前提前刷新的窗口                                                 |
-| `auth.rpc-allowlist[].method`  | —          | 各服务按 RPC 列出       | gRPC 全方法名，如 `/dispatchpb.DispatchService/GetTask`               |
-| `auth.rpc-allowlist[].callers` | —          | 各服务按调用方列出      | 允许的 `aud`/`azp` 列表（即调用方 client_id）；并集同时作为 gRPC aud 白名单 |
+| `auth.service.allowlist[].method`  | —          | 各服务按 RPC 列出       | gRPC 全方法名，如 `/dispatchpb.DispatchService/GetTask`               |
+| `auth.service.allowlist[].callers` | —          | 各服务按调用方列出      | 允许的 `aud`/`azp` 列表（即调用方 client_id）；并集同时作为 gRPC aud 白名单 |
 两个独立开关：
 
 - **出站注入**由 `client-id` + `token-url` 是否非空决定（`ServiceEnabled`），与 `mode` 无关；
-- **入站校验**只在 `auth.mode: enforce` 时执行；`enforce` 缺 `auth.jwt.*` 会在启动期失败，不会出现“gRPC 旁路”。
+- **入站校验**只在 `auth.mode: enforce` 时执行；`enforce` 缺 `auth.idp.*` 会在启动期失败，不会出现“gRPC 旁路”。
 
-`rpc-allowlist` 只保留 `method` + `callers`；enforce 下方法不在列表或 caller 不在列表都会被拒绝（fail-closed）。
+`service.allowlist` 只保留 `method` + `callers`；enforce 下方法不在列表或 caller 不在列表都会被拒绝（fail-closed）。
 
-服务端允许的 `aud` 集合是 `rpc-allowlist[].callers` 的并集（`authn.Resolved.ServiceAudiences`，启动时去重排序）。`auth.jwt.audience` 不得出现在该集合中，启动校验会拒绝把用户 client 配成 gRPC 调用方。
+服务端允许的 `aud` 集合是 `auth.service.allowlist[].callers` 的并集（`authn.Resolved.ServiceAudiences`，启动时去重排序）。`auth.user.audience` 不得出现在该集合中，启动校验会拒绝把用户 client 配成 gRPC 调用方。
 
 ### 2.5 外部系统域：`auth.external.keys`
 
@@ -162,11 +162,11 @@
 
 - **`auth.mode` 未设置 / 写错（含 `observe`、`Enforce`）**：启动失败，不会静默降级。
 - **`off` 用于非 dev/test**：启动失败；`off` 必须显式允许（`APP_ENV=dev|local|test|ci`）。
-- **`enforce` 缺 `auth.jwt.*`**：启动失败；不会出现 HTTP 500 / gRPC 旁路。
-- **`auth.jwt.audience: ""`**：enforce 启动失败；受众校验是用户面与服务 token 的域隔离前提。
+- **`enforce` 缺 `auth.idp.*`**：启动失败；不会出现 HTTP 500 / gRPC 旁路。
+- **`auth.user.audience: ""`**：enforce 启动失败；受众校验是用户面与服务 token 的域隔离前提。
 - **`authz.snapshot-path: ""`**：使用该服务的默认路径（`./data/<svc>-authz-snapshot.json`）；空值不能关闭持久化。
 - **`authz.policy.model` 写成 `default/vpp-rbac`**：启动失败；组织名只写在 `authz.policy.owner`，`model` 只写裸模型名。
-- **`rpc-allowlist[].callers` 配成 `auth.jwt.audience`（用户 client）**：启动失败；用户 client 不能作为 gRPC 服务调用方。
+- **`auth.service.allowlist[].callers` 配成 `auth.user.audience`（用户 client）**：启动失败；用户 client 不能作为 gRPC 服务调用方。
 - **服务有 gRPC 但 `ServiceAudiences` 为空**：不构造 service verifier，所有 gRPC 请求 fail-closed（`Internal`）。
 - **`healthz` / `OPTIONS`**：`/healthz` 在所有服务上都注册在认证中间件之前；`ginauth` 与 `keyauth` 还会跳过 `OPTIONS`。这两个是代码里的固定旁路，不是配置。
 
@@ -244,7 +244,7 @@ Casdoor 的 access token 里，`aud` 固定等于**发起 token 请求的应用�
 | `owner` / `name` / `roles` | 有，人身份 | 无，或为应用 owner |
 
 - 用户路径：`ginauth` 用配了 `audience` 的 verifier；服务 token 的 `aud` 是服务 client_id，不匹配即拒。
-- 服务路径：service verifier 要求 `aud` 属于该服务 `rpc-allowlist[].callers` 的并集；`grpcauth` 再用 `azp` 做方法级白名单。**不回退 `sub`**（服务 token 的 `sub` 是应用自身，不是调用方）。
+- 服务路径：service verifier 要求 `aud` 属于该服务 `auth.service.allowlist[].callers` 的并集；`grpcauth` 再用 `azp` 做方法级白名单。**不回退 `sub`**（服务 token 的 `sub` 是应用自身，不是调用方）。
 - `scope` 不再是判别位：它只是请求参数回显，用户 password grant 也能带 `internal`；真正的类别判断是 `aud` + `azp`。
 
 ---
@@ -272,9 +272,9 @@ Casdoor 的 access token 里，`aud` 固定等于**发起 token 请求的应用�
        → 被调服务 grpcauth
          ├─ 取 metadata 里的 authorization
          ├─ Verify：iss / exp / 签名
-         ├─ 校验 aud ∈ auth.rpc-allowlist callers 并集
+         ├─ 校验 aud ∈ auth.service.allowlist callers 并集
          ├─ 取 azp 作调用方名
-         ├─ 查 auth.rpc-allowlist：方法是否存在、azp 是否在 callers 内
+         ├─ 查 auth.service.allowlist：方法是否存在、azp 是否在 callers 内
          └─ 通过：ServiceIdentity 写入 context
 ```
 

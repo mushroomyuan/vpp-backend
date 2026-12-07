@@ -4,7 +4,7 @@ metadata:
   name: dispatch-config
 data:
   DISPATCH_AUTH_AUTHZ_CASDOOR_URL: http://host.docker.internal:8000
-  DISPATCH_AUTH_JWT_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
+  DISPATCH_AUTH_IDP_JWKS_URL: http://host.docker.internal:8000/.well-known/jwks
   DISPATCH_AUTH_SERVICE_TOKEN_URL: http://host.docker.internal:8000/api/login/oauth/access_token
   DISPATCH_AUTH_AUTHZ_SNAPSHOT_PATH: /tmp/dispatch-authz-snapshot.json
   GATEWAY_GRPC_ADDR: gateway.vpp.svc.cluster.local:5005

@@ -249,7 +249,7 @@ curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
 
 ## 7.5 Dispatch gRPC（C10a，已废弃）
 
-服务侧 gRPC 用户 PEP（`grpcauth.UnaryServerInterceptor`）已随 `trust-proxy-headers` 删除。dispatch 的 gRPC 入站现在只做服务 token 校验（`auth.service.*` + `auth.rpc-allowlist`）；用户面请走 HTTP，由 `ginauth` 验用户 JWT。
+服务侧 gRPC 用户 PEP（`grpcauth.UnaryServerInterceptor`）已随 `trust-proxy-headers` 删除。dispatch 的 gRPC 入站现在只做服务 token 校验（`auth.service.*` + `auth.service.allowlist`）；用户面请走 HTTP，由 `ginauth` 验用户 JWT。
 
 旧的 `x-userinfo` 联调步骤不再有效。
 

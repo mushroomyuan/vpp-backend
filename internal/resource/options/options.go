@@ -37,12 +37,13 @@ type AuthOptions struct {
 	// Mode is enforce|off. off disables authentication and authorization
 	// and is only valid in dev/test.
 	Mode authn.Mode `mapstructure:"mode"`
-	// JWT verifies northbound user tokens.
-	JWT authn.JWTConfig `mapstructure:"jwt"`
-	// Service is the outbound client_credentials source (empty disabled).
+	// IDP is the shared identity-provider trust root used to verify tokens.
+	IDP authn.IDPConfig `mapstructure:"idp"`
+	// User constrains northbound user tokens.
+	User authn.UserConfig `mapstructure:"user"`
+	// Service is the east-west service surface. Resource does not call out,
+	// so only the inbound allowlist is configured.
 	Service authn.ServiceConfig `mapstructure:"service"`
-	// RPCAllowlist maps inbound gRPC methods to allowed caller azp names.
-	RPCAllowlist []authn.RPCAllow `mapstructure:"rpc-allowlist"`
 	// Authz configures local Casbin PDP + Casdoor policy sync.
 	// Enabled automatically when auth.mode is on.
 	// The shared YAML shape lives in platform/authz.Options.
@@ -143,7 +144,7 @@ func (o *Options) Validate() []error {
 	if err := authn.ValidateMode(o.Resource.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
 		errs = append(errs, err)
 	}
-	if err := o.Resource.Auth.JWT.ValidateDurations(); err != nil {
+	if err := o.Resource.Auth.IDP.ValidateDurations(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := o.Resource.Auth.Service.ValidateDurations(); err != nil {

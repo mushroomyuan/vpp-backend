@@ -48,9 +48,10 @@ func CreateFromOptions(opts *options.Options) *Config {
 	a := opts.Telemetry.Auth
 
 	authnResolved := authn.Resolve(authn.Options{
-		Mode:         opts.Telemetry.Auth.Mode,
-		JWT:          opts.Telemetry.Auth.JWT,
-		RPCAllowlist: opts.Telemetry.Auth.RPCAllowlist,
+		Mode:    opts.Telemetry.Auth.Mode,
+		IDP:     opts.Telemetry.Auth.IDP,
+		User:    opts.Telemetry.Auth.User,
+		Service: opts.Telemetry.Auth.Service,
 	})
 
 	return &Config{

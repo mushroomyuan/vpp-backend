@@ -9,7 +9,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/alarm/options"
 )
 
-// TestRepoYAML_ServiceSideAuth guards the auth.mode + auth.jwt wiring: in
+// TestRepoYAML_ServiceSideAuth guards the auth.mode + auth.idp wiring: in
 // observe/enforce the service verifies the user JWT itself instead of trusting
 // APISIX's X-Userinfo header.
 func TestRepoYAML_ServiceSideAuth(t *testing.T) {
@@ -34,8 +34,8 @@ func TestRepoYAML_ServiceSideAuth(t *testing.T) {
 	if !cfg.Authn.Enabled() {
 		t.Fatal("repo YAML must enable service-side auth.mode")
 	}
-	if !cfg.Authn.JWTEnabled {
-		t.Fatal("repo YAML must configure auth.jwt so the verifier can be built")
+	if !cfg.Authn.IDPEnabled {
+		t.Fatal("repo YAML must configure auth.idp so the verifier can be built")
 	}
 	// Turning on auth.mode also turns on the local PDP.
 	if !cfg.Authz.Enabled {

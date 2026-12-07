@@ -43,21 +43,22 @@ func isInsecureEnv(env string) bool {
 	}
 }
 
-// ValidateResolved fails fast for enforce mode before listeners start:
-// user JWT verification needs issuer, JWKS URL, and audience.
+// ValidateResolved fails fast for enforce mode before listeners start: the
+// shared IdP trust root needs issuer and JWKS URL, and the user surface needs
+// an audience distinct from the gRPC service callers.
 func ValidateResolved(r Resolved) error {
 	switch r.Mode {
 	case ModeOff:
 		return nil
 	case ModeEnforce:
-		if !r.JWTEnabled {
-			return fmt.Errorf("auth.mode=enforce requires auth.jwt.issuer and auth.jwt.jwks-url")
+		if !r.IDPEnabled {
+			return fmt.Errorf("auth.mode=enforce requires auth.idp.issuer and auth.idp.jwks-url")
 		}
-		if strings.TrimSpace(r.Audience) == "" {
-			return fmt.Errorf("auth.mode=enforce requires auth.jwt.audience")
+		if strings.TrimSpace(r.UserAudience) == "" {
+			return fmt.Errorf("auth.mode=enforce requires auth.user.audience")
 		}
-		if containsString(r.ServiceAudiences, r.Audience) {
-			return fmt.Errorf("auth.mode=enforce: auth.jwt.audience %q must not be a gRPC service caller (rpc-allowlist[].callers)", r.Audience)
+		if containsString(r.ServiceAudiences, r.UserAudience) {
+			return fmt.Errorf("auth.mode=enforce: auth.user.audience %q must not be a gRPC service caller (auth.service.allowlist[].callers)", r.UserAudience)
 		}
 		return nil
 	default:
@@ -78,11 +79,11 @@ func ValidateExternalForEnforce(m Mode, enabled bool) error {
 // An empty string means "use the code default" (applied by Resolve); anything
 // else must parse and be greater than zero, so a typo fails startup instead of
 // silently reverting to the default.
-func (c JWTConfig) ValidateDurations() error {
-	if err := validateDuration("auth.jwt.jwks-refresh", c.JWKSRefresh); err != nil {
+func (c IDPConfig) ValidateDurations() error {
+	if err := validateDuration("auth.idp.jwks-refresh", c.JWKSRefresh); err != nil {
 		return err
 	}
-	return validateDuration("auth.jwt.clock-skew", c.ClockSkew)
+	return validateDuration("auth.idp.clock-skew", c.ClockSkew)
 }
 
 // ValidateDurations rejects a malformed or non-positive refresh margin.
