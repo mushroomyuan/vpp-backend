@@ -303,6 +303,8 @@ gRPC health（`/grpc.health.v1.Health/`）是固定旁路：K8s `grpc` probe 不
 - `client_credentials` 向 Casdoor 换 token（不传 scope），内存缓存；
 - 到期前 `refresh-margin`（默认 30s）主动刷新，刷新失败**继续用未硬过期的旧 token**；
 - 并发刷新用 singleflight 合并，避免打爆 token 端点。
+- 注入动作是传输层胶水，与入站校验同住 [`platform/middleware/grpcauth/client_token.go`](../internal/platform/middleware/grpcauth/client_token.go)；`platform/authn` 不依赖任何传输库（gRPC / gin），才能被非 gRPC 调用方复用。
+- 装配期校验：服务需要发起东西向调用时，`auth.mode=enforce` 且缺 `service.token-url` / `service.client-id` 直接启动失败（`authn.ValidateOutboundForEnforce`），不会退化成匿名调用、把失败点推到被调方。
 
 **取不到 token 时出站调用直接失败**（不匿名降级）：一旦下游切 `enforce`，匿名调用本来就会被拒，静默降级只会把失败点推远、掩盖问题。代价是 Casdoor 成为东西向调用的硬依赖，见 §8.5。
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	gjwt "github.com/golang-jwt/jwt/v5"
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/identity"
@@ -116,11 +117,24 @@ func (c ServiceConfig) deny(caller, method string, err error) {
 	}).Warn("service auth rejected")
 }
 
+// serviceTokenVerifier is the consumer-side seam for the verifier used by
+// NewJWTServiceResolver. It is deliberately unexported: production passes
+// *jwt.Verifier, which satisfies it structurally and needs no registration,
+// while tests pass a fake so the resolver's own branches (metadata → bearer →
+// Verify → azp → ServiceIdentity) stay covered without a live JWKS.
+//
+// This is a test seam, not a second abstraction: swapping the credential type
+// (e.g. an mTLS SAN) still happens one level up, through
+// ServiceIdentityResolver.
+type serviceTokenVerifier interface {
+	Verify(ctx context.Context, rawToken string) (gjwt.MapClaims, error)
+}
+
 // NewJWTServiceResolver builds a ServiceIdentityResolver that reads the Bearer
 // token from incoming gRPC metadata, verifies it with v (iss/exp/aud/kid/RS256),
 // and returns the azp claim as the caller's name. The verifier is configured
 // with the service's allowed caller audiences, so aud is checked there.
-func NewJWTServiceResolver(v *jwt.Verifier) ServiceIdentityResolver {
+func NewJWTServiceResolver(v serviceTokenVerifier) ServiceIdentityResolver {
 	return func(ctx context.Context) (identity.ServiceIdentity, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		raw := authn.BearerToken(firstMetadata(md, "authorization"))

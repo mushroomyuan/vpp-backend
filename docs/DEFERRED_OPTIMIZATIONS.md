@@ -2,7 +2,7 @@
 
 记录**评审确认合理、但当前不实施**的优化改动（部分条目是待后续服务审查处理的结构性问题）。每条包含：背景、暂缓理由（含当时的结构性前提）、复评触发条件。前提变化（如并发模型改变）时优先复核相关条目。
 
-最近更新：2026-12-07（新增 D-18）
+最近更新：2026-12-10（新增 D-19、D-20）
 
 ---
 
@@ -190,3 +190,20 @@
   3. **PVC**：给 `/tmp` 挂 RWO PVC，只对单副本有意义；多副本各写各的快照，共享卷有 last-writer 问题，且要引入 StorageClass / 备份 / 调度约束。
 - **暂缓理由（2026-12-07）**：当前只有 dev / kind 单副本试点，快照丢失的后果是冷启动多一次 Casdoor 拉取，不是数据丢失；readiness 方案要改 `platform/server` 的探针注册接口、六个 deployment 和 syncer 循环，收益要等真集群才体现。PVC 更不是首选。
 - **复评触发**：上多副本 / 生产集群；出现“Casdoor 故障 + Pod 重建”导致的拒绝服务；或 readiness 误判造成排障成本。
+
+## D-19 认证接缝两侧不对称：`ginauth.UserVerifier` vs `grpcauth` 的具体 Verifier
+
+- **位置**：`internal/platform/middleware/ginauth/auth.go`（`UserVerifier` 接口）、`internal/platform/middleware/grpcauth/service_auth.go`（`ServiceIdentityResolver` + `NewJWTServiceResolver`）、六个服务的 `server.go`（各自 `jwt.NewVerifier`）。
+- **现状**：两侧是同一种 Go 惯用法（consumer-defined seam），只是深度不同——`ginauth` 的接缝在**凭据验证**（`Verify(ctx, raw) (MapClaims, error)`），`grpcauth` 的接缝在**调用方身份解析**（`ServiceIdentityResolver`），`*jwt.Verifier` 只出现在 JWT 专用工厂的签名里。`grpcauth` 的接缝更靠上，因此才敢在注释里写"将来可能是 mTLS SAN"。
+- **结论（2026-12-10）**：**不统一成同一个接口**。把 gRPC 侧改成吃 `Verify` 接口是倒退：会把"读 `authorization` metadata、必须是 JWT、取 `azp`"重新固化进中间件，丢掉换凭据类型的能力。要统一只能反向——把 `ginauth` 改成 `PrincipalResolver`（`authn.ParseClaims` 下沉到工厂），HTTP 侧才能换 cookie/mTLS。
+- **本次已做**：给 `NewJWTServiceResolver` 加了不导出的 `serviceTokenVerifier` 接口和 `resolver_test.go`，覆盖此前零覆盖的 `metadata → bearer → Verify → azp` 分支（缺 token、验签失败、无 `azp`、非 Bearer scheme）。这只补测试缝，不改变两侧接缝的层次。
+- **暂缓理由**：HTTP 侧目前只有一种凭据（用户 JWT），上游还有 APISIX OIDC；改成 `PrincipalResolver` 要动 6 个服务装配与现有测试，收益为零。`UserVerifier` 返回 `gjwt.MapClaims` 确实泄漏了 IdP wire 形状，但只此一处，等 HTTP 真要第二种凭据时再改。
+- **复评触发**：HTTP 侧要支持第二种凭据（cookie / mTLS / 外部 OIDC）；或 claim→`Principal` 的映射需要在服务间差异化。
+
+## D-20 每服务两个 `jwt.Verifier` 实例：JWKS 缓存与 key 材料重复
+
+- **位置**：`internal/platform/authn/jwt/verifier.go`（缓存内嵌在 `Verifier` 里：`keys` / `fetchedAt`）；`internal/dispatch|gateway|resource|telemetry/server.go`（同一进程分别构造 `Kind=user` 与 `Kind=service` 两个实例）。
+- **现状**：两个 Verifier 指向同一个 `jwks-url`，各自按 `jwks-refresh`（默认 15m）拉一次、各存一份 `kid → *rsa.PublicKey`。一个服务因此每 15m 多一次 HTTP GET、多一份 key 材料。功能无影响：aud 策略本来就该分开，`Kind` 只影响指标标签。
+- **结论**：**不做**"复用同一实例"的简化——`Config` 里 `Audience` 与 `AllowedAudiences` 互斥，合并会同时抹掉用户/服务 token 的 aud 边界与指标标签。若要做，正确形态是把 KeySet 缓存从 `Verifier` 中拆出成可共享对象（如 `jwks.Provider`），两个"策略 + 缓存引用"的 Verifier 共用它。
+- **暂缓理由（2026-12-10）**：成本是每 15m 一次 GET 与几 KB 内存，无拥塞风险；拆分要改 `jwt.NewVerifier` 签名、四个服务的装配，并重新设计共享缓存的并发语义（当前实例内 mutex 不够用），还要保证 key 轮换时两个实例读到的版本一致。
+- **复评触发**：JWKS 端点成为可观测瓶颈或被限流；副本数放大到缓存成本可感知；Casdoor 提高 key 轮换频率、需要集中刷新。

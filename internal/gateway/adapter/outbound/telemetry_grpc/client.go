@@ -14,6 +14,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/model"
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
+	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
@@ -57,7 +58,7 @@ func NewTelemetryGRPCClient(cfg Config) (*TelemetryGRPCClient, error) {
 	}
 	var interceptors []grpc.UnaryClientInterceptor
 	if cfg.TokenProvider != nil {
-		interceptors = append(interceptors, token.ServiceTokenUnaryClientInterceptor(cfg.TokenProvider))
+		interceptors = append(interceptors, grpcauth.ServiceTokenUnaryClientInterceptor(cfg.TokenProvider))
 	}
 	if cfg.Timeout > 0 {
 		interceptors = append(interceptors, resilience.UnaryClientTimeoutInterceptor(cfg.Timeout))

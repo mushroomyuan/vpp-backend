@@ -146,6 +146,15 @@ func createServer(
 		}
 		tokenSrc = src
 	}
+
+	// Outbound identity is mandatory under enforce: without service
+	// credentials the interceptor is never installed and east-west calls leave
+	// anonymously, failing at the callee as Unauthenticated.
+	if err := authn.ValidateOutboundForEnforce(cfg.Authn.Mode, cfg.Authn.ServiceEnabled); err != nil {
+		metricsCancel()
+		return nil, err
+	}
+
 	telemetryCfg.TokenProvider = tokenSrc
 	resourceCfg.TokenProvider = tokenSrc
 

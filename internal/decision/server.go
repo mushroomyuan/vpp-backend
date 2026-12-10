@@ -126,6 +126,14 @@ func createServer(appCfg *config.Config) (*decisionServer, error) {
 		tokenSrc = src
 	}
 
+	// Outbound identity is mandatory under enforce: without service
+	// credentials the interceptor is never installed and east-west calls leave
+	// anonymously, failing at the callee as Unauthenticated.
+	if err := authn.ValidateOutboundForEnforce(cfg.Authn.Mode, cfg.Authn.ServiceEnabled); err != nil {
+		metricsCancel()
+		return nil, err
+	}
+
 	pg := platformpostgres.NewPostgres(postgresConfig(cfg.Database))
 	if sqlDB, err := pg.SQLDb(); err != nil {
 		logrus.WithError(err).Warn("skipping DB metrics: could not obtain sql.DB")

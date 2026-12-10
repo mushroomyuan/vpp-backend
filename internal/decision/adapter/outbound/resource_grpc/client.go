@@ -14,6 +14,7 @@ import (
 	resourcepb "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/decision/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
+	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
 )
@@ -306,7 +307,7 @@ func precheckFromProto(reason resourcepb.ScopePrecheckFailureReason) port.Preche
 func dial(addr string, extra []grpc.DialOption, timeout time.Duration, breaker *gobreaker.CircuitBreaker[any], tokenProvider token.Provider) (*grpc.ClientConn, error) {
 	var interceptors []grpc.UnaryClientInterceptor
 	if tokenProvider != nil {
-		interceptors = append(interceptors, token.ServiceTokenUnaryClientInterceptor(tokenProvider))
+		interceptors = append(interceptors, grpcauth.ServiceTokenUnaryClientInterceptor(tokenProvider))
 	}
 	if timeout > 0 {
 		interceptors = append(interceptors, resilience.UnaryClientTimeoutInterceptor(timeout))

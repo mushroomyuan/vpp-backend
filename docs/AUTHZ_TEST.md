@@ -326,6 +326,7 @@ APISIX 的 gRPC 路由仍可做前置 OIDC，但服务侧不再做用户级 Casb
 | Dispatch HTTP PEP + 目录 | `internal/dispatch/adapter/inbound/http/{auth,catalog}.go` |
 | Gateway mappings PEP | `internal/gateway/adapter/inbound/http/{auth,catalog,authz_catalog,router}.go` |
 | Telemetry HTTP PEP + 目录 | `internal/telemetry/adapter/inbound/http/{auth,catalog,authz_catalog}.go` |
-| gRPC 服务 token 拦截器 | `internal/platform/middleware/grpcauth/service_auth.go` |
+| gRPC 入站服务 token 拦截器 | `internal/platform/middleware/grpcauth/service_auth.go` |
+| gRPC 出站服务 token 注入 + 装配期校验 | `internal/platform/middleware/grpcauth/client_token.go`、`internal/platform/authn/validate.go` |
 | 本地 PDP / Syncer | `internal/platform/authz/` |
 | 策略快照（运行时） | `./data/*-authz-snapshot.json` |

@@ -66,6 +66,21 @@ func ValidateResolved(r Resolved) error {
 	}
 }
 
+// ValidateOutboundForEnforce fails fast when a service that dials its peers
+// enforces authentication but has no outbound credentials: without
+// service.client-id/token-url no token can be obtained, the outbound
+// interceptor is never installed, and every east-west call leaves anonymously
+// only to die at the callee as Unauthenticated — with the cause several hops
+// away from the misconfiguration. Call it from the assembly of every service
+// that creates outbound gRPC clients; pure callees must not call it, they never
+// present an outbound identity.
+func ValidateOutboundForEnforce(m Mode, serviceEnabled bool) error {
+	if m == ModeEnforce && !serviceEnabled {
+		return fmt.Errorf("auth.mode=enforce requires auth.service.token-url and auth.service.client-id for outbound east-west calls")
+	}
+	return nil
+}
+
 // ValidateExternalForEnforce ensures the gateway's external ingest route is
 // not mounted anonymously when authentication is enforced.
 func ValidateExternalForEnforce(m Mode, enabled bool) error {

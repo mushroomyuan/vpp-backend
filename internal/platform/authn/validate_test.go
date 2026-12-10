@@ -150,3 +150,16 @@ func TestValidateDurations(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateOutboundForEnforce(t *testing.T) {
+	if err := ValidateOutboundForEnforce(ModeEnforce, true); err != nil {
+		t.Fatalf("enforce with outbound credentials: %v", err)
+	}
+	if err := ValidateOutboundForEnforce(ModeOff, false); err != nil {
+		t.Fatalf("off must not require outbound credentials: %v", err)
+	}
+	err := ValidateOutboundForEnforce(ModeEnforce, false)
+	if err == nil || !strings.Contains(err.Error(), "auth.service.token-url") {
+		t.Fatalf("enforce without outbound credentials err = %v", err)
+	}
+}
