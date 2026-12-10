@@ -1,6 +1,7 @@
 // Package token provides the outbound service-token source: a client_credentials
-// grant against Casdoor, cached with lazy refresh and singleflight dedup, plus
-// a gRPC client interceptor that injects the token.
+// grant against Casdoor, cached with lazy refresh and singleflight dedup. It is
+// transport-agnostic: the gRPC client interceptor that injects the token lives
+// in platform/middleware/grpcauth.
 package token
 
 import (
@@ -16,8 +17,14 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
+	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
 )
+
+// tokenFetchTimeout bounds a shared refresh even after every caller that
+// triggered it has gone away. It is intentionally independent of any single
+// caller's deadline; the default HTTP client uses the same 10s timeout.
+const tokenFetchTimeout = 10 * time.Second
 
 // Config configures a client_credentials service-token source.
 type Config struct {
@@ -28,7 +35,9 @@ type Config struct {
 	ClientID     string
 	ClientSecret string
 	// RefreshMargin is how far before expiry a token is proactively refreshed.
-	// Defaults to 30s.
+	// Defaults to 30s. If it covers the whole token lifetime it is clamped to
+	// half the lifetime at fetch time, so the cache cannot become permanently
+	// invalid.
 	RefreshMargin time.Duration
 	// HTTPClient overrides the default client.
 	HTTPClient *http.Client
@@ -53,11 +62,17 @@ type Source struct {
 
 	group   singleflight.Group
 	metrics *authn.Metrics
+
+	// now is a test seam; production always uses time.Now.
+	now func() time.Time
 }
 
 type cachedToken struct {
 	raw string
 	exp time.Time
+	// refreshAt is when the cached token should be refreshed proactively.
+	// It is exp - effective margin, where margin is clamped at fetch time.
+	refreshAt time.Time
 }
 
 // NewSource builds a Source from cfg. m may be nil to disable metrics.
@@ -75,7 +90,7 @@ func NewSource(cfg Config, m *authn.Metrics) (*Source, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return &Source{cfg: cfg, client: client, metrics: m}, nil
+	return &Source{cfg: cfg, client: client, metrics: m, now: time.Now}, nil
 }
 
 // Token returns a cached token when it is still well within its lifetime, and
@@ -87,21 +102,41 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 		return tok, nil
 	}
 
-	v, err, _ := s.group.Do("token", func() (interface{}, error) {
-		return s.fetch(ctx)
+	ch := s.group.DoChan("token", func() (interface{}, error) {
+		// Detach the shared refresh from the first caller's cancellation:
+		// otherwise one canceled request fails every waiter. Preserve context
+		// values (tracing) but replace the caller's deadline with our own.
+		fetchCtx, cancel := context.WithTimeout(
+			context.WithoutCancel(ctx),
+			tokenFetchTimeout,
+		)
+		defer cancel()
+		return s.fetch(fetchCtx)
 	})
-	if err != nil {
-		// Keep serving the stale token until hard expiry.
-		s.mu.Lock()
-		stale := s.cached
-		s.mu.Unlock()
-		if stale.raw != "" && time.Now().Before(stale.exp) {
-			s.observe(authn.TokenFetchStale)
-			return stale.raw, nil
+
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			// Keep serving the stale token until hard expiry.
+			s.mu.Lock()
+			stale := s.cached
+			s.mu.Unlock()
+			if stale.raw != "" && s.now().Before(stale.exp) {
+				s.observe(authn.TokenFetchStale)
+				return stale.raw, nil
+			}
+			return "", res.Err
 		}
-		return "", err
+		token, ok := res.Val.(string)
+		if !ok {
+			return "", fmt.Errorf("token: unexpected fetch result type %T", res.Val)
+		}
+		return token, nil
+	case <-ctx.Done():
+		// The caller gave up, but the shared fetch keeps running so other
+		// waiters and future callers can still use its result.
+		return "", ctx.Err()
 	}
-	return v.(string), nil
 }
 
 func (s *Source) validCached() (string, bool) {
@@ -110,7 +145,7 @@ func (s *Source) validCached() (string, bool) {
 	if s.cached.raw == "" {
 		return "", false
 	}
-	if time.Now().Add(s.cfg.RefreshMargin).Before(s.cached.exp) {
+	if s.now().Before(s.cached.refreshAt) {
 		return s.cached.raw, true
 	}
 	return "", false
@@ -159,18 +194,48 @@ func (s *Source) fetch(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("token: response missing access_token")
 	}
 
+	now := s.now()
 	exp, err := expiryOf(grant.AccessToken)
 	if err != nil {
 		if grant.ExpiresIn > 0 {
-			exp = time.Now().Add(time.Duration(grant.ExpiresIn) * time.Second)
+			exp = now.Add(time.Duration(grant.ExpiresIn) * time.Second)
 		} else {
 			s.observe(authn.TokenFetchFail)
 			return "", fmt.Errorf("token: cannot determine expiry: %w", err)
 		}
 	}
 
+	lifetime := exp.Sub(now)
+	margin := s.cfg.RefreshMargin
+	switch {
+	case lifetime <= 0:
+		// The endpoint returned an already-expired token. Keep returning it
+		// (downstream verification decides), but cache it as immediately stale
+		// instead of deriving a negative refresh margin.
+		logrus.WithFields(logrus.Fields{
+			"token_exp": exp,
+			"now":       now,
+		}).Warn("service token endpoint returned an already-expired token")
+		margin = 0
+	case margin >= lifetime:
+		// A margin covering the whole lifetime would make the cache
+		// permanently invalid and fetch on every call. Use half the lifetime
+		// so there is still a cache window, and surface the misconfiguration.
+		effective := lifetime / 2
+		logrus.WithFields(logrus.Fields{
+			"refresh_margin":   margin,
+			"token_lifetime":   lifetime,
+			"effective_margin": effective,
+		}).Warn("service token refresh margin >= token lifetime; clamping")
+		margin = effective
+	}
+
 	s.mu.Lock()
-	s.cached = cachedToken{raw: grant.AccessToken, exp: exp}
+	s.cached = cachedToken{
+		raw:       grant.AccessToken,
+		exp:       exp,
+		refreshAt: exp.Add(-margin),
+	}
 	s.mu.Unlock()
 	s.observe(authn.TokenFetchOK)
 	return grant.AccessToken, nil
