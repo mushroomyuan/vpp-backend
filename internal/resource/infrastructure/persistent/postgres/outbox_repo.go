@@ -24,6 +24,13 @@ func NewOutboxRepository(pg *Postgres) *OutboxRepository {
 	return &OutboxRepository{pg: pg}
 }
 
+// OutboxBacklog is the undelivered tail of the outbox.
+type OutboxBacklog struct {
+	Pending int64
+	// Oldest is nil when nothing is pending.
+	Oldest *time.Time
+}
+
 // InsertOutboxEventsTx appends outbox rows inside an existing transaction.
 // It is the write-side half of the transactional outbox: the row commits iff
 // the business change commits.
@@ -45,23 +52,23 @@ func (r *OutboxRepository) ClaimOutboxBatch(ctx context.Context, limit int) (res
 	now := time.Now()
 	staleBefore := now.Add(-outboxStaleClaimTimeout)
 	tx := r.pg.DB().WithContext(ctx).Raw(`
-		UPDATE resource_event_outbox
-		SET    status = 'publishing', claimed_at = ?, attempts = attempts + 1
-		WHERE  id IN (
-			SELECT id FROM resource_event_outbox
-			WHERE  (status = 'pending' AND next_attempt_at <= ?)
-			   OR  (status = 'publishing' AND claimed_at < ?)
-			ORDER BY created_at, id
-			LIMIT ?
-			FOR UPDATE SKIP LOCKED
-		)
-		RETURNING *
-	`, now, now, staleBefore, limit).Scan(&results)
+        UPDATE resource_event_outbox
+        SET    status = 'publishing', claimed_at = ?, attempts = attempts + 1
+        WHERE  id IN (
+            SELECT id FROM resource_event_outbox
+            WHERE  (status = 'pending' AND next_attempt_at <= ?)
+               OR  (status = 'publishing' AND claimed_at < ?)
+            ORDER BY created_at, id
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+        )
+        RETURNING *
+    `, now, now, staleBefore, limit).Scan(&results)
 	return results, tx.Error
 }
 
 // MarkOutboxPublished transitions rows to terminal 'published' after the relay
-// successfully wrote them to Kafka.
+// received broker acknowledgement for them.
 func (r *OutboxRepository) MarkOutboxPublished(ctx context.Context, ids []string) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "OutboxRepository.MarkOutboxPublished", len(ids))
 	defer func() { deferLog(nil, &err) }()
@@ -79,6 +86,22 @@ func (r *OutboxRepository) MarkOutboxPublished(ctx context.Context, ids []string
 		}).Error
 }
 
+// MarkOutboxDropped transitions one claimed row to the terminal 'dropped' state.
+// The row is not retried again; last_error keeps the reason for operators.
+func (r *OutboxRepository) MarkOutboxDropped(ctx context.Context, id, lastErr string) (err error) {
+	_, deferLog := logging.WhenDB(ctx, "OutboxRepository.MarkOutboxDropped", id)
+	defer func() { deferLog(nil, &err) }()
+	if len(lastErr) > 1024 {
+		lastErr = lastErr[:1024]
+	}
+	now := time.Now()
+	return r.pg.DB().WithContext(ctx).Exec(`
+        UPDATE resource_event_outbox
+        SET    status = 'dropped', dropped_at = ?, last_error = ?
+        WHERE  id = ? AND status = 'publishing'
+    `, now, lastErr, id).Error
+}
+
 // RescheduleOutboxEvent returns a failed row to 'pending' with a backoff delay.
 func (r *OutboxRepository) RescheduleOutboxEvent(ctx context.Context, id string, nextAttemptAt time.Time, lastErr string) (err error) {
 	_, deferLog := logging.WhenDB(ctx, "OutboxRepository.RescheduleOutboxEvent", id)
@@ -94,4 +117,24 @@ func (r *OutboxRepository) RescheduleOutboxEvent(ctx context.Context, id string,
 			"next_attempt_at": nextAttemptAt,
 			"last_error":      lastErr,
 		}).Error
+}
+
+// OutboxBacklog reports the pending backlog and the age of its oldest row. It
+// runs on the relay's stats ticker, not on every publish, and is covered by the
+// partial index idx_resource_event_outbox_pending_created.
+func (r *OutboxRepository) OutboxBacklog(ctx context.Context) (backlog OutboxBacklog, err error) {
+	_, deferLog := logging.WhenDB(ctx, "OutboxRepository.OutboxBacklog")
+	defer func() { deferLog(nil, &err) }()
+	var row struct {
+		Pending int64
+		Oldest  *time.Time
+	}
+	if err := r.pg.DB().WithContext(ctx).Raw(`
+        SELECT count(*) AS pending, min(created_at) AS oldest
+        FROM   resource_event_outbox
+        WHERE  status = 'pending'
+    `).Scan(&row).Error; err != nil {
+		return OutboxBacklog{}, err
+	}
+	return OutboxBacklog{Pending: row.Pending, Oldest: row.Oldest}, nil
 }

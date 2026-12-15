@@ -29,6 +29,7 @@ func toGRPCError(err error) error {
 		errors.Is(err, domain.ErrCUNotFound),
 		errors.Is(err, domain.ErrCUCapabilityNotFound),
 		errors.Is(err, domain.ErrPointNotFound),
+		errors.Is(err, domain.ErrNodeNotFound),
 		errors.Is(err, domain.ErrScopeNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, domain.ErrVersionConflict):

@@ -100,3 +100,6 @@ kafka:
   brokers:
     - 127.0.0.1:9092
   topic: vpp.soe.events
+  # Local convenience: let the broker create the SOE topic on first produce.
+  # Keep this false in production (KAFKA_ALLOW_AUTO_TOPIC_CREATION=false).
+  allow-auto-topic-creation: true

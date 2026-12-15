@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/segmentio/kafka-go"
+	segkafka "github.com/segmentio/kafka-go"
 	"github.com/sirupsen/logrus"
 
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain/model"
@@ -16,6 +16,7 @@ import (
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event"
 	dispEvent "github.com/mushroomyuan/vpp-backend/platform/event/dispatch"
 	"github.com/mushroomyuan/vpp-backend/platform/idgen"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 )
 
@@ -23,13 +24,16 @@ import (
 type Config struct {
 	Brokers []string
 	Topic   string // default: vpp.dispatch.events
+	// AllowAutoTopicCreation lets the broker create the topic on first produce.
+	// Off unless an environment opts in.
+	AllowAutoTopicCreation bool
 }
 
 // EventPublisher publishes task lifecycle events to Kafka.
 // When Brokers is empty, events are logged at Debug and dropped (no-op).
 type EventPublisher struct {
 	cfg    Config
-	writer *kafka.Writer
+	writer *segkafka.Writer
 }
 
 var _ port.TaskEventPublisher = (*EventPublisher)(nil)
@@ -38,25 +42,18 @@ func NewEventPublisher(cfg Config) *EventPublisher {
 	if cfg.Topic == "" {
 		cfg.Topic = dispEvent.TopicDispatchEvents
 	}
-	p := &EventPublisher{cfg: cfg}
-	if len(cfg.Brokers) == 0 {
-		logrus.Warn("kafka: no brokers configured — dispatch task events will be dropped")
-		return p
+	return &EventPublisher{
+		cfg: cfg,
+		// Async: task lifecycle events are best-effort observability, and the
+		// submit/cancel paths must not block on Kafka. Failures surface through
+		// the writer's ErrorLogger.
+		writer: platkafka.NewWriter(platkafka.Config{
+			Brokers:                cfg.Brokers,
+			Topic:                  cfg.Topic,
+			AllowAutoTopicCreation: cfg.AllowAutoTopicCreation,
+			LogPrefix:              "kafka-dispatch",
+		}, platkafka.WriterOptions{Sync: false}),
 	}
-	p.writer = &kafka.Writer{
-		Addr:                   kafka.TCP(cfg.Brokers...),
-		Topic:                  cfg.Topic,
-		Balancer:               &kafka.Hash{},
-		Async:                  true,
-		AllowAutoTopicCreation: true,
-		WriteTimeout:           5 * time.Second,
-		ReadTimeout:            5 * time.Second,
-		ErrorLogger: kafka.LoggerFunc(func(msg string, args ...interface{}) {
-			logrus.Errorf("[kafka-dispatch] "+msg, args...)
-		}),
-	}
-	logrus.Infof("kafka: dispatch event publisher connected to %v, topic=%s", cfg.Brokers, cfg.Topic)
-	return p
 }
 
 func (p *EventPublisher) PublishTaskStarted(ctx context.Context, task *model.DispatchTask) error {
@@ -118,7 +115,7 @@ func (p *EventPublisher) publish(ctx context.Context, eventType string, task *mo
 	}
 
 	key := fmt.Sprintf("%s:%s", task.TenantID, task.ID)
-	return p.writer.WriteMessages(ctx, kafka.Message{
+	return p.writer.WriteMessages(ctx, segkafka.Message{
 		Key:   []byte(key),
 		Value: msgBytes,
 	})

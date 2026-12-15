@@ -18,8 +18,21 @@ import (
 
 type fakeResource struct {
 	resourcepb.UnimplementedResourceServiceServer
-	pages map[int32][]*resourcepb.Point
-	last  *resourcepb.ListPointsRequest
+	pages       map[int32][]*resourcepb.Point
+	last        *resourcepb.ListPointsRequest
+	resources   map[string]*resourcepb.Resource
+	resourceErr map[string]error
+}
+
+func (f *fakeResource) GetResourceDetail(_ context.Context, req *resourcepb.GetResourceDetailRequest) (*resourcepb.Resource, error) {
+	if err := f.resourceErr[req.GetResourceID()]; err != nil {
+		return nil, err
+	}
+	res, ok := f.resources[req.GetResourceID()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "resource not found")
+	}
+	return res, nil
 }
 
 func (f *fakeResource) ListPoints(_ context.Context, req *resourcepb.ListPointsRequest) (*resourcepb.ListPointsResponse, error) {
@@ -107,5 +120,56 @@ func TestClient_ListCUBindings_RejectsMissingRevision(t *testing.T) {
 	defer done()
 	if _, err := client.ListCUBindings(context.Background(), "tenant", "cu-1"); err == nil {
 		t.Fatal("want revision error")
+	}
+}
+
+func TestClient_GetCUState(t *testing.T) {
+	t.Parallel()
+	srv := &fakeResource{
+		resources: map[string]*resourcepb.Resource{
+			"cu-active": {
+				ID: "cu-active", Type: "cu",
+				LifecycleStatus: resourcepb.ResourceLifecycleStatus_RESOURCE_LIFECYCLE_STATUS_ACTIVE,
+			},
+			"cu-disabled": {
+				ID: "cu-disabled", Type: "cu",
+				LifecycleStatus: resourcepb.ResourceLifecycleStatus_RESOURCE_LIFECYCLE_STATUS_DISABLED,
+			},
+		},
+		resourceErr: map[string]error{
+			"cu-unavailable": status.Error(codes.Unavailable, "resource down"),
+		},
+	}
+	client, done := dialFake(t, srv)
+	defer done()
+
+	active, err := client.GetCUState(context.Background(), "tenant", "cu-active")
+	if err != nil {
+		t.Fatalf("active: %v", err)
+	}
+	if !active.Exists || !active.Active {
+		t.Fatalf("active state = %+v", active)
+	}
+
+	disabled, err := client.GetCUState(context.Background(), "tenant", "cu-disabled")
+	if err != nil {
+		t.Fatalf("disabled: %v", err)
+	}
+	if !disabled.Exists || disabled.Active {
+		t.Fatalf("disabled state = %+v", disabled)
+	}
+
+	// A deleted CU is drift, not an error: the reconciler must be able to
+	// distinguish "gone" from "resource service is broken".
+	gone, err := client.GetCUState(context.Background(), "tenant", "cu-deleted")
+	if err != nil {
+		t.Fatalf("deleted: %v", err)
+	}
+	if gone.Exists {
+		t.Fatalf("deleted state = %+v", gone)
+	}
+
+	if _, err := client.GetCUState(context.Background(), "tenant", "cu-unavailable"); err == nil {
+		t.Fatal("transient errors must surface as errors so the reconciler skips")
 	}
 }

@@ -140,8 +140,9 @@ func createServer(
 	}
 
 	eventPublisher := kafkapub.NewEventPublisher(kafkapub.Config{
-		Brokers: cfg.Kafka.Brokers,
-		Topic:   cfg.Kafka.DispatchTopic,
+		Brokers:                cfg.Kafka.Brokers,
+		Topic:                  cfg.Kafka.DispatchTopic,
+		AllowAutoTopicCreation: cfg.Kafka.AllowAutoTopicCreation,
 	})
 
 	app := application.NewApplication(application.Dependencies{

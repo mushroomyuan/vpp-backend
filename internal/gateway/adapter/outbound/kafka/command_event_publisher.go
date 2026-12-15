@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/segmentio/kafka-go"
+	segkafka "github.com/segmentio/kafka-go"
 	"github.com/sirupsen/logrus"
 
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/port"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event"
 	gwEvent "github.com/mushroomyuan/vpp-backend/platform/event/gateway"
 	"github.com/mushroomyuan/vpp-backend/platform/idgen"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	plattelemetry "github.com/mushroomyuan/vpp-backend/platform/telemetry"
 )
 
@@ -21,13 +22,16 @@ import (
 type CommandEventPublisherConfig struct {
 	Brokers []string
 	Topic   string // default: vpp.command.events
+	// AllowAutoTopicCreation lets the broker create the topic on first produce.
+	// Off unless an environment opts in.
+	AllowAutoTopicCreation bool
 }
 
 // CommandEventPublisher publishes CommandCompleted events to Kafka.
 // When Brokers is empty, events are logged at Debug and dropped (no-op).
 type CommandEventPublisher struct {
 	cfg    CommandEventPublisherConfig
-	writer *kafka.Writer
+	writer *segkafka.Writer
 }
 
 var _ port.CommandEventPublisher = (*CommandEventPublisher)(nil)
@@ -36,25 +40,18 @@ func NewCommandEventPublisher(cfg CommandEventPublisherConfig) *CommandEventPubl
 	if cfg.Topic == "" {
 		cfg.Topic = gwEvent.TopicCommandEvents
 	}
-	p := &CommandEventPublisher{cfg: cfg}
-	if len(cfg.Brokers) == 0 {
-		logrus.Warn("kafka: no brokers configured — command events will be dropped")
-		return p
+	return &CommandEventPublisher{
+		cfg: cfg,
+		// Async: the command ack path must not block on Kafka latency. Failures
+		// surface through the writer's ErrorLogger, and the consumer side is
+		// guarded by resource-version fencing rather than by delivery.
+		writer: platkafka.NewWriter(platkafka.Config{
+			Brokers:                cfg.Brokers,
+			Topic:                  cfg.Topic,
+			AllowAutoTopicCreation: cfg.AllowAutoTopicCreation,
+			LogPrefix:              "kafka-gateway-command",
+		}, platkafka.WriterOptions{Sync: false}),
 	}
-	p.writer = &kafka.Writer{
-		Addr:                   kafka.TCP(cfg.Brokers...),
-		Topic:                  cfg.Topic,
-		Balancer:               &kafka.Hash{},
-		Async:                  true,
-		AllowAutoTopicCreation: true,
-		WriteTimeout:           5 * time.Second,
-		ReadTimeout:            5 * time.Second,
-		ErrorLogger: kafka.LoggerFunc(func(msg string, args ...interface{}) {
-			logrus.Errorf("[kafka-gateway-command] "+msg, args...)
-		}),
-	}
-	logrus.Infof("kafka: command event publisher connected to %v, topic=%s", cfg.Brokers, cfg.Topic)
-	return p
 }
 
 func (p *CommandEventPublisher) PublishCommandCompleted(
@@ -106,24 +103,13 @@ func (p *CommandEventPublisher) PublishCommandCompleted(
 		Key:       key,
 		EventType: gwEvent.TypeCommandCompleted,
 	})
-	writeErr := p.writer.WriteMessages(ctx, kafka.Message{
+	writeErr := p.writer.WriteMessages(ctx, segkafka.Message{
 		Key:     []byte(key),
 		Value:   msgBytes,
-		Headers: mapToKafkaHeaders(plattelemetry.InjectToMap(ctx)),
+		Headers: platkafka.MapToHeaders(plattelemetry.InjectToMap(ctx)),
 	})
 	plattelemetry.EndSpan(span, writeErr)
 	return writeErr
-}
-
-func mapToKafkaHeaders(c plattelemetry.MapCarrier) []kafka.Header {
-	if len(c) == 0 {
-		return nil
-	}
-	out := make([]kafka.Header, 0, len(c))
-	for k, v := range c {
-		out = append(out, kafka.Header{Key: k, Value: []byte(v)})
-	}
-	return out
 }
 
 // Close flushes buffered messages and closes the writer.

@@ -1,0 +1,60 @@
+# Resource-event delivery and derived-state convergence alerts.
+# Loaded by config/prometheus.yaml via rule_files.
+#
+# Two independent signals are intentionally separated:
+#   - app_outbox_* (resource)  : can events leave the service at all?
+#   - app_mapping_reconcile_* (gateway) : is the derived mapping state still
+#     converging even when events are lost?
+groups:
+  - name: vpp-event-consistency
+    rules:
+      - alert: ResourceOutboxBacklogGrowing
+        expr: app_outbox_pending_rows > 0 and app_outbox_oldest_pending_age_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Resource outbox backlog on {{ $labels.service }}"
+          description: >-
+            The oldest undelivered resource event is {{ $value }}s old. Writes are
+            still succeeding (outbox is transactional), so this is an event-plane
+            problem, not an availability problem. Check Kafka reachability and the
+            topic vpp.resource.events. See docs/EVENT_CONSISTENCY_RUNBOOK.md.
+
+      - alert: ResourceOutboxDroppingEvents
+        expr: increase(app_outbox_dropped_total[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Resource outbox dropped events on {{ $labels.service }}"
+          description: >-
+            At least one resource event could never be published (unmarshalable
+            payload or above the producer size limit) and was marked 'dropped'.
+            Inspect resource_event_outbox WHERE status='dropped' for last_error.
+            Downstream must be reconciled manually for those subjects.
+
+      - alert: MappingReconcileStalled
+        expr: time() - app_mapping_reconcile_last_success_timestamp_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mapping reconcile stalled on {{ $labels.service }}"
+          description: >-
+            No reconcile sweep has completed without skipped checks for 15m. Either
+            resource is unreachable, the gateway lacks the GetResourceDetail
+            allowlist, or the reconciler is misconfigured. Derived mapping state is
+            NOT converging while this fires. See docs/EVENT_CONSISTENCY_RUNBOOK.md.
+
+      - alert: MappingDriftRepaired
+        expr: increase(app_mapping_reconcile_drift_total[1h]) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "Mapping drift repaired on {{ $labels.service }}"
+          description: >-
+            The reconciler disabled {{ $value }} mapping(s) whose CU no longer exists
+            or is not active. This is the safety net working; it also means a
+            disable event was lost or delayed. Correlate with
+            ResourceOutboxBacklogGrowing / Kafka availability.

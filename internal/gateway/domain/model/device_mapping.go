@@ -30,8 +30,13 @@ type DeviceMapping struct {
 	ExternalID     string // device identifier assigned by the external system
 	CUCode         string // internal CU identifier understood by vpp-telemetry
 	Status         MappingStatus
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// ResourceVersion is the resource-side CU version this mapping was last
+	// reconciled with (0 = unknown). The Kafka consumer only applies a disable
+	// transition when the event carries a strictly newer version, which makes
+	// replays and out-of-order deliveries harmless.
+	ResourceVersion int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // NewDeviceMapping constructs a validated DeviceMapping with status=active.

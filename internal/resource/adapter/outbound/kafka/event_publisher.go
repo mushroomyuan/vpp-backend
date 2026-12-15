@@ -1,106 +1,195 @@
 // Package kafka provides a Kafka-backed implementation of
-// port.ResourceEventPublisher. It wraps a segmentio/kafka-go Writer and
-// gracefully degrades to a no-op when no brokers are configured, mirroring the
-// same pattern used by the telemetry service's SOE publisher.
+// port.ResourceEventPublisher. It wires platform/kafka's writer in synchronous,
+// acknowledged mode: Publish returns nil only after the broker has the batch,
+// which is what lets the transactional outbox mark a row 'published'
+// truthfully. When no brokers are configured the publisher reports
+// Enabled() == false and the OutboxRelay leaves rows pending instead of
+// pretending they were delivered.
 package kafka
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
-	"github.com/mushroomyuan/vpp-backend/platform/logging"
-	"github.com/segmentio/kafka-go"
-	"github.com/sirupsen/logrus"
+	segkafka "github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel/trace"
 
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event"
+	resEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
 	"github.com/mushroomyuan/vpp-backend/platform/idgen"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	plattelemetry "github.com/mushroomyuan/vpp-backend/platform/telemetry"
 	"github.com/mushroomyuan/vpp-backend/resource/domain/port"
+)
+
+// Producer tuning owned by this adapter. Client-level knobs — acknowledgement,
+// batch size, retry count, timeouts — live in platform/kafka, because they must
+// mean the same thing in every service.
+const (
+	// relayBatchTimeout keeps a partially filled per-partition batch from
+	// stalling the relay tick while still allowing one produce request per
+	// partition. It is owned here because it follows the relay's poll interval,
+	// not the Kafka client.
+	relayBatchTimeout = 50 * time.Millisecond
+	// envelopeOverhead covers the record key, headers, and protocol framing the
+	// writer adds on top of the JSON value.
+	envelopeOverhead = 256
+	// publishAttempts bounds kafka-go's internal retries before an error reaches
+	// the outbox, which then applies its own (capped, persistent) backoff.
+	publishAttempts = 3
 )
 
 // Config holds Kafka producer connection parameters for the resource event bus.
 type Config struct {
 	Brokers []string
 	Topic   string
+	// AllowAutoTopicCreation lets the broker create Topic on first produce.
+	// Off unless the environment says otherwise: a mistyped topic must fail
+	// loudly instead of silently creating one nobody consumes.
+	AllowAutoTopicCreation bool
+	// MaxMessageBytes overrides the largest single event this producer accepts.
+	// Zero means one batch minus framing headroom (about 1 MiB - 64 KiB). An
+	// event above this limit is a permanent failure and the relay marks it
+	// 'dropped'.
+	MaxMessageBytes int
 }
 
 // EventPublisher publishes resource lifecycle events to a Kafka topic.
 //
-// When Brokers is empty (e.g. Kafka not yet provisioned), the publisher
-// degrades gracefully: events are logged at Debug level and silently dropped.
-// Replace config.Brokers with real addresses to activate the real producer
-// without any other code change.
+// With no brokers configured (Enabled() == false) it is inert: nothing is
+// silently dropped, because the relay never claims a row it cannot deliver.
 type EventPublisher struct {
-	cfg    Config
-	writer *kafka.Writer // nil when Brokers is empty
+	cfg             Config
+	writer          *segkafka.Writer // nil when Brokers is empty
+	maxMessageBytes int
 }
 
-// NewEventPublisher constructs the publisher. If cfg.Brokers is empty a no-op
-// (log-only) publisher is returned; otherwise a real Kafka writer is created.
+// NewEventPublisher constructs the publisher. If cfg.Brokers is empty a disabled
+// publisher is returned; otherwise a synchronously written Kafka writer is
+// created (no connection is made until the first publish).
 func NewEventPublisher(cfg Config) *EventPublisher {
-	p := &EventPublisher{cfg: cfg}
-	if len(cfg.Brokers) == 0 {
-		logrus.Warn("kafka: no brokers configured — resource events will be dropped")
-		return p
+	clientCfg := platkafka.Config{
+		Brokers:                cfg.Brokers,
+		Topic:                  cfg.Topic,
+		AllowAutoTopicCreation: cfg.AllowAutoTopicCreation,
+		MaxMessageBytes:        cfg.MaxMessageBytes,
+		BatchTimeout:           relayBatchTimeout,
+		MaxAttempts:            publishAttempts,
+		LogPrefix:              "kafka-resource",
 	}
-
-	p.writer = &kafka.Writer{
-		Addr:  kafka.TCP(cfg.Brokers...),
-		Topic: cfg.Topic,
-		// Hash-partition by tenant:resource so that events for the same resource
-		// are always routed to the same partition and arrive in order.
-		Balancer: &kafka.Hash{},
-		// Async = true: WriteMessages queues the message and returns immediately.
-		// The background writer batches and flushes to Kafka. This prevents Kafka
-		// latency from blocking command handlers.
-		// Errors are surfaced via ErrorLogger; callers treat Publish as best-effort.
-		Async:                  true,
-		AllowAutoTopicCreation: true,
-		WriteTimeout:           5 * time.Second,
-		ReadTimeout:            5 * time.Second,
-		ErrorLogger: kafka.LoggerFunc(func(msg string, args ...interface{}) {
-			logrus.Errorf("[kafka-resource] "+msg, args...)
-		}),
+	return &EventPublisher{
+		cfg: cfg,
+		// Sync: the relay records a row as published only after an ack. An async
+		// write would buffer, return nil, and report a delivery that never
+		// happened.
+		writer:          platkafka.NewWriter(clientCfg, platkafka.WriterOptions{Sync: true}),
+		maxMessageBytes: clientCfg.EffectiveMaxMessageBytes(),
 	}
-	logrus.Infof("kafka: resource event publisher connected to %v, topic=%s", cfg.Brokers, cfg.Topic)
-	return p
 }
 
-// Publish serialises the event into an Envelope and writes it to Kafka.
-// When Kafka is not configured the event is logged at Debug level and dropped.
-// Async write errors are reported by the ErrorLogger on the kafka.Writer.
+// Enabled reports whether this publisher can actually deliver events.
+func (p *EventPublisher) Enabled() bool { return p.writer != nil }
+
+// Publish delivers a single event and returns nil only after broker
+// acknowledgement.
 func (p *EventPublisher) Publish(ctx context.Context, event port.ResourceEvent) error {
+	outcomes, err := p.PublishBatch(ctx, []port.ResourceEvent{event})
+	if err != nil {
+		return err
+	}
+	if len(outcomes) == 1 && outcomes[0] != nil {
+		return outcomes[0]
+	}
+	return nil
+}
+
+// PublishBatch serialises every event into an Envelope and writes them in one
+// produce request per partition, returning one outcome per event (aligned by
+// index). Events rejected locally (unmarshalable payload, oversize record) are
+// reported as permanent failures; a non-nil error means nothing was attempted
+// and every event must be retried.
+func (p *EventPublisher) PublishBatch(ctx context.Context, events []port.ResourceEvent) ([]error, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
 	if p.writer == nil {
-		logging.Debugf(ctx, logrus.Fields{
-			"component":   "ResourceEventPublisher",
-			"event_type":  event.EventType,
-			"tenant_id":   event.TenantID,
-			"resource_id": event.ResourceID,
-		}, "kafka not configured — resource event dropped")
-		return nil
+		return nil, port.ErrPublisherDisabled
 	}
 
-	eventID := idgen.Must()
+	outcomes := make([]error, len(events))
+	spans := make([]trace.Span, len(events))
+	msgs := make([]segkafka.Message, 0, len(events))
+	// eventIndex[i] is the event position of msgs[i], so per-message write
+	// results can be mapped back onto the caller's slice.
+	eventIndex := make([]int, 0, len(events))
+
+	for i, event := range events {
+		msg, span, err := p.encode(ctx, event)
+		if err != nil {
+			// Encoding only fails for data problems, which retrying cannot fix.
+			outcomes[i] = port.Permanent(err)
+			continue
+		}
+		spans[i] = span
+		msgs = append(msgs, msg)
+		eventIndex = append(eventIndex, i)
+	}
+
+	if len(msgs) == 0 {
+		return outcomes, nil
+	}
+
+	writeErr := p.writer.WriteMessages(ctx, msgs...)
+	perMessage, fatal := classifyWriteResult(writeErr, msgs)
+
+	for pos, eventPos := range eventIndex {
+		outcome := fatal
+		if fatal == nil {
+			if perMessage != nil {
+				outcome = perMessage[pos]
+			}
+		}
+		outcomes[eventPos] = outcome
+		plattelemetry.EndSpan(spans[eventPos], outcome)
+	}
+
+	if fatal != nil {
+		// Nothing was acknowledged: report the batch as not attempted so the
+		// relay retries every event instead of marking any of them published.
+		return nil, fatal
+	}
+	return outcomes, nil
+}
+
+// encode builds the Kafka message and producer span for one event.
+func (p *EventPublisher) encode(ctx context.Context, event port.ResourceEvent) (segkafka.Message, trace.Span, error) {
+	if err := event.Validate(); err != nil {
+		return segkafka.Message{}, nil, err
+	}
 
 	payloadBytes, err := json.Marshal(event.Payload)
 	if err != nil {
-		return fmt.Errorf("marshal resource event payload: %w", err)
+		return segkafka.Message{}, nil, fmt.Errorf("marshal %s payload: %w", event.EventType, err)
 	}
 
 	envelope := platEvent.Envelope[json.RawMessage]{
-		EventID:    eventID,
-		EventType:  event.EventType,
-		Version:    "v1",
-		TenantID:   event.TenantID,
-		OccurredAt: time.Now(),
-		Payload:    json.RawMessage(payloadBytes),
+		EventID:   idgen.Must(),
+		EventType: event.EventType,
+		// The payload schema version comes from the shared contract; a literal
+		// here would silently drift when the contract is bumped.
+		Version:        resEvent.VersionV1,
+		TenantID:       event.TenantID,
+		OccurredAt:     time.Now(),
+		Payload:        json.RawMessage(payloadBytes),
+		SubjectVersion: event.Version,
 	}
-
 	msgBytes, err := json.Marshal(envelope)
 	if err != nil {
-		return fmt.Errorf("marshal resource event envelope: %w", err)
+		return segkafka.Message{}, nil, fmt.Errorf("marshal %s envelope: %w", event.EventType, err)
 	}
 
 	// Partition key: "tenantID:resourceID" ensures ordering per resource.
@@ -109,29 +198,69 @@ func (p *EventPublisher) Publish(ctx context.Context, event port.ResourceEvent) 
 		key = fmt.Sprintf("%s:%s", event.TenantID, event.ResourceID)
 	}
 
-	ctx, span := plattelemetry.StartKafkaProducer(ctx, plattelemetry.KafkaPublishInfo{
+	spanCtx, span := plattelemetry.StartKafkaProducer(ctx, plattelemetry.KafkaPublishInfo{
 		Topic:     p.cfg.Topic,
 		Key:       key,
 		EventType: event.EventType,
 	})
-	writeErr := p.writer.WriteMessages(ctx, kafka.Message{
-		Key:     []byte(key),
-		Value:   msgBytes,
-		Headers: mapToKafkaHeaders(plattelemetry.InjectToMap(ctx)),
-	})
-	plattelemetry.EndSpan(span, writeErr)
-	return writeErr
+	headers := platkafka.MapToHeaders(plattelemetry.InjectToMap(spanCtx))
+
+	if size := len(msgBytes) + len(key) + headersSize(headers) + envelopeOverhead; size > p.maxMessageBytes {
+		err := fmt.Errorf("%s event is %d bytes, above the %d-byte producer limit", event.EventType, size, p.maxMessageBytes)
+		plattelemetry.EndSpan(span, err)
+		return segkafka.Message{}, nil, err
+	}
+
+	return segkafka.Message{Key: []byte(key), Value: msgBytes, Headers: headers}, span, nil
 }
 
-func mapToKafkaHeaders(c plattelemetry.MapCarrier) []kafka.Header {
-	if len(c) == 0 {
-		return nil
+// classifyWriteResult splits a kafka-go write error into per-message outcomes.
+// writeErrors is returned when the batch was attempted and individual messages
+// failed; fatal is returned when nothing was written and every event must be
+// retried.
+func classifyWriteResult(err error, msgs []segkafka.Message) (perMessage []error, fatal error) {
+	if err == nil {
+		return nil, nil
 	}
-	out := make([]kafka.Header, 0, len(c))
-	for k, v := range c {
-		out = append(out, kafka.Header{Key: k, Value: []byte(v)})
+	var writeErrors segkafka.WriteErrors
+	if errors.As(err, &writeErrors) {
+		outcomes := make([]error, len(msgs))
+		for i := range outcomes {
+			if i < len(writeErrors) && writeErrors[i] != nil {
+				outcomes[i] = classifyMessageError(writeErrors[i])
+			}
+		}
+		return outcomes, nil
 	}
-	return out
+	var tooLarge segkafka.MessageTooLargeError
+	if errors.As(err, &tooLarge) {
+		outcomes := make([]error, len(msgs))
+		for i := range msgs {
+			if bytes.Equal(msgs[i].Value, tooLarge.Message.Value) {
+				outcomes[i] = port.Permanent(tooLarge)
+				continue
+			}
+			outcomes[i] = fmt.Errorf("batch aborted by an oversized event: %w", err)
+		}
+		return outcomes, nil
+	}
+	return nil, err
+}
+
+// classifyMessageError marks failures that retrying can never fix as permanent.
+func classifyMessageError(err error) error {
+	if errors.Is(err, segkafka.MessageSizeTooLarge) {
+		return port.Permanent(err)
+	}
+	return err
+}
+
+func headersSize(headers []segkafka.Header) int {
+	size := 0
+	for _, h := range headers {
+		size += len(h.Key) + len(h.Value) + 16
+	}
+	return size
 }
 
 // Close flushes any buffered messages and closes the underlying Kafka writer.

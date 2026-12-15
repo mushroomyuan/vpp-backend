@@ -38,6 +38,10 @@ type Config struct {
 type KafkaConfig struct {
 	Brokers []string
 	Topic   string
+	// AllowAutoTopicCreation lets the broker create the topic on first produce.
+	AllowAutoTopicCreation bool
+	// MaxMessageBytes caps one event; zero keeps the shared default.
+	MaxMessageBytes int
 }
 
 func CreateFromOptions(opts *options.Options) *Config {
@@ -61,8 +65,10 @@ func CreateFromOptions(opts *options.Options) *Config {
 			BatchSize:    opts.Resource.OutboxBatchSize,
 		},
 		Kafka: KafkaConfig{
-			Brokers: opts.Kafka.Brokers,
-			Topic:   opts.Kafka.Topic,
+			Brokers:                opts.Kafka.Brokers,
+			Topic:                  opts.Kafka.Topic,
+			AllowAutoTopicCreation: opts.Kafka.AllowAutoTopicCreation,
+			MaxMessageBytes:        opts.Kafka.MaxMessageBytes,
 		},
 		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{

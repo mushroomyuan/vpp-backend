@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS device_mappings (
     external_id     VARCHAR(128) NOT NULL,
     cu_code         VARCHAR(128) NOT NULL,
     status          VARCHAR(16)  NOT NULL DEFAULT 'active',
+    resource_version BIGINT      NOT NULL DEFAULT 0,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     UNIQUE (tenant_id, external_system, external_id)

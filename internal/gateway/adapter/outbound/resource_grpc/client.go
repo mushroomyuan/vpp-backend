@@ -9,9 +9,12 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/sony/gobreaker/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	resourcepb "github.com/mushroomyuan/vpp-backend/api/resource/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/binding"
+	"github.com/mushroomyuan/vpp-backend/gateway/domain/port"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	"github.com/mushroomyuan/vpp-backend/platform/resilience"
@@ -40,7 +43,10 @@ type Client struct {
 	conn   *grpc.ClientConn
 }
 
-var _ binding.Catalog = (*Client)(nil)
+var (
+	_ binding.Catalog    = (*Client)(nil)
+	_ port.CUStateReader = (*Client)(nil)
+)
 
 // NewClient dials resource. The caller must Close on shutdown.
 func NewClient(cfg Config) (*Client, error) {
@@ -61,6 +67,33 @@ func (c *Client) Close() error {
 		return nil
 	}
 	return c.conn.Close()
+}
+
+// GetCUState reads the authoritative lifecycle state of one CU through
+// ResourceService.GetResourceDetail.
+//
+// A NotFound response is reported as Exists=false with a nil error: a deleted CU
+// is exactly the drift the reconciler repairs, and conflating it with a
+// transport failure would either leak a disabled mapping forever or disable
+// mappings on a resource-service hiccup.
+func (c *Client) GetCUState(ctx context.Context, tenantID, cuID string) (port.CUState, error) {
+	if tenantID == "" || cuID == "" {
+		return port.CUState{}, fmt.Errorf("resource_grpc: tenant and cu are required")
+	}
+	resp, err := c.client.GetResourceDetail(ctx, &resourcepb.GetResourceDetailRequest{
+		TenantID:   tenantID,
+		ResourceID: cuID,
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return port.CUState{}, nil
+		}
+		return port.CUState{}, fmt.Errorf("resource_grpc: get resource detail %s: %w", cuID, err)
+	}
+	return port.CUState{
+		Exists: true,
+		Active: resp.GetLifecycleStatus() == resourcepb.ResourceLifecycleStatus_RESOURCE_LIFECYCLE_STATUS_ACTIVE,
+	}, nil
 }
 
 // ListCUBindings pages ListPoints for one CU. Disabled points are included.

@@ -247,8 +247,9 @@ func (c *LifecycleConsumer) handleResourceDeleted(
 	}
 
 	_, err := c.handler.Handle(ctx, command.DisableMappingByCUCode{
-		TenantID: tenantID,
-		CUCode:   payload.ResourceID,
+		TenantID:        tenantID,
+		CUCode:          payload.ResourceID,
+		ResourceVersion: env.SubjectVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("disable mapping on resource.deleted (resource_id=%s): %w", payload.ResourceID, err)
@@ -283,8 +284,9 @@ func (c *LifecycleConsumer) handleLifecycleChanged(
 	c.invalidateCU(tenantID, payload.ResourceID)
 
 	_, err := c.handler.Handle(ctx, command.DisableMappingByCUCode{
-		TenantID: tenantID,
-		CUCode:   payload.ResourceID,
+		TenantID:        tenantID,
+		CUCode:          payload.ResourceID,
+		ResourceVersion: env.SubjectVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("disable mapping on lifecycle.changed (resource_id=%s, status=%s): %w",

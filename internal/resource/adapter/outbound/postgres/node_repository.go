@@ -219,16 +219,20 @@ func (r *NodeRepositoryPostgres) UpdateDisplayName(ctx context.Context, tenantID
 	if newName == "" {
 		return errors.New("display name cannot be empty")
 	}
-	outboxRows, err := resourceEventsToOutboxModels(events)
-	if err != nil {
-		return err
-	}
-	err = r.repo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.repo.UpdateNodeFieldsTx(ctx, tx, tenantID, id, map[string]any{
+	err := r.repo.RunInTx(func(tx *gorm.DB) error {
+		version, err := r.repo.UpdateNodeFieldsVersionTx(ctx, tx, tenantID, id, map[string]any{
 			"display_name": newName,
 			"version":      gorm.Expr("version + 1"),
 			"updated_at":   gorm.Expr("NOW()"),
-		}); err != nil {
+		})
+		if err != nil {
+			return err
+		}
+		// Stamp after the update so the event carries the version the change
+		// produced, then marshal: the stored payload is built with it.
+		stampEventVersion(events, id, version)
+		outboxRows, err := resourceEventsToOutboxModels(events)
+		if err != nil {
 			return err
 		}
 		return postgres.InsertOutboxEventsTx(ctx, tx, outboxRows)
@@ -240,16 +244,18 @@ func (r *NodeRepositoryPostgres) UpdateDisplayName(ctx context.Context, tenantID
 }
 
 func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id string, status model.NodeLifecycleStatus, disablePointIDs []string, events ...port.ResourceEvent) error {
-	outboxRows, err := resourceEventsToOutboxModels(events)
-	if err != nil {
-		return err
-	}
-	err = r.repo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.repo.UpdateNodeFieldsTx(ctx, tx, tenantID, id, map[string]any{
+	err := r.repo.RunInTx(func(tx *gorm.DB) error {
+		version, err := r.repo.UpdateNodeFieldsVersionTx(ctx, tx, tenantID, id, map[string]any{
 			"lifecycle_status": string(status),
 			"version":          gorm.Expr("version + 1"),
 			"updated_at":       gorm.Expr("NOW()"),
-		}); err != nil {
+		})
+		if err != nil {
+			return err
+		}
+		stampEventVersion(events, id, version)
+		outboxRows, err := resourceEventsToOutboxModels(events)
+		if err != nil {
 			return err
 		}
 		if err := r.pointRepo.DisablePointsByIDsTx(ctx, tx, tenantID, disablePointIDs); err != nil {
@@ -264,12 +270,14 @@ func (r *NodeRepositoryPostgres) UpdateStatus(ctx context.Context, tenantID, id 
 }
 
 func (r *NodeRepositoryPostgres) SoftDelete(ctx context.Context, tenantID, id string, cascadePointIDs []string, events ...port.ResourceEvent) error {
-	outboxRows, err := resourceEventsToOutboxModels(events)
-	if err != nil {
-		return err
-	}
-	err = r.repo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.repo.SoftDeleteNodeTx(ctx, tx, tenantID, id); err != nil {
+	err := r.repo.RunInTx(func(tx *gorm.DB) error {
+		version, err := r.repo.SoftDeleteNodeTx(ctx, tx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		stampEventVersion(events, id, version)
+		outboxRows, err := resourceEventsToOutboxModels(events)
+		if err != nil {
 			return err
 		}
 		if err := r.pointRepo.SoftDeletePointsByIDsTx(ctx, tx, tenantID, cascadePointIDs); err != nil {
@@ -292,12 +300,14 @@ func (r *NodeRepositoryPostgres) SoftDeleteSubtree(ctx context.Context, tenantID
 	if basePath == "" {
 		basePath = root.ID
 	}
-	outboxRows, err := resourceEventsToOutboxModels(events)
-	if err != nil {
-		return err
-	}
 	return r.repo.RunInTx(func(tx *gorm.DB) error {
-		if err := r.repo.SoftDeleteSubtreeTx(ctx, tx, tenantID, rootID, basePath); err != nil {
+		version, err := r.repo.SoftDeleteSubtreeTx(ctx, tx, tenantID, rootID, basePath)
+		if err != nil {
+			return err
+		}
+		stampEventVersion(events, rootID, version)
+		outboxRows, err := resourceEventsToOutboxModels(events)
+		if err != nil {
 			return err
 		}
 		if err := r.pointRepo.SoftDeletePointsByIDsTx(ctx, tx, tenantID, cascadePointIDs); err != nil {

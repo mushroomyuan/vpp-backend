@@ -19,6 +19,7 @@ import (
 	grpcpkg "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/grpc"
 	httpgateway "github.com/mushroomyuan/vpp-backend/resource/adapter/inbound/http"
 	kafka "github.com/mushroomyuan/vpp-backend/resource/adapter/outbound/kafka"
+	outboxmetrics "github.com/mushroomyuan/vpp-backend/resource/adapter/outbound/metrics"
 	adapter "github.com/mushroomyuan/vpp-backend/resource/adapter/outbound/postgres"
 	"github.com/mushroomyuan/vpp-backend/resource/application"
 	"github.com/mushroomyuan/vpp-backend/resource/config"
@@ -150,10 +151,19 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 	nodeRepo := adapter.NewNodeRepositoryPostgres(nodeInfra, pointInfra)
 	outboxRepo := adapter.NewOutboxRepositoryPostgres(outboxInfra)
 
-	// ── event publisher (Kafka; no-op when brokers empty) ─────────────────────
+	// ── outbox relay metrics (backlog is the signal that events are stuck) ────
+	outboxMetrics := outboxmetrics.New(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(outboxMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register outbox metrics: %w", err)
+	}
+
+	// ── event publisher (Kafka; disabled when brokers are empty) ──────────────
 	eventPublisher := kafka.NewEventPublisher(kafka.Config{
-		Brokers: cfg.Kafka.Brokers,
-		Topic:   cfg.Kafka.Topic,
+		Brokers:                cfg.Kafka.Brokers,
+		Topic:                  cfg.Kafka.Topic,
+		AllowAutoTopicCreation: cfg.Kafka.AllowAutoTopicCreation,
+		MaxMessageBytes:        cfg.Kafka.MaxMessageBytes,
 	})
 
 	// ── application layer (all CQRS handlers + background workers) ────────────
@@ -169,6 +179,7 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*resour
 		OutboxRelayConfig: cfg.OutboxRelayConfig,
 		EventPublisher:    eventPublisher,
 		OutboxRepo:        outboxRepo,
+		OutboxMetrics:     outboxMetrics,
 	})
 
 	// ── gRPC service implementation ───────────────────────────────────────────

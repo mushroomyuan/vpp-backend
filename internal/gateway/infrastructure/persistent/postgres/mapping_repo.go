@@ -63,6 +63,29 @@ func (r *MappingRepository) DisableMapping(ctx context.Context, tenantID, id str
 	return nil
 }
 
+// DisableMappingIfOlder disables a mapping only when version is newer than the
+// row's recorded resource_version, and records the applied version. Returns
+// applied=false when the event was stale; that is not an error.
+func (r *MappingRepository) DisableMappingIfOlder(
+	ctx context.Context,
+	tenantID, id string,
+	version int64,
+) (applied bool, err error) {
+	_, deferLog := logging.WhenDB(ctx, "MappingRepository.DisableMappingIfOlder", id)
+	defer func() { deferLog(applied, &err) }()
+	result := r.pg.DB().WithContext(ctx).
+		Model(&DeviceMappingModel{}).
+		Where("id = ? AND tenant_id = ? AND resource_version < ?", id, tenantID, version).
+		Updates(map[string]any{
+			"status":           "disabled",
+			"resource_version": version,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected > 0, nil
+}
+
 // FindByExternalID returns the row matching (tenantID, externalSystem, externalID).
 // Returns gorm.ErrRecordNotFound when no match is found.
 // The caller is responsible for checking the returned Status field.
@@ -100,6 +123,20 @@ func (r *MappingRepository) FindByCUCode(
 		return nil, err
 	}
 	return &m, nil
+}
+
+// ListActiveTenants returns the distinct tenant IDs that still have at least
+// one active mapping, ordered for deterministic sweeps.
+func (r *MappingRepository) ListActiveTenants(ctx context.Context) (tenants []string, err error) {
+	_, deferLog := logging.WhenDB(ctx, "MappingRepository.ListActiveTenants")
+	defer func() { deferLog(tenants, &err) }()
+	err = r.pg.DB().WithContext(ctx).
+		Model(&DeviceMappingModel{}).
+		Where("status = ?", "active").
+		Distinct().
+		Order("tenant_id").
+		Pluck("tenant_id", &tenants).Error
+	return tenants, err
 }
 
 // ListByTenantID returns all mapping rows for a tenant, regardless of status.

@@ -7,6 +7,7 @@ global:
 
 rule_files:
   - /etc/prometheus/prometheus-authz-alerts.yaml
+  - /etc/prometheus/prometheus-event-alerts.yaml
 
 scrape_configs:
   - job_name: vpp-resource

@@ -50,6 +50,8 @@ type KafkaConfig struct {
 	CommandTopic  string
 	DispatchTopic string
 	GroupID       string
+	// AllowAutoTopicCreation applies to the task-event producer.
+	AllowAutoTopicCreation bool
 }
 
 // RateLimitConfig holds ready-to-use limiters resolved from
@@ -85,10 +87,11 @@ func CreateFromOptions(opts *options.Options) *Config {
 		DefaultCommandTimeout: opts.Dispatch.DefaultCommandTimeout,
 		DefaultMaxRetries:     opts.Dispatch.DefaultMaxRetries,
 		Kafka: KafkaConfig{
-			Brokers:       opts.Kafka.Brokers,
-			CommandTopic:  opts.Kafka.CommandTopic,
-			DispatchTopic: opts.Kafka.DispatchTopic,
-			GroupID:       opts.Kafka.GroupID,
+			Brokers:                opts.Kafka.Brokers,
+			CommandTopic:           opts.Kafka.CommandTopic,
+			DispatchTopic:          opts.Kafka.DispatchTopic,
+			GroupID:                opts.Kafka.GroupID,
+			AllowAutoTopicCreation: opts.Kafka.AllowAutoTopicCreation,
 		},
 		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{

@@ -7,6 +7,7 @@ import (
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	resEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
 )
 
 // Options holds all configurable parameters for the resource service.
@@ -84,6 +85,18 @@ type DatabaseOptions struct {
 type KafkaOptions struct {
 	Brokers []string `mapstructure:"brokers"`
 	Topic   string   `mapstructure:"topic"`
+
+	// AllowAutoTopicCreation lets the broker create the topic on first produce.
+	// It stays false unless an environment opts in, so a mistyped topic name
+	// fails loudly instead of silently creating a topic nobody consumes.
+	AllowAutoTopicCreation bool `mapstructure:"allow-auto-topic-creation"`
+
+	// MaxMessageBytes is the largest single event the producer accepts. Zero
+	// means one batch minus framing headroom (~1 MiB - 64 KiB). An event above
+	// this limit is a permanent failure: the relay marks it "dropped" and it
+	// must be replayed by hand, so keep it no larger than the broker
+	// message.max.bytes.
+	MaxMessageBytes int `mapstructure:"max-message-bytes"`
 }
 
 func NewOptions() *Options {
@@ -110,7 +123,7 @@ func NewOptions() *Options {
 			ConnMaxIdleTimeSeconds: 300,
 		},
 		Kafka: KafkaOptions{
-			Topic: "vpp.resource.events",
+			Topic: resEvent.TopicResourceEvents,
 		},
 	}
 }
@@ -155,6 +168,16 @@ func (o *Options) Validate() []error {
 	}
 	if err := o.Resource.Auth.Authz.ValidatePolicy(); err != nil {
 		errs = append(errs, err)
+	}
+	if o.Kafka.MaxMessageBytes < 0 {
+		errs = append(errs, fmt.Errorf("kafka.max-message-bytes must not be negative (got %d)", o.Kafka.MaxMessageBytes))
+	}
+	// Events are the integration contract with downstream consumers (gateway
+	// lifecycle sync). Outside dev|local|test|ci an unconfigured broker would leave
+	// every event pending forever, so refuse to start instead of running a service
+	// that silently accumulates an undeliverable outbox.
+	if len(o.Kafka.Brokers) == 0 && !authn.IsInsecureEnv(os.Getenv("APP_ENV")) {
+		errs = append(errs, fmt.Errorf("kafka.brokers must not be empty outside dev|local|test|ci (APP_ENV=%q)", os.Getenv("APP_ENV")))
 	}
 	return errs
 }

@@ -24,6 +24,12 @@ type DisableMappingByCUCode struct {
 	TenantID string
 	// CUCode equals the resource CU UUID (system convention: CUCode = Resource CU ID).
 	CUCode string
+	// ResourceVersion is the subject version carried by the event. When it is
+	// positive the disable is applied only if it is newer than the version the
+	// mapping already recorded, so replayed or reordered events are no-ops.
+	// 0 means unknown (event predates versioned events) and disables
+	// unconditionally.
+	ResourceVersion int64
 }
 
 type DisableMappingByCUCodeHandler = decorator.CommandHandler[DisableMappingByCUCode, struct{}]
@@ -60,6 +66,13 @@ func (h disableMappingByCUCodeHandler) Handle(ctx context.Context, cmd DisableMa
 			return struct{}{}, nil
 		}
 		return struct{}{}, fmt.Errorf("lookup mapping by cu_code: %w", err)
+	}
+
+	if cmd.ResourceVersion > 0 {
+		if err := h.repo.DisableIfOlder(ctx, tenantID, mapping.ID, cmd.ResourceVersion); err != nil {
+			return struct{}{}, fmt.Errorf("disable mapping %s (version %d): %w", mapping.ID, cmd.ResourceVersion, err)
+		}
+		return struct{}{}, nil
 	}
 
 	if err := h.repo.Disable(ctx, tenantID, mapping.ID); err != nil {

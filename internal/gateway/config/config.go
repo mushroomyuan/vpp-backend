@@ -22,6 +22,8 @@ type Config struct {
 	Kafka              KafkaConfig
 	BindingCacheTTL    time.Duration
 	BindingCacheMaxAge time.Duration
+	// MappingReconcile converges DeviceMapping state with the resource catalog.
+	MappingReconcile MappingReconcileConfig
 
 	// Authn wires service-side JWT verification + east-west service tokens;
 	// resolved from the shared options shape by authn.Resolve.
@@ -29,6 +31,13 @@ type Config struct {
 	// Authz wires platform/authz; resolved from the shared options
 	// shape by authz.Resolve.
 	Authz authz.Resolved
+}
+
+// MappingReconcileConfig configures the periodic mapping reconciler.
+type MappingReconcileConfig struct {
+	Interval  time.Duration
+	BatchSize int
+	DryRun    bool
 }
 
 // KafkaConfig holds connection parameters for the resource event consumer
@@ -39,6 +48,8 @@ type KafkaConfig struct {
 	Topic        string // resource lifecycle consume
 	GroupID      string
 	CommandTopic string // command completed produce
+	// AllowAutoTopicCreation applies to the command-event producer.
+	AllowAutoTopicCreation bool
 }
 
 func CreateFromOptions(opts *options.Options) *Config {
@@ -59,14 +70,20 @@ func CreateFromOptions(opts *options.Options) *Config {
 		ServiceName:       opts.Gateway.ServiceName,
 		ConsulAddr:        opts.Gateway.ConsulAddr,
 		Kafka: KafkaConfig{
-			Brokers:      opts.Kafka.Brokers,
-			Topic:        opts.Kafka.Topic,
-			GroupID:      opts.Kafka.GroupID,
-			CommandTopic: opts.Kafka.CommandTopic,
+			Brokers:                opts.Kafka.Brokers,
+			Topic:                  opts.Kafka.Topic,
+			GroupID:                opts.Kafka.GroupID,
+			CommandTopic:           opts.Kafka.CommandTopic,
+			AllowAutoTopicCreation: opts.Kafka.AllowAutoTopicCreation,
 		},
 		BindingCacheTTL:    opts.BindingCache.TTL,
 		BindingCacheMaxAge: opts.BindingCache.MaxAge,
-		Authn:              authnResolved,
+		MappingReconcile: MappingReconcileConfig{
+			Interval:  opts.MappingReconcile.Interval,
+			BatchSize: opts.MappingReconcile.BatchSize,
+			DryRun:    opts.MappingReconcile.DryRun,
+		},
+		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{
 			AuthEnabled:         authnResolved.Enabled(),
 			DefaultHealthyAfter: 5 * time.Minute,

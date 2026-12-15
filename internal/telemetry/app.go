@@ -106,8 +106,9 @@ func redisConfigFromOptions(o options.RedisOptions) platformredis.Config {
 
 func kafkaConfigFromOptions(o options.KafkaOptions) kafka.Config {
 	return kafka.Config{
-		Brokers: o.Brokers,
-		Topic:   o.Topic,
+		Brokers:                o.Brokers,
+		Topic:                  o.Topic,
+		AllowAutoTopicCreation: o.AllowAutoTopicCreation,
 	}
 }
 

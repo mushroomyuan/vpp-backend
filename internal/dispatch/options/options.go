@@ -7,6 +7,8 @@ import (
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	dispEvent "github.com/mushroomyuan/vpp-backend/platform/event/dispatch"
+	gwEvent "github.com/mushroomyuan/vpp-backend/platform/event/gateway"
 )
 
 // Options holds all configurable parameters for the dispatch service.
@@ -124,6 +126,10 @@ type KafkaOptions struct {
 	CommandTopic  string   `mapstructure:"command-topic"`
 	DispatchTopic string   `mapstructure:"dispatch-topic"`
 	GroupID       string   `mapstructure:"group-id"`
+
+	// AllowAutoTopicCreation lets the broker create the dispatch topic on first
+	// produce. Off unless an environment opts in.
+	AllowAutoTopicCreation bool `mapstructure:"allow-auto-topic-creation"`
 }
 
 func NewOptions() *Options {
@@ -158,8 +164,8 @@ func NewOptions() *Options {
 			Timeout:  5 * time.Second,
 		},
 		Kafka: KafkaOptions{
-			CommandTopic:  "vpp.command.events",
-			DispatchTopic: "vpp.dispatch.events",
+			CommandTopic:  gwEvent.TopicCommandEvents,
+			DispatchTopic: dispEvent.TopicDispatchEvents,
 			GroupID:       "vpp-dispatch-command-events",
 		},
 	}

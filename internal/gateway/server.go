@@ -24,11 +24,13 @@ import (
 	kafkasub "github.com/mushroomyuan/vpp-backend/gateway/adapter/inbound/kafka"
 	emslog "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/ems_log"
 	kafkapub "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/kafka"
+	gatewaymetrics "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/metrics"
 	adapterpostgres "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/postgres"
 	resourcegrpc "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/resource_grpc"
 	"github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/simulator"
 	telemetrygrpc "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/telemetry_grpc"
 	"github.com/mushroomyuan/vpp-backend/gateway/application"
+	"github.com/mushroomyuan/vpp-backend/gateway/application/worker"
 	"github.com/mushroomyuan/vpp-backend/gateway/config"
 	"github.com/mushroomyuan/vpp-backend/gateway/domain/binding"
 	infrapg "github.com/mushroomyuan/vpp-backend/gateway/infrastructure/persistent/postgres"
@@ -52,6 +54,7 @@ type gatewayServer struct {
 	telemetryClient       *telemetrygrpc.TelemetryGRPCClient
 	resourceClient        *resourcegrpc.Client
 	lifecycleConsumer     *kafkasub.LifecycleConsumer
+	mappingReconciler     *worker.MappingReconciler
 	commandEventPublisher *kafkapub.CommandEventPublisher
 	authzWiring           *authz.Wiring
 }
@@ -202,8 +205,9 @@ func createServer(
 	emsClient := simulator.NewRouter(simClient, defaultClient)
 
 	commandEventPublisher := kafkapub.NewCommandEventPublisher(kafkapub.CommandEventPublisherConfig{
-		Brokers: appCfg.Kafka.Brokers,
-		Topic:   appCfg.Kafka.CommandTopic,
+		Brokers:                appCfg.Kafka.Brokers,
+		Topic:                  appCfg.Kafka.CommandTopic,
+		AllowAutoTopicCreation: appCfg.Kafka.AllowAutoTopicCreation,
 	})
 
 	app := application.NewApplication(application.Dependencies{
@@ -223,6 +227,26 @@ func createServer(
 		},
 		app.Commands.DisableMappingByCUCode,
 		bindingCache,
+	)
+
+	// Mapping reconciler: the convergence half of resource-event consumption. It
+	// needs the same read-only resource client as the binding cache.
+	reconcileMetrics := gatewaymetrics.NewReconcile(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(reconcileMetrics.Collector()); err != nil {
+		metricsCancel()
+		_ = telemetryClient.Close()
+		_ = resourceClient.Close()
+		return nil, fmt.Errorf("register mapping reconcile metrics: %w", err)
+	}
+	mappingReconciler := worker.NewMappingReconciler(
+		mappingRepo,
+		resourceClient,
+		worker.MappingReconcilerConfig{
+			Interval:  cfg.MappingReconcile.Interval,
+			BatchSize: cfg.MappingReconcile.BatchSize,
+			DryRun:    cfg.MappingReconcile.DryRun,
+		},
+		reconcileMetrics,
 	)
 
 	gatewaySvc := grpcpkg.NewServer(app)
@@ -293,6 +317,7 @@ func createServer(
 		telemetryClient:       telemetryClient,
 		resourceClient:        resourceClient,
 		lifecycleConsumer:     lifecycleConsumer,
+		mappingReconciler:     mappingReconciler,
 		commandEventPublisher: commandEventPublisher,
 		authzWiring:           authzWiring,
 	}, nil
@@ -341,6 +366,13 @@ func (s *preparedServer) Run() error {
 		if err := s.lifecycleConsumer.Run(egCtx); err != nil {
 			return fmt.Errorf("lifecycle consumer: %w", err)
 		}
+		return nil
+	})
+
+	// The reconciler is a supervised worker: a failed sweep is logged and retried,
+	// never fatal. It exits on egCtx cancellation like the other servers.
+	eg.Go(func() error {
+		s.mappingReconciler.Start(egCtx)
 		return nil
 	})
 

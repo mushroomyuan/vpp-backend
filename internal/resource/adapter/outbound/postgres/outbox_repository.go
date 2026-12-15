@@ -32,13 +32,14 @@ func (r *OutboxRepositoryPostgres) ClaimBatch(ctx context.Context, limit int) ([
 	out := make([]model.OutboxEvent, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, model.OutboxEvent{
-			ID:         row.ID,
-			TenantID:   row.TenantID,
-			EventType:  row.EventType,
-			ResourceID: row.ResourceID,
-			Payload:    row.Payload,
-			Attempts:   row.Attempts,
-			CreatedAt:  row.CreatedAt,
+			ID:             row.ID,
+			TenantID:       row.TenantID,
+			EventType:      row.EventType,
+			ResourceID:     row.ResourceID,
+			Payload:        row.Payload,
+			SubjectVersion: row.SubjectVersion,
+			Attempts:       row.Attempts,
+			CreatedAt:      row.CreatedAt,
 		})
 	}
 	return out, nil
@@ -48,6 +49,21 @@ func (r *OutboxRepositoryPostgres) MarkPublished(ctx context.Context, ids []stri
 	return r.repo.MarkOutboxPublished(ctx, ids)
 }
 
+func (r *OutboxRepositoryPostgres) MarkDropped(ctx context.Context, id string, lastError string) error {
+	return r.repo.MarkOutboxDropped(ctx, id, lastError)
+}
+
 func (r *OutboxRepositoryPostgres) Reschedule(ctx context.Context, id string, nextAttemptAt time.Time, lastError string) error {
 	return r.repo.RescheduleOutboxEvent(ctx, id, nextAttemptAt, lastError)
+}
+
+func (r *OutboxRepositoryPostgres) Backlog(ctx context.Context) (model.OutboxBacklog, error) {
+	backlog, err := r.repo.OutboxBacklog(ctx)
+	if err != nil {
+		return model.OutboxBacklog{}, err
+	}
+	return model.OutboxBacklog{
+		Pending:         backlog.Pending,
+		OldestCreatedAt: backlog.Oldest,
+	}, nil
 }

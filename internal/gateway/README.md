@@ -122,14 +122,39 @@ device_mappings (
     external_system VARCHAR(64)  NOT NULL,   -- 如 "ems-sg"
     external_id     VARCHAR(128) NOT NULL,   -- EMS 侧设备 ID，如 "SG001"
     cu_code         VARCHAR(128) NOT NULL,   -- 内部 CU 标识，telemetry 寻址键
-    status          VARCHAR(16)  NOT NULL,   -- active / disabled
-    created_at      TIMESTAMPTZ,
-    updated_at      TIMESTAMPTZ,
+    status           VARCHAR(16) NOT NULL,  -- active / disabled
+    resource_version BIGINT      NOT NULL,  -- 已应用到的 resource CU 版本（0 = 未知）
+    created_at       TIMESTAMPTZ,
+    updated_at       TIMESTAMPTZ,
     UNIQUE (tenant_id, external_system, external_id)
 )
 ```
 
 > 映射仍不校验 CU 是否存在，由运维显式创建。遥测上行会按 CU 调用 Resource `ListPoints` 读取点绑定并短时缓存。
+
+### 派生状态对账（MappingReconciler）
+
+`status` 是**派生态**：resource 的 CU 被删除或离开 `active` 时，gateway 通过 Kafka 事件把对应 mapping 置为 `disabled`。事件可能丢失或延迟，因此派生状态不能只靠事件：
+
+| 路径 | 触发 | 作用 |
+|---|---|---|
+| 快路径 | Kafka `resource.deleted` / `resource.lifecycle.changed` | 秒级 disable |
+| 兜底 | `MappingReconciler` 每 5 分钟（`mapping-reconcile.interval`）对账 | 修复丢事件造成的永久不一致 |
+
+对账规则：
+
+1. 只检查 `status='active'` 的 mapping（每租户每轮最多 `batch-size` 条，按 ID 轮转，大租户跨轮覆盖）。
+2. 读 Resource `GetResourceDetail`：
+   - **CU 不存在 / lifecycle 非 active** → `Disable`（幂等）；计数 `app_mapping_reconcile_drift_total`。
+   - **读失败（Unavailable / DeadlineExceeded / 权限拒绝）** → 跳过，绝不禁用；计数 `_skipped_total`，本轮不更新 `last_success`。
+3. **只 disable，不 enable**：重新启用映射仍是显式运维动作。
+4. 消费端版本守卫：事件携带 `subject_version`（envelope 字段），`disable` 只在 `resource_version < subject_version` 时生效，补发/乱序成为 no-op；`subject_version=0`（老事件）按旧行为无条件 disable。resource 会在同事务内用 `UPDATE ... RETURNING version` 取变更后的 `nodes.version` 盖章，删除也会递增版本。
+
+> 注意：子树删除只发布**根节点**的 `resource.deleted` 事件，子孙 CU 的 mapping 不会被事件覆盖，完全依赖对账修复——这是对账不能省的原因。
+
+> 依赖：resource 的 service allowlist 必须放行 `gateway → /resourcepb.ResourceService/GetResourceDetail`，否则对账全部 skipped（`MappingReconcileStalled` 会告警）。
+> 灰度：首次上线用 `mapping-reconcile.dry-run: true` 观察指标，再切 `false`。
+> 运维手册：`docs/EVENT_CONSISTENCY_RUNBOOK.md`。
 
 ---
 
@@ -487,6 +512,18 @@ ems_log: command dispatched (log-only, no real EMS connection)
 ```bash
 curl http://127.0.0.1:9104/metrics | grep app_
 ```
+
+对账相关（`service` 标签 = 服务名）：
+
+| 指标 | 含义 | 告警 |
+|---|---|---|
+| `app_mapping_reconcile_checked_total` | 已核对 CU 状态的 mapping 数 | — |
+| `app_mapping_reconcile_drift_total` | 发现不一致并 disable 的数量 | `MappingDriftRepaired`（info） |
+| `app_mapping_reconcile_skipped_total` | 因依赖失败而跳过的检查数 | `MappingReconcileStalled` |
+| `app_mapping_reconcile_last_success_timestamp_seconds` | 最近一次无跳过的对账完成时间 | `MappingReconcileStalled` |
+| `app_mapping_reconcile_duration_seconds` | 单轮对账耗时 | — |
+
+另见 resource 侧 `app_outbox_*`（积压 / 丢弃），告警规则在 `config/prometheus-event-alerts.yaml`。
 
 ---
 

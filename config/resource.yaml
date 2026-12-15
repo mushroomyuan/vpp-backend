@@ -43,6 +43,10 @@ resource:
           # under enforce; that migration is a rollout prerequisite.
         - method: /resourcepb.ResourceService/ResolveScope
           callers: [vpp-decision-svc]
+        # Gateway's mapping reconciler reads node existence + lifecycle to repair
+        # DeviceMappings whose disable event was lost. Read-only, no scope data.
+        - method: /resourcepb.ResourceService/GetResourceDetail
+          callers: [vpp-gateway-svc]
     # Local Casbin PDP + Casdoor policy sync (AUTHZ C7).
     authz:
       # Casdoor B1 sync starts automatically when auth.mode=enforce.
@@ -86,4 +90,14 @@ kafka:
   brokers:
     - 127.0.0.1:9092
   topic: vpp.resource.events
+  # Local convenience: let the broker create the topic on first produce.
+  # Keep this false in production (KAFKA_ALLOW_AUTO_TOPIC_CREATION=false) so a
+  # mistyped topic name fails loudly instead of silently creating a topic that
+  # nobody consumes.
+  allow-auto-topic-creation: true
+  # Largest single event the producer accepts: one 1 MiB batch minus the 64 KiB
+  # framing headroom. Raise it together with the broker message.max.bytes: an
+  # event above this limit is marked 'dropped' and must be replayed by hand
+  # (docs/EVENT_CONSISTENCY_RUNBOOK.md).
+  max-message-bytes: 983040
 

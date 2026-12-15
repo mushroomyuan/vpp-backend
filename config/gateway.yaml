@@ -107,9 +107,23 @@ telemetry-grpc:
 simulator:
   addr: http://127.0.0.1:8084
 
+# Mapping reconciler: repairs DeviceMappings whose resource-side CU was deleted
+# or left the active lifecycle while the Kafka disable event was lost. The Kafka
+# path stays the fast path; this loop is the convergence guarantee.
+# Rollout: start with dry-run: true, watch app_mapping_reconcile_drift_total /
+# _skipped_total for a cycle, then switch to false.
+mapping-reconcile:
+  interval: 5m
+  batch-size: 200
+  dry-run: false
+
 kafka:
   brokers:
     - "127.0.0.1:9092"
   topic: vpp.resource.events
   group-id: vpp-gateway-resource-events
   command-topic: vpp.command.events
+  # Local convenience: let the broker create the command topic on first
+  # produce. Keep this false in production (KAFKA_ALLOW_AUTO_TOPIC_CREATION=false)
+  # so a mistyped topic name fails loudly.
+  allow-auto-topic-creation: true

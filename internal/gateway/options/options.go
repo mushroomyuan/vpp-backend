@@ -7,6 +7,8 @@ import (
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	gwEvent "github.com/mushroomyuan/vpp-backend/platform/event/gateway"
+	resEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
 )
 
 // Options holds all configurable parameters for the gateway service.
@@ -19,6 +21,21 @@ type Options struct {
 	BindingCache  BindingCacheOptions  `mapstructure:"binding-cache"`
 	Simulator     SimulatorOptions     `mapstructure:"simulator"`
 	Kafka         KafkaOptions         `mapstructure:"kafka"`
+	// MappingReconcile drives the periodic repair of DeviceMappings whose CU
+	// disappeared or left the active lifecycle in the resource service.
+	MappingReconcile MappingReconcileOptions `mapstructure:"mapping-reconcile"`
+}
+
+// MappingReconcileOptions configures the mapping reconciler. It is the
+// convergence half of resource-event consumption: the Kafka path is the fast
+// path, this loop is the one that repairs lost events.
+type MappingReconcileOptions struct {
+	// Interval between sweeps; defaults to 5m.
+	Interval time.Duration `mapstructure:"interval"`
+	// BatchSize caps mappings checked per tenant per sweep; defaults to 200.
+	BatchSize int `mapstructure:"batch-size"`
+	// DryRun reports drift without writing. Use it for the first rollout.
+	DryRun bool `mapstructure:"dry-run"`
 }
 
 type GatewayOptions struct {
@@ -122,9 +139,13 @@ type SimulatorOptions struct {
 // Brokers empty → consumer/publisher degrade to no-op.
 type KafkaOptions struct {
 	Brokers      []string `mapstructure:"brokers"`
-	Topic        string   `mapstructure:"topic"`         // resource lifecycle consume; default: vpp.resource.events
+	Topic        string   `mapstructure:"topic"`         // resource lifecycle consume; default: contract topic
 	GroupID      string   `mapstructure:"group-id"`      // default: vpp-gateway-resource-events
-	CommandTopic string   `mapstructure:"command-topic"` // command completed produce; default: vpp.command.events
+	CommandTopic string   `mapstructure:"command-topic"` // command completed produce; default: contract topic
+
+	// AllowAutoTopicCreation applies to the command-event producer only. It
+	// stays false unless an environment opts in.
+	AllowAutoTopicCreation bool `mapstructure:"allow-auto-topic-creation"`
 }
 
 func NewOptions() *Options {
@@ -163,10 +184,15 @@ func NewOptions() *Options {
 			TTL:    30 * time.Second,
 			MaxAge: 5 * time.Minute,
 		},
+		MappingReconcile: MappingReconcileOptions{
+			Interval:  5 * time.Minute,
+			BatchSize: 200,
+			DryRun:    false,
+		},
 		Kafka: KafkaOptions{
-			Topic:        "vpp.resource.events",
+			Topic:        resEvent.TopicResourceEvents,
 			GroupID:      "vpp-gateway-resource-events",
-			CommandTopic: "vpp.command.events",
+			CommandTopic: gwEvent.TopicCommandEvents,
 		},
 	}
 }
@@ -193,6 +219,12 @@ func (o *Options) Validate() []error {
 	}
 	if o.BindingCache.MaxAge < o.BindingCache.TTL {
 		errs = append(errs, fmt.Errorf("binding-cache.max-age must be at least ttl"))
+	}
+	if o.MappingReconcile.Interval <= 0 {
+		errs = append(errs, fmt.Errorf("mapping-reconcile.interval must be positive"))
+	}
+	if o.MappingReconcile.BatchSize <= 0 {
+		errs = append(errs, fmt.Errorf("mapping-reconcile.batch-size must be positive"))
 	}
 	if o.Database.Driver == "" {
 		errs = append(errs, fmt.Errorf("database.driver must not be empty"))

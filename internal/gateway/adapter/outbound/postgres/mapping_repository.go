@@ -55,6 +55,23 @@ func (r *MappingRepositoryPostgres) Disable(ctx context.Context, tenantID, id st
 	return err
 }
 
+func (r *MappingRepositoryPostgres) DisableIfOlder(ctx context.Context, tenantID, id string, resourceVersion int64) error {
+	if resourceVersion <= 0 {
+		// Unknown version: an explicit Disable call is the right behaviour.
+		return r.Disable(ctx, tenantID, id)
+	}
+	applied, err := r.repo.DisableMappingIfOlder(ctx, tenantID, id, resourceVersion)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		// The event was older than what the row already reflects. Not an error:
+		// this is exactly the replay/out-of-order case the guard exists for.
+		return nil
+	}
+	return nil
+}
+
 func (r *MappingRepositoryPostgres) GetByExternalID(
 	ctx context.Context,
 	tenantID, externalSystem, externalID string,
@@ -98,31 +115,37 @@ func (r *MappingRepositoryPostgres) List(
 	return out, nil
 }
 
+func (r *MappingRepositoryPostgres) ListActiveTenants(ctx context.Context) ([]string, error) {
+	return r.repo.ListActiveTenants(ctx)
+}
+
 // ─── converters ──────────────────────────────────────────────────────────────
 
 func domainToDB(m *model.DeviceMapping) *infrapg.DeviceMappingModel {
 	return &infrapg.DeviceMappingModel{
-		ID:             m.ID,
-		TenantID:       m.TenantID,
-		ExternalSystem: m.ExternalSystem,
-		ExternalID:     m.ExternalID,
-		CUCode:         m.CUCode,
-		Status:         string(m.Status),
-		CreatedAt:      m.CreatedAt,
-		UpdatedAt:      m.UpdatedAt,
+		ID:              m.ID,
+		TenantID:        m.TenantID,
+		ExternalSystem:  m.ExternalSystem,
+		ExternalID:      m.ExternalID,
+		CUCode:          m.CUCode,
+		Status:          string(m.Status),
+		ResourceVersion: m.ResourceVersion,
+		CreatedAt:       m.CreatedAt,
+		UpdatedAt:       m.UpdatedAt,
 	}
 }
 
 func dbToDomain(row *infrapg.DeviceMappingModel) *model.DeviceMapping {
 	return &model.DeviceMapping{
-		ID:             row.ID,
-		TenantID:       row.TenantID,
-		ExternalSystem: row.ExternalSystem,
-		ExternalID:     row.ExternalID,
-		CUCode:         row.CUCode,
-		Status:         model.MappingStatus(row.Status),
-		CreatedAt:      row.CreatedAt,
-		UpdatedAt:      row.UpdatedAt,
+		ID:              row.ID,
+		TenantID:        row.TenantID,
+		ExternalSystem:  row.ExternalSystem,
+		ExternalID:      row.ExternalID,
+		CUCode:          row.CUCode,
+		Status:          model.MappingStatus(row.Status),
+		ResourceVersion: row.ResourceVersion,
+		CreatedAt:       row.CreatedAt,
+		UpdatedAt:       row.UpdatedAt,
 	}
 }
 

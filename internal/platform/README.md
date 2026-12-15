@@ -10,7 +10,7 @@
 |----|------|
 | 日志、追踪、指标、装饰器 | 领域模型 / 业务用例 |
 | gRPC / HTTP 服务端脚手架 | 具体 API 路由与 Handler |
-| Postgres / Redis 客户端工厂 | 各服务自己的仓储实现 |
+| Postgres / Redis / Kafka 客户端工厂 | 各服务自己的仓储实现 |
 | Kafka 事件契约（topic / 类型 / Envelope） | 事件生产与消费逻辑本身 |
 | UUID、错误码、工具函数 | 资源树 / 调度 / 遥测语义 |
 
@@ -51,10 +51,11 @@ Logging → Metrics → Tracing → 业务 Handler
 
 各服务在此基础上注册自己的 proto / 路由，并自行管理优雅停机。
 
-### 4. 数据访问工厂 — `postgres` / `redis`
+### 4. 基础设施工厂 — `postgres` / `redis` / `kafka`
 
 - **postgres**：共享 `Config`（含 DSN 逃生舱）与连接池封装，供 GORM 仓储使用  
 - **redis**：`New` + Ping 校验；各服务用不同 db（如 resource=0、telemetry=1）  
+- **kafka**：producer 工厂 `NewWriter`（acks=all、按 key 哈希分区、可按需同步/异步、`allow-auto-topic-creation` 默认关闭）；topic 与投递语义仍由各服务决定  
 
 不包含表结构或业务 SQL。
 
@@ -97,6 +98,7 @@ platform/
 ├── middleware/    # HTTP 中间件
 ├── postgres/      # DB 连接工厂
 ├── redis/         # Redis 客户端
+├── kafka/         # Kafka producer 工厂
 ├── discovery/     # 服务发现（Consul）
 ├── event/         # Kafka 事件契约
 ├── idgen/         # UUIDv7
@@ -109,5 +111,6 @@ platform/
 
 1. **新服务**：优先接 `server` + `decorator` + `logging` / `telemetry` / `metrics`，可观测性默认一致。  
 2. **跨服务事件**：只改 `event/*` 常量与 payload，再改生产/消费方。  
+   生产方统一用 `kafka.NewWriter` 构造 writer（acks=all + 按 key 哈希），不要各自 `&kafka.Writer{...}`；需要"发布成功即已送达"的服务传 `WriterOptions{Sync: true}`。  
 3. **不要**在 platform 里写某服务的领域逻辑或表访问；那属于 `internal/<service>`。  
 4. 基础设施（Kafka / tracing endpoint）未配置时，各服务应能降级启动——具体降级策略由各服务 wiring 决定，platform 提供可选实现。

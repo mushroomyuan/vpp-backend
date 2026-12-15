@@ -25,6 +25,15 @@ type MappingRepository interface {
 	// Returns domain.ErrMappingNotFound if the mapping does not exist.
 	Disable(ctx context.Context, tenantID, id string) error
 
+	// DisableIfOlder disables the mapping only when resourceVersion is strictly
+	// greater than the version already recorded on the row. It is the versioned
+	// form used by the event consumer: replays and out-of-order events become
+	// no-ops instead of overwriting newer state. A recorded version of 0 means
+	// "unknown" and accepts any event with a positive version.
+	//
+	// Callers pass resourceVersion=0 (unknown) through Disable instead.
+	DisableIfOlder(ctx context.Context, tenantID, id string, resourceVersion int64) error
+
 	// GetByExternalID looks up a mapping by the external system's device identifier.
 	// Returns domain.ErrMappingNotFound when no matching row exists.
 	// The caller is responsible for checking DeviceMapping.IsActive().
@@ -39,4 +48,8 @@ type MappingRepository interface {
 
 	// List returns all mappings for a tenant, regardless of status.
 	List(ctx context.Context, tenantID string) ([]*model.DeviceMapping, error)
+
+	// ListActiveTenants returns the tenant IDs that still have at least one active
+	// mapping. The reconciler iterates these; it never guesses tenants.
+	ListActiveTenants(ctx context.Context) ([]string, error)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	telEvent "github.com/mushroomyuan/vpp-backend/platform/event/telemetry"
 )
 
 // Options holds all configurable parameters for the telemetry service.
@@ -113,6 +114,10 @@ type RedisOptions struct {
 type KafkaOptions struct {
 	Brokers []string `mapstructure:"brokers"`
 	Topic   string   `mapstructure:"topic"`
+
+	// AllowAutoTopicCreation lets the broker create the SOE topic on first
+	// produce. Off unless an environment opts in.
+	AllowAutoTopicCreation bool `mapstructure:"allow-auto-topic-creation"`
 }
 
 func NewOptions() *Options {
@@ -145,7 +150,7 @@ func NewOptions() *Options {
 			PingTimeoutSeconds:  3,
 		},
 		Kafka: KafkaOptions{
-			Topic: "vpp.soe.events",
+			Topic: telEvent.TopicSOEEvents,
 		},
 	}
 }

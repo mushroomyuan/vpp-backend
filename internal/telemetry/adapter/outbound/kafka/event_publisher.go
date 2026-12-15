@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/segmentio/kafka-go"
+	segkafka "github.com/segmentio/kafka-go"
 	"github.com/sirupsen/logrus"
 
 	telEvent "github.com/mushroomyuan/vpp-backend/platform/event/telemetry"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/model"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/port"
@@ -18,7 +19,10 @@ import (
 // Config holds Kafka producer connection parameters.
 type Config struct {
 	Brokers []string
-	Topic   string
+	Topic   string // default: vpp.soe.events
+	// AllowAutoTopicCreation lets the broker create the topic on first produce.
+	// Off unless an environment opts in.
+	AllowAutoTopicCreation bool
 }
 
 // EventPublisher publishes SOE events to a Kafka topic.
@@ -29,39 +33,27 @@ type Config struct {
 // without any other code change.
 type EventPublisher struct {
 	cfg    Config
-	writer *kafka.Writer // nil when Brokers is empty
+	writer *segkafka.Writer // nil when Brokers is empty
 }
 
 // NewEventPublisher constructs the publisher. If cfg.Brokers is empty a no-op
 // (log-only) publisher is returned; otherwise a real Kafka writer is created.
 func NewEventPublisher(cfg Config) *EventPublisher {
-	p := &EventPublisher{cfg: cfg}
-	if len(cfg.Brokers) == 0 {
-		logrus.Warn("kafka: no brokers configured — SOE events will be dropped")
-		return p
+	if cfg.Topic == "" {
+		cfg.Topic = telEvent.TopicSOEEvents
 	}
-
-	p.writer = &kafka.Writer{
-		Addr:  kafka.TCP(cfg.Brokers...),
-		Topic: cfg.Topic,
-		// Hash-partition by tenant:cu so that events for the same CU are
-		// always routed to the same partition and arrive in order.
-		Balancer: &kafka.Hash{},
-		// Async = true: WriteMessages queues the message and returns
-		// immediately. The background writer batches and flushes to Kafka.
-		// This prevents Kafka latency from blocking the IngestTelemetry path.
-		// Errors are surfaced via ErrorLogger below; callers already treat
-		// PublishSOE as best-effort (errors are silently ignored).
-		Async:                  true,
-		AllowAutoTopicCreation: true,
-		WriteTimeout:           5 * time.Second,
-		ReadTimeout:            5 * time.Second,
-		ErrorLogger: kafka.LoggerFunc(func(msg string, args ...interface{}) {
-			logrus.Errorf("[kafka-soe] "+msg, args...)
-		}),
+	return &EventPublisher{
+		cfg: cfg,
+		// Async: telemetry ingest is a hot path and must never block on Kafka
+		// latency. SOE delivery is best-effort by design; failures surface
+		// through the writer's ErrorLogger.
+		writer: platkafka.NewWriter(platkafka.Config{
+			Brokers:                cfg.Brokers,
+			Topic:                  cfg.Topic,
+			AllowAutoTopicCreation: cfg.AllowAutoTopicCreation,
+			LogPrefix:              "kafka-soe",
+		}, platkafka.WriterOptions{Sync: false}),
 	}
-	logrus.Infof("kafka: SOE publisher connected to %v, topic=%s", cfg.Brokers, cfg.Topic)
-	return p
 }
 
 // soePayload is the JSON body sent to Kafka. Tags must stay identical to
@@ -113,7 +105,7 @@ func (p *EventPublisher) PublishSOE(ctx context.Context, event *model.SOEEvent) 
 
 	// Partition key = "tenant_id:cu_code" ensures ordering per CU.
 	key := fmt.Sprintf("%s:%s", event.TenantID, event.CUCode)
-	return p.writer.WriteMessages(ctx, kafka.Message{
+	return p.writer.WriteMessages(ctx, segkafka.Message{
 		Key:   []byte(key),
 		Value: payload,
 	})

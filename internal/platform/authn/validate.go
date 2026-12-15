@@ -34,6 +34,10 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
+// IsInsecureEnv reports whether env is one of the local/test environments where
+// security- or availability-degrading settings are permitted.
+func IsInsecureEnv(env string) bool { return isInsecureEnv(env) }
+
 func isInsecureEnv(env string) bool {
 	switch strings.ToLower(strings.TrimSpace(env)) {
 	case "dev", "local", "test", "ci":

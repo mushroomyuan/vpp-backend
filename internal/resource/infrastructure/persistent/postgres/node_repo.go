@@ -106,6 +106,26 @@ func (r *NodeRepository) UpdateNodeFields(ctx context.Context, tenantID, id stri
 	return nil
 }
 
+// UpdateNodeFieldsVersionTx applies a partial update inside tx and returns the
+// node's version after the change. Callers that emit an outbox event in the same
+// transaction use it to stamp the event with the version the change produced;
+// reading the version before the update would race with concurrent writers.
+func (r *NodeRepository) UpdateNodeFieldsVersionTx(ctx context.Context, tx *gorm.DB, tenantID, id string, updates map[string]any) (version int64, err error) {
+	_, deferLog := logging.WhenDB(ctx, "NodeRepository.UpdateNodeFieldsVersionTx", id)
+	defer func() { deferLog(version, &err) }()
+	if err := r.UpdateNodeFieldsTx(ctx, tx, tenantID, id, updates); err != nil {
+		return 0, err
+	}
+	if err := r.pg.UseTransaction(tx).WithContext(ctx).
+		Model(&NodeModel{}).
+		Where("id = ? AND tenant_id = ?", id, tenantID).
+		Select("version").
+		Scan(&version).Error; err != nil {
+		return 0, err
+	}
+	return version, nil
+}
+
 // UpdateNodeFieldsTx is the transactional variant of UpdateNodeFields for use
 // inside a transaction started by RunInTx.
 func (r *NodeRepository) UpdateNodeFieldsTx(ctx context.Context, tx *gorm.DB, tenantID, id string, updates map[string]any) (err error) {
@@ -233,44 +253,70 @@ func (r *NodeRepository) GetAncestorChain(ctx context.Context, tenantID, id stri
 	return chain, nil
 }
 
-// SoftDeleteNode sets deleted_at on the single node identified by tenantID + id.
-// Returns gorm.ErrRecordNotFound when no row was deleted.
-func (r *NodeRepository) SoftDeleteNode(ctx context.Context, tenantID, id string) (err error) {
+// SoftDeleteNode sets deleted_at on the single node identified by tenantID + id
+// and returns the node's version after the delete. Returns
+// gorm.ErrRecordNotFound when no row was deleted.
+func (r *NodeRepository) SoftDeleteNode(ctx context.Context, tenantID, id string) (version int64, err error) {
 	_, deferLog := logging.WhenDB(ctx, "NodeRepository.SoftDeleteNode", id)
-	defer func() { deferLog(nil, &err) }()
+	defer func() { deferLog(version, &err) }()
 	return r.SoftDeleteNodeTx(ctx, nil, tenantID, id)
 }
 
 // SoftDeleteNodeTx is the transactional variant of SoftDeleteNode; pass a nil
 // tx to run against the pool DB directly.
-func (r *NodeRepository) SoftDeleteNodeTx(ctx context.Context, tx *gorm.DB, tenantID, id string) error {
-	result := r.pg.UseTransaction(tx).WithContext(ctx).
-		Where("id = ? AND tenant_id = ?", id, tenantID).
-		Delete(&NodeModel{})
+//
+// The delete bumps version like every other mutation: the delete event must
+// carry a version strictly greater than the previous change, otherwise a
+// consumer that already applied that change would reject the delete as stale.
+func (r *NodeRepository) SoftDeleteNodeTx(ctx context.Context, tx *gorm.DB, tenantID, id string) (version int64, err error) {
+	var row struct{ Version int64 }
+	result := r.pg.UseTransaction(tx).WithContext(ctx).Raw(`
+		UPDATE nodes
+		SET    deleted_at = NOW(), updated_at = NOW(), version = version + 1
+		WHERE  id = ? AND tenant_id = ? AND deleted_at IS NULL
+		RETURNING version
+	`, id, tenantID).Scan(&row)
 	if result.Error != nil {
-		return result.Error
+		return 0, result.Error
 	}
 	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
+		return 0, gorm.ErrRecordNotFound
 	}
-	return nil
+	return row.Version, nil
 }
 
 // SoftDeleteSubtree soft-deletes the root node (matched by id) and all
-// descendants (matched by pathPrefix+"/%") in a single DELETE statement.
-func (r *NodeRepository) SoftDeleteSubtree(ctx context.Context, tenantID, id, pathPrefix string) (err error) {
+// descendants (matched by pathPrefix+"/%") and returns the root's version after
+// the delete.
+func (r *NodeRepository) SoftDeleteSubtree(ctx context.Context, tenantID, id, pathPrefix string) (version int64, err error) {
 	_, deferLog := logging.WhenDB(ctx, "NodeRepository.SoftDeleteSubtree", id)
-	defer func() { deferLog(nil, &err) }()
+	defer func() { deferLog(version, &err) }()
 	return r.SoftDeleteSubtreeTx(ctx, nil, tenantID, id, pathPrefix)
 }
 
 // SoftDeleteSubtreeTx is the transactional variant of SoftDeleteSubtree; pass
 // a nil tx to run against the pool DB directly.
-func (r *NodeRepository) SoftDeleteSubtreeTx(ctx context.Context, tx *gorm.DB, tenantID, id, pathPrefix string) error {
-	return r.pg.UseTransaction(tx).WithContext(ctx).
-		Where("tenant_id = ?", tenantID).
-		Where("id = ? OR path LIKE ?", id, pathPrefix+"/%").
-		Delete(&NodeModel{}).Error
+func (r *NodeRepository) SoftDeleteSubtreeTx(ctx context.Context, tx *gorm.DB, tenantID, id, pathPrefix string) (version int64, err error) {
+	type deletedNode struct {
+		ID      string
+		Version int64
+	}
+	var rows []deletedNode
+	result := r.pg.UseTransaction(tx).WithContext(ctx).Raw(`
+		UPDATE nodes
+		SET    deleted_at = NOW(), updated_at = NOW(), version = version + 1
+		WHERE  tenant_id = ? AND (id = ? OR path LIKE ?) AND deleted_at IS NULL
+		RETURNING id, version
+	`, tenantID, id, pathPrefix+"/%").Scan(&rows)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	for _, row := range rows {
+		if row.ID == id {
+			return row.Version, nil
+		}
+	}
+	return 0, gorm.ErrRecordNotFound
 }
 
 // FindExistingNodeIDsTx returns the subset of ids that already exist for the

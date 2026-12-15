@@ -181,6 +181,28 @@ func TestHandleMessage_PointUpdatedInvalidatesCUAndDoesNotDisable(t *testing.T) 
 	}
 }
 
+func TestHandleMessage_DeletedForwardsSubjectVersion(t *testing.T) {
+	t.Parallel()
+	handler := &stubDisableHandler{}
+	c := &LifecycleConsumer{handler: handler, bindings: &recordInvalidator{}}
+	env := platEvent.Envelope[resEvent.ResourceDeletedPayload]{
+		EventType:      resEvent.TypeResourceDeleted,
+		TenantID:       "tenant",
+		SubjectVersion: 7,
+		Payload:        resEvent.ResourceDeletedPayload{ResourceID: "cu-1", TenantID: "tenant"},
+	}
+	body, _ := json.Marshal(env)
+	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
+		t.Fatal(err)
+	}
+	if len(handler.calls) != 1 {
+		t.Fatalf("calls = %d", len(handler.calls))
+	}
+	if got := handler.calls[0]; got.ResourceVersion != 7 || got.CUCode != "cu-1" || got.TenantID != "tenant" {
+		t.Fatalf("command = %+v", got)
+	}
+}
+
 func TestHandleMessage_PointUpdatedWithoutCUUsesPointID(t *testing.T) {
 	t.Parallel()
 	inv := &recordInvalidator{}

@@ -104,6 +104,10 @@ type Dependencies struct {
 	// tests with stub repos), no relay is created; outbox rows simply
 	// accumulate and can be drained later.
 	OutboxRepo port.OutboxRepository
+
+	// OutboxMetrics instruments the relay (claimed/published/dropped/failed and the
+	// undelivered backlog). Nil falls back to a no-op, so unit tests need not wire it.
+	OutboxMetrics worker.Metrics
 }
 
 func NewApplication(deps Dependencies) Application {
@@ -119,7 +123,7 @@ func NewApplication(deps Dependencies) Application {
 
 	var outboxRelay *worker.OutboxRelay
 	if deps.OutboxRepo != nil && deps.EventPublisher != nil {
-		outboxRelay = worker.NewOutboxRelay(deps.OutboxRepo, deps.EventPublisher, deps.OutboxRelayConfig)
+		outboxRelay = worker.NewOutboxRelay(deps.OutboxRepo, deps.EventPublisher, deps.OutboxRelayConfig, deps.OutboxMetrics)
 	}
 
 	return Application{

@@ -14,12 +14,13 @@ import (
 )
 
 type stubMappingRepo struct {
-	byExternal *model.DeviceMapping
-	byCU       *model.DeviceMapping
-	getExtErr  error
-	getCUErr   error
-	disabledID string
-	disableErr error
+	byExternal      *model.DeviceMapping
+	byCU            *model.DeviceMapping
+	getExtErr       error
+	getCUErr        error
+	disabledID      string
+	disabledVersion int64
+	disableErr      error
 }
 
 func (r *stubMappingRepo) Create(context.Context, *model.DeviceMapping) error {
@@ -32,11 +33,24 @@ func (r *stubMappingRepo) List(context.Context, string) ([]*model.DeviceMapping,
 	return nil, errors.New("not implemented")
 }
 
+func (r *stubMappingRepo) ListActiveTenants(context.Context) ([]string, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (r *stubMappingRepo) Disable(_ context.Context, _, id string) error {
 	if r.disableErr != nil {
 		return r.disableErr
 	}
 	r.disabledID = id
+	return nil
+}
+
+func (r *stubMappingRepo) DisableIfOlder(_ context.Context, _, id string, resourceVersion int64) error {
+	if r.disableErr != nil {
+		return r.disableErr
+	}
+	r.disabledID = id
+	r.disabledVersion = resourceVersion
 	return nil
 }
 
@@ -426,5 +440,28 @@ func TestDisableMappingByCUCode(t *testing.T) {
 	}
 	if repo.disabledID != "m1" {
 		t.Fatalf("disabledID = %q", repo.disabledID)
+	}
+
+	// A versioned event goes through the guard: the recorded version makes a
+	// replayed/older event a no-op instead of overwriting newer state.
+	repoVersioned := &stubMappingRepo{byCU: activeMapping()}
+	hVersioned := disableMappingByCUCodeHandler{repo: repoVersioned}
+	if _, err := hVersioned.Handle(ctx, DisableMappingByCUCode{
+		TenantID: "tenant", CUCode: "cu-1", ResourceVersion: 7,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if repoVersioned.disabledVersion != 7 {
+		t.Fatalf("versioned disable recorded version %d, want 7", repoVersioned.disabledVersion)
+	}
+
+	// Events that predate versioning (version 0) still disable unconditionally.
+	repoLegacy := &stubMappingRepo{byCU: activeMapping()}
+	hLegacy := disableMappingByCUCodeHandler{repo: repoLegacy}
+	if _, err := hLegacy.Handle(ctx, DisableMappingByCUCode{TenantID: "tenant", CUCode: "cu-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if repoLegacy.disabledID != "m1" || repoLegacy.disabledVersion != 0 {
+		t.Fatalf("legacy disable id=%q version=%d", repoLegacy.disabledID, repoLegacy.disabledVersion)
 	}
 }
