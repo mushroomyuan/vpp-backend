@@ -50,6 +50,9 @@ type KafkaConfig struct {
 	CommandTopic string // command completed produce
 	// AllowAutoTopicCreation applies to the command-event producer.
 	AllowAutoTopicCreation bool
+	// RetryBackoff is the wait before the consumer retries the same message or
+	// a failed fetch.
+	RetryBackoff time.Duration
 }
 
 func CreateFromOptions(opts *options.Options) *Config {
@@ -75,6 +78,7 @@ func CreateFromOptions(opts *options.Options) *Config {
 			GroupID:                opts.Kafka.GroupID,
 			CommandTopic:           opts.Kafka.CommandTopic,
 			AllowAutoTopicCreation: opts.Kafka.AllowAutoTopicCreation,
+			RetryBackoff:           opts.Kafka.RetryBackoff,
 		},
 		BindingCacheTTL:    opts.BindingCache.TTL,
 		BindingCacheMaxAge: opts.BindingCache.MaxAge,

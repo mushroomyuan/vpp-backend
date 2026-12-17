@@ -14,6 +14,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/alarm/metrics"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event"
 	dispEvent "github.com/mushroomyuan/vpp-backend/platform/event/dispatch"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	plattelemetry "github.com/mushroomyuan/vpp-backend/platform/telemetry"
 )
@@ -24,16 +25,20 @@ type DispatchConsumerConfig struct {
 	Brokers []string
 	Topic   string
 	GroupID string
+	// RetryBackoff is the wait before retrying the same message or a failed
+	// fetch; zero uses platform/kafka's default.
+	RetryBackoff time.Duration
 }
 
 type DispatchConsumer struct {
-	cfg     DispatchConsumerConfig
-	reader  *kafka.Reader
-	handler command.IngestEventHandler
-	metrics *metrics.Metrics
+	cfg             DispatchConsumerConfig
+	reader          *kafka.Reader
+	handler         command.IngestEventHandler
+	metrics         *metrics.Metrics
+	consumerMetrics platkafka.ConsumerMetrics
 }
 
-func NewDispatchConsumer(cfg DispatchConsumerConfig, handler command.IngestEventHandler, m *metrics.Metrics) *DispatchConsumer {
+func NewDispatchConsumer(cfg DispatchConsumerConfig, handler command.IngestEventHandler, m *metrics.Metrics, consumerMetrics platkafka.ConsumerMetrics) *DispatchConsumer {
 	if handler == nil {
 		panic("NewDispatchConsumer: handler is required")
 	}
@@ -43,7 +48,7 @@ func NewDispatchConsumer(cfg DispatchConsumerConfig, handler command.IngestEvent
 	if cfg.GroupID == "" {
 		cfg.GroupID = DefaultDispatchGroupID
 	}
-	c := &DispatchConsumer{cfg: cfg, handler: handler, metrics: m}
+	c := &DispatchConsumer{cfg: cfg, handler: handler, metrics: m, consumerMetrics: consumerMetrics}
 	if len(cfg.Brokers) == 0 {
 		logrus.Warn("kafka: no brokers configured — alarm dispatch consumer will not start")
 		return c
@@ -63,7 +68,13 @@ func NewDispatchConsumer(cfg DispatchConsumerConfig, handler command.IngestEvent
 }
 
 func (c *DispatchConsumer) Run(ctx context.Context) error {
-	return runReader(ctx, c.reader, "AlarmDispatchConsumer", metrics.SourceDispatch, c.metrics, c.handleMessage)
+	return platkafka.RunConsumer(ctx, c.reader, platkafka.ConsumerOptions{
+		Component: "AlarmDispatchConsumer",
+		Source:    metrics.SourceDispatch,
+		Backoff:   c.cfg.RetryBackoff,
+		Metrics:   c.consumerMetrics,
+		Handle:    c.handleMessage,
+	})
 }
 
 func (c *DispatchConsumer) Close() error {
@@ -82,12 +93,12 @@ func (c *DispatchConsumer) handleMessage(ctx context.Context, msg kafka.Message)
 		c.metrics.ObserveIngest(metrics.SourceDispatch, class.Result, class.Reason, time.Since(start))
 	}()
 
-	carrier := kafkaHeadersToCarrier(msg.Headers)
+	carrier := platkafka.HeadersToCarrier(msg.Headers)
 	ctx, span := plattelemetry.StartKafkaConsumer(ctx, carrier, plattelemetry.KafkaConsumeInfo{
 		Topic:     msg.Topic,
 		GroupID:   c.cfg.GroupID,
 		Key:       string(msg.Key),
-		EventType: peekEventType(msg.Value),
+		EventType: platkafka.PeekEventType(msg.Value),
 		Partition: msg.Partition,
 		Offset:    msg.Offset,
 	})
@@ -156,12 +167,4 @@ func (c *DispatchConsumer) logClass(ctx context.Context, class Class, err error)
 	case ResultRetry:
 		logging.Warnf(ctx, fields, "kafka: dispatch ingest retry")
 	}
-}
-
-func peekEventType(value []byte) string {
-	var head struct {
-		EventType string `json:"event_type"`
-	}
-	_ = json.Unmarshal(value, &head)
-	return head.EventType
 }

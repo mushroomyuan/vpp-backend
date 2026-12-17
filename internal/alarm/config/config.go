@@ -37,6 +37,7 @@ type KafkaConfig struct {
 	SOETopic        string
 	DispatchGroupID string
 	SOEGroupID      string
+	RetryBackoff    time.Duration
 }
 
 func CreateFromOptions(opts *options.Options) (*Config, error) {
@@ -65,6 +66,7 @@ func CreateFromOptions(opts *options.Options) (*Config, error) {
 			SOETopic:        opts.Kafka.SOETopic,
 			DispatchGroupID: opts.Kafka.DispatchGroupID,
 			SOEGroupID:      opts.Kafka.SOEGroupID,
+			RetryBackoff:    opts.Kafka.RetryBackoff,
 		},
 		Rules: rules,
 		Authn: authnResolved,

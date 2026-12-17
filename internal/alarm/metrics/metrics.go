@@ -42,9 +42,6 @@ type Metrics struct {
 	openAlarms     *prometheus.GaugeVec
 	ackConflict    prometheus.Counter
 	closeConflict  prometheus.Counter
-	consumerLag    *prometheus.GaugeVec
-	consumerMsgs   *prometheus.CounterVec
-	consumerErrors *prometheus.CounterVec
 	collectors     []prometheus.Collector
 }
 
@@ -71,18 +68,6 @@ func New() *Metrics {
 			Name: "alarm_close_conflict_total",
 			Help: "Optimistic-lock conflicts on close (HTTP 409).",
 		}),
-		consumerLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "alarm_consumer_lag",
-			Help: "Last-fetch high-watermark lag from kafka-go Reader.Stats. Not consumer-group committed lag (ReadLag is unavailable with group consumers).",
-		}, []string{"source"}),
-		consumerMsgs: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "alarm_consumer_messages_total",
-			Help: "Kafka messages fetched by the alarm consumer.",
-		}, []string{"source"}),
-		consumerErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "alarm_consumer_handler_errors_total",
-			Help: "Kafka fetch/commit failures and transient ingest retries.",
-		}, []string{"source"}),
 	}
 	m.collectors = []prometheus.Collector{
 		m.ingestTotal,
@@ -90,15 +75,9 @@ func New() *Metrics {
 		m.openAlarms,
 		m.ackConflict,
 		m.closeConflict,
-		m.consumerLag,
-		m.consumerMsgs,
-		m.consumerErrors,
 	}
 	for _, src := range []string{SourceDispatch, SourceSOE} {
 		m.openAlarms.WithLabelValues(src).Set(0)
-		m.consumerLag.WithLabelValues(src).Set(0)
-		m.consumerMsgs.WithLabelValues(src).Add(0)
-		m.consumerErrors.WithLabelValues(src).Add(0)
 		_ = m.ingestDuration.WithLabelValues(src)
 	}
 	return m
@@ -162,30 +141,6 @@ func (m *Metrics) CloseConflict() {
 		return
 	}
 	m.closeConflict.Inc()
-}
-
-func (m *Metrics) IncConsumerMessages(source string) {
-	if m == nil || !knownSource(source) {
-		return
-	}
-	m.consumerMsgs.WithLabelValues(source).Inc()
-}
-
-func (m *Metrics) IncConsumerHandlerErrors(source string) {
-	if m == nil || !knownSource(source) {
-		return
-	}
-	m.consumerErrors.WithLabelValues(source).Inc()
-}
-
-func (m *Metrics) SetConsumerLag(source string, lag int64) {
-	if m == nil || !knownSource(source) {
-		return
-	}
-	if lag < 0 {
-		lag = 0
-	}
-	m.consumerLag.WithLabelValues(source).Set(float64(lag))
 }
 
 func knownSource(source string) bool {

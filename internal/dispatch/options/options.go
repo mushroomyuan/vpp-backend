@@ -9,6 +9,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
 	dispEvent "github.com/mushroomyuan/vpp-backend/platform/event/dispatch"
 	gwEvent "github.com/mushroomyuan/vpp-backend/platform/event/gateway"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
 // Options holds all configurable parameters for the dispatch service.
@@ -130,6 +131,10 @@ type KafkaOptions struct {
 	// AllowAutoTopicCreation lets the broker create the dispatch topic on first
 	// produce. Off unless an environment opts in.
 	AllowAutoTopicCreation bool `mapstructure:"allow-auto-topic-creation"`
+
+	// RetryBackoff is the wait before a consumer retries the same message or
+	// a failed fetch. Defaults to the platform value (2s) and must be positive.
+	RetryBackoff time.Duration `mapstructure:"retry-backoff"`
 }
 
 func NewOptions() *Options {
@@ -167,6 +172,7 @@ func NewOptions() *Options {
 			CommandTopic:  gwEvent.TopicCommandEvents,
 			DispatchTopic: dispEvent.TopicDispatchEvents,
 			GroupID:       "vpp-dispatch-command-events",
+			RetryBackoff:  platkafka.DefaultRetryBackoff,
 		},
 	}
 }
@@ -202,6 +208,9 @@ func (o *Options) Validate() []error {
 	}
 	if err := o.Dispatch.Auth.Authz.ValidatePolicy(); err != nil {
 		errs = append(errs, err)
+	}
+	if o.Kafka.RetryBackoff <= 0 {
+		errs = append(errs, fmt.Errorf("kafka.retry-backoff must be positive"))
 	}
 	return errs
 }

@@ -235,9 +235,9 @@ grep -rn --include='*.go' -E 'tx\.(Create|Delete|Updates|Save)\(' internal/{reso
 - topic、event type、version 常量的唯一来源是 `platform/event/<domain>`；producer / consumer 禁止硬编码字符串。
 - 线上格式统一 `event.Envelope[T]`（`event_id` / `event_type` / `version` / `tenant_id` / `occurred_at` / `payload`）；消费者按 `event_type` 过滤，未知类型忽略。
 - 发布只经 outbound publisher 端口；需要与业务写原子性的事件走事务性 outbox（resource 的 `resource_event_outbox`、decision 的 `decision_outbox`），投递语义是 at-least-once。
-- 消费循环顺序固定：`FetchMessage → handle → 成功才 commit`。
-  - 毒消息（解码失败、约束冲突、规则丢弃）必须 commit 跳过并计数，不能卡住分区。
-  - 瞬时错误不 commit，退避后重试；同一毒消息禁止无限重试。
+- 消费循环统一由 `platform/kafka.RunConsumer` 实现，顺序固定：`FetchMessage → handle(Class) → Commit=true 才 commit`。
+  - 毒消息（解码失败、约束冲突、规则丢弃）必须返回 `Commit=true` 跳过并计数，不能卡住分区。
+  - 瞬时错误返回 `Commit=false`，按配置的 `kafka.retry-backoff`（默认 2s）原地重试同一条；同一毒消息禁止无限重试。
 - 消费者必须幂等：终态忽略、唯一键 / dedup 表、或业务幂等键。不要假设消息只投一次。
 - 一个服务一个 consumer group，group id 写进配置；不要多个 consumer 共享 group 处理不同语义的消息。
 

@@ -31,6 +31,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
@@ -88,6 +89,12 @@ func createServer(
 	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
 		metricsCancel()
 		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	consumerMetrics := platkafka.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(consumerMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register kafka consumer metrics: %w", err)
 	}
 
 	// Outbound identity for the dispatch→gateway ExecuteCommand call.
@@ -161,11 +168,13 @@ func createServer(
 
 	commandResultConsumer := kafkasub.NewCommandResultConsumer(
 		kafkasub.CommandResultConsumerConfig{
-			Brokers: cfg.Kafka.Brokers,
-			Topic:   cfg.Kafka.CommandTopic,
-			GroupID: cfg.Kafka.GroupID,
+			Brokers:      cfg.Kafka.Brokers,
+			Topic:        cfg.Kafka.CommandTopic,
+			GroupID:      cfg.Kafka.GroupID,
+			RetryBackoff: cfg.Kafka.RetryBackoff,
 		},
 		app.Commands.HandleCommandResult,
+		consumerMetrics,
 	)
 
 	var (

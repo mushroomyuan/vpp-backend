@@ -28,7 +28,7 @@ type DispatchAction struct {
 // Start transitions the action from Pending to Running.
 func (a *DispatchAction) Start() error {
 	if a.Status != ActionStatusPending {
-		return fmt.Errorf("dispatch: action %s cannot start from %q", a.ID, a.Status)
+		return fmt.Errorf("%w: action %s cannot start from %q", ErrInvalidTransition, a.ID, a.Status)
 	}
 	a.Status = ActionStatusRunning
 	return nil
@@ -37,7 +37,7 @@ func (a *DispatchAction) Start() error {
 // Complete transitions the action from Running to Completed.
 func (a *DispatchAction) Complete() error {
 	if a.Status != ActionStatusRunning {
-		return fmt.Errorf("dispatch: action %s cannot complete from %q", a.ID, a.Status)
+		return fmt.Errorf("%w: action %s cannot complete from %q", ErrInvalidTransition, a.ID, a.Status)
 	}
 	a.Status = ActionStatusCompleted
 	return nil
@@ -46,7 +46,7 @@ func (a *DispatchAction) Complete() error {
 // Fail transitions the action from Running to Failed.
 func (a *DispatchAction) Fail() error {
 	if a.Status != ActionStatusRunning {
-		return fmt.Errorf("dispatch: action %s cannot fail from %q", a.ID, a.Status)
+		return fmt.Errorf("%w: action %s cannot fail from %q", ErrInvalidTransition, a.ID, a.Status)
 	}
 	a.Status = ActionStatusFailed
 	return nil
@@ -57,7 +57,7 @@ func (a *DispatchAction) Fail() error {
 // and by Dispatcher.Cancel when a task is cancelled externally.
 func (a *DispatchAction) Cancel() error {
 	if a.Status != ActionStatusPending && a.Status != ActionStatusRunning {
-		return fmt.Errorf("dispatch: action %s cannot be cancelled from %q", a.ID, a.Status)
+		return fmt.Errorf("%w: action %s cannot be cancelled from %q", ErrInvalidTransition, a.ID, a.Status)
 	}
 	a.Status = ActionStatusCancelled
 	return nil

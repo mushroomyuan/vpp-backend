@@ -13,6 +13,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/alarm/domain/model"
 	"github.com/mushroomyuan/vpp-backend/alarm/metrics"
 	telEvent "github.com/mushroomyuan/vpp-backend/platform/event/telemetry"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	plattelemetry "github.com/mushroomyuan/vpp-backend/platform/telemetry"
 )
@@ -23,16 +24,20 @@ type SOEConsumerConfig struct {
 	Brokers []string
 	Topic   string
 	GroupID string
+	// RetryBackoff is the wait before retrying the same message or a failed
+	// fetch; zero uses platform/kafka's default.
+	RetryBackoff time.Duration
 }
 
 type SOEConsumer struct {
-	cfg     SOEConsumerConfig
-	reader  *kafka.Reader
-	handler command.IngestEventHandler
-	metrics *metrics.Metrics
+	cfg             SOEConsumerConfig
+	reader          *kafka.Reader
+	handler         command.IngestEventHandler
+	metrics         *metrics.Metrics
+	consumerMetrics platkafka.ConsumerMetrics
 }
 
-func NewSOEConsumer(cfg SOEConsumerConfig, handler command.IngestEventHandler, m *metrics.Metrics) *SOEConsumer {
+func NewSOEConsumer(cfg SOEConsumerConfig, handler command.IngestEventHandler, m *metrics.Metrics, consumerMetrics platkafka.ConsumerMetrics) *SOEConsumer {
 	if handler == nil {
 		panic("NewSOEConsumer: handler is required")
 	}
@@ -42,7 +47,7 @@ func NewSOEConsumer(cfg SOEConsumerConfig, handler command.IngestEventHandler, m
 	if cfg.GroupID == "" {
 		cfg.GroupID = DefaultSOEGroupID
 	}
-	c := &SOEConsumer{cfg: cfg, handler: handler, metrics: m}
+	c := &SOEConsumer{cfg: cfg, handler: handler, metrics: m, consumerMetrics: consumerMetrics}
 	if len(cfg.Brokers) == 0 {
 		logrus.Warn("kafka: no brokers configured — alarm SOE consumer will not start")
 		return c
@@ -62,7 +67,13 @@ func NewSOEConsumer(cfg SOEConsumerConfig, handler command.IngestEventHandler, m
 }
 
 func (c *SOEConsumer) Run(ctx context.Context) error {
-	return runReader(ctx, c.reader, "AlarmSOEConsumer", metrics.SourceSOE, c.metrics, c.handleMessage)
+	return platkafka.RunConsumer(ctx, c.reader, platkafka.ConsumerOptions{
+		Component: "AlarmSOEConsumer",
+		Source:    metrics.SourceSOE,
+		Backoff:   c.cfg.RetryBackoff,
+		Metrics:   c.consumerMetrics,
+		Handle:    c.handleMessage,
+	})
 }
 
 func (c *SOEConsumer) Close() error {
@@ -81,7 +92,7 @@ func (c *SOEConsumer) handleMessage(ctx context.Context, msg kafka.Message) (cla
 		c.metrics.ObserveIngest(metrics.SourceSOE, class.Result, class.Reason, time.Since(start))
 	}()
 
-	carrier := kafkaHeadersToCarrier(msg.Headers)
+	carrier := platkafka.HeadersToCarrier(msg.Headers)
 	ctx, span := plattelemetry.StartKafkaConsumer(ctx, carrier, plattelemetry.KafkaConsumeInfo{
 		Topic:     msg.Topic,
 		GroupID:   c.cfg.GroupID,

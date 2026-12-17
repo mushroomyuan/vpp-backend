@@ -47,7 +47,7 @@ type ControlCommand struct {
 // It records the send time and computes the deadline for the TimeoutScanner.
 func (c *ControlCommand) MarkSending(sentAt time.Time) error {
 	if c.Status != CommandStatusPending {
-		return fmt.Errorf("dispatch: command %s cannot transition to Sending from %q", c.ID, c.Status)
+		return fmt.Errorf("%w: command %s cannot transition to Sending from %q", ErrInvalidTransition, c.ID, c.Status)
 	}
 	deadline := sentAt.Add(c.Timeout)
 	c.Status = CommandStatusSending
@@ -59,7 +59,7 @@ func (c *ControlCommand) MarkSending(sentAt time.Time) error {
 // MarkSucceeded transitions the command from Sending to Succeeded.
 func (c *ControlCommand) MarkSucceeded(result *CommandResult) error {
 	if c.Status != CommandStatusSending {
-		return fmt.Errorf("dispatch: command %s cannot succeed from %q", c.ID, c.Status)
+		return fmt.Errorf("%w: command %s cannot succeed from %q", ErrInvalidTransition, c.ID, c.Status)
 	}
 	now := time.Now()
 	c.Status = CommandStatusSucceeded
@@ -75,7 +75,7 @@ func (c *ControlCommand) MarkFailed(result *CommandResult) error {
 	if c.Status != CommandStatusSending &&
 		c.Status != CommandStatusPending &&
 		c.Status != CommandStatusTimeout {
-		return fmt.Errorf("dispatch: command %s cannot fail from %q", c.ID, c.Status)
+		return fmt.Errorf("%w: command %s cannot fail from %q", ErrInvalidTransition, c.ID, c.Status)
 	}
 	now := time.Now()
 	c.Status = CommandStatusFailed
@@ -88,7 +88,7 @@ func (c *ControlCommand) MarkFailed(result *CommandResult) error {
 // The caller should subsequently call ResetForRetry or MarkFailed based on CanRetry.
 func (c *ControlCommand) MarkTimeout() error {
 	if c.Status != CommandStatusSending {
-		return fmt.Errorf("dispatch: command %s cannot timeout from %q", c.ID, c.Status)
+		return fmt.Errorf("%w: command %s cannot timeout from %q", ErrInvalidTransition, c.ID, c.Status)
 	}
 	c.Status = CommandStatusTimeout
 	return nil
@@ -98,7 +98,7 @@ func (c *ControlCommand) MarkTimeout() error {
 // Increments RetryCount and clears send-time fields. Call CanRetry first.
 func (c *ControlCommand) ResetForRetry() error {
 	if c.Status != CommandStatusTimeout {
-		return fmt.Errorf("dispatch: command %s cannot be retried from %q", c.ID, c.Status)
+		return fmt.Errorf("%w: command %s cannot be retried from %q", ErrInvalidTransition, c.ID, c.Status)
 	}
 	c.RetryCount++
 	c.Status = CommandStatusPending
@@ -112,7 +112,7 @@ func (c *ControlCommand) ResetForRetry() error {
 // requested cancellation (Dispatcher.Cancel) in the Dispatcher service.
 func (c *ControlCommand) Cancel() error {
 	if c.Status != CommandStatusPending {
-		return fmt.Errorf("dispatch: command %s cannot be cancelled from %q", c.ID, c.Status)
+		return fmt.Errorf("%w: command %s cannot be cancelled from %q", ErrInvalidTransition, c.ID, c.Status)
 	}
 	c.Status = CommandStatusCancelled
 	return nil

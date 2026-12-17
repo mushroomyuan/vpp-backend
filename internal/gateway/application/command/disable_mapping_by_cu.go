@@ -11,6 +11,10 @@ import (
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 )
 
+// ErrInvalidDisableMapping reports a DisableMappingByCUCode that lacks
+// tenant_id or cu_code. Retrying the same event cannot fix the payload.
+var ErrInvalidDisableMapping = errors.New("gateway: invalid disable-mapping command")
+
 // DisableMappingByCUCode disables the DeviceMapping that is bound to the given
 // CUCode (= resource CU UUID by system convention). It is the Kafka-driven
 // counterpart of DisableMapping: where DisableMapping requires a mapping ID
@@ -55,7 +59,7 @@ func (h disableMappingByCUCodeHandler) Handle(ctx context.Context, cmd DisableMa
 	tenantID := strings.TrimSpace(cmd.TenantID)
 	cuCode := strings.TrimSpace(cmd.CUCode)
 	if tenantID == "" || cuCode == "" {
-		return struct{}{}, fmt.Errorf("tenant_id and cu_code are required")
+		return struct{}{}, fmt.Errorf("%w: tenant_id and cu_code are required", ErrInvalidDisableMapping)
 	}
 
 	mapping, err := h.repo.GetByCUCode(ctx, tenantID, cuCode)

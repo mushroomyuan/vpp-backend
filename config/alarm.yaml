@@ -87,3 +87,6 @@ kafka:
   soe-topic: vpp.soe.events
   dispatch-group-id: vpp-alarm-dispatch-events
   soe-group-id: vpp-alarm-soe-events
+  # Wait before retrying the same message (or a failed fetch) in either consume
+  # loop. Default 2s.
+  retry-backoff: 2s

@@ -87,7 +87,7 @@ func TestSOEHandle_RecordsIngestMetric(t *testing.T) {
 
 func TestNewSOEConsumer_NoBrokers(t *testing.T) {
 	t.Parallel()
-	c := NewSOEConsumer(SOEConsumerConfig{}, &stubIngest{}, nil)
+	c := NewSOEConsumer(SOEConsumerConfig{}, &stubIngest{}, nil, nil)
 	if c.reader != nil {
 		t.Fatal("expected no-op reader")
 	}

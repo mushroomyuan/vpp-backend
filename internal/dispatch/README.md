@@ -187,6 +187,8 @@ CREATE INDEX idx_control_commands_timeout_scan
 
 `kafka.brokers` 为空时：consumer / publisher 降级为 no-op，服务仍可启动（无法走异步闭环）。
 
+消费循环指标统一为 `app_kafka_consumer_*{service,source}`（messages / handler_errors / poison / lag / last_processed），告警与处置见 `config/prometheus-event-alerts.yaml` 与 `docs/EVENT_CONSISTENCY_RUNBOOK.md`。
+
 ---
 
 ## API 接口
@@ -460,7 +462,7 @@ docker exec vpp-backend-postgres-1 psql -U postgres -d dispatch \
    `HandleCommandResult` 对已终态 Command 直接忽略，适配 Kafka at-least-once。
 
 5. **Kafka 瞬时故障不拖垮进程**  
-   Consumer `FetchMessage` 失败时 warn + 退避重试，避免 errgroup 整服务退出。
+   Consumer 由 `platform/kafka.RunConsumer` 驱动：`FetchMessage` 失败时 warn + 按 `kafka.retry-backoff`（默认 2s）退避重试，避免 errgroup 整服务退出；handler 的瞬时错误重试同一条消息，解码失败等永久错误 commit 跳过。
 
 6. **StringValue**  
    Gateway EMS v1 仅支持数值（bool→0/1）；`StringValue` 在 Gateway 侧会 Rejected。

@@ -19,3 +19,16 @@ func MapToHeaders(c plattelemetry.MapCarrier) []segkafka.Header {
 	}
 	return out
 }
+
+// HeadersToCarrier renders Kafka headers as a propagation carrier so a consumer
+// can continue the producer's trace. It is the inverse of MapToHeaders.
+func HeadersToCarrier(headers []segkafka.Header) plattelemetry.MapCarrier {
+	if len(headers) == 0 {
+		return nil
+	}
+	c := make(plattelemetry.MapCarrier, len(headers))
+	for _, h := range headers {
+		c[h.Key] = string(h.Value)
+	}
+	return c
+}

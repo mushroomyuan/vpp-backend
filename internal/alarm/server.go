@@ -23,6 +23,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
 	platformpostgres "github.com/mushroomyuan/vpp-backend/platform/postgres"
 	platformserver "github.com/mushroomyuan/vpp-backend/platform/server"
@@ -105,6 +106,12 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*alarmS
 		return nil, fmt.Errorf("register alarm metrics: %w", err)
 	}
 
+	kafkaMetrics := platkafka.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(kafkaMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register kafka consumer metrics: %w", err)
+	}
+
 	repo := adapterpostgres.NewAlarmRepository(pg)
 	app := application.NewApplication(application.Dependencies{
 		Repo:     repo,
@@ -120,16 +127,18 @@ func createServer(appCfg *config.Config, dbCfg platformpostgres.Config) (*alarmS
 	}
 
 	dispatchConsumer := kafkasub.NewDispatchConsumer(kafkasub.DispatchConsumerConfig{
-		Brokers: cfg.Kafka.Brokers,
-		Topic:   cfg.Kafka.DispatchTopic,
-		GroupID: cfg.Kafka.DispatchGroupID,
-	}, app.Commands.IngestEvent, alarmObs)
+		Brokers:      cfg.Kafka.Brokers,
+		Topic:        cfg.Kafka.DispatchTopic,
+		GroupID:      cfg.Kafka.DispatchGroupID,
+		RetryBackoff: cfg.Kafka.RetryBackoff,
+	}, app.Commands.IngestEvent, alarmObs, kafkaMetrics)
 
 	soeConsumer := kafkasub.NewSOEConsumer(kafkasub.SOEConsumerConfig{
-		Brokers: cfg.Kafka.Brokers,
-		Topic:   cfg.Kafka.SOETopic,
-		GroupID: cfg.Kafka.SOEGroupID,
-	}, app.Commands.IngestEvent, alarmObs)
+		Brokers:      cfg.Kafka.Brokers,
+		Topic:        cfg.Kafka.SOETopic,
+		GroupID:      cfg.Kafka.SOEGroupID,
+		RetryBackoff: cfg.Kafka.RetryBackoff,
+	}, app.Commands.IngestEvent, alarmObs, kafkaMetrics)
 
 	var (
 		permissionChecker authz.PermissionChecker

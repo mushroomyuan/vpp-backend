@@ -523,6 +523,16 @@ curl http://127.0.0.1:9104/metrics | grep app_
 | `app_mapping_reconcile_last_success_timestamp_seconds` | 最近一次无跳过的对账完成时间 | `MappingReconcileStalled` |
 | `app_mapping_reconcile_duration_seconds` | 单轮对账耗时 | — |
 
+消费循环相关（同一 `service` 标签）：
+
+| 指标 | 含义 | 告警 |
+|---|---|---|
+| `app_kafka_consumer_messages_total` | 已 fetch 的资源事件数 | — |
+| `app_kafka_consumer_handler_errors_total` | fetch/commit 失败与瞬时重试次数 | `KafkaConsumerHandlerErrors` |
+| `app_kafka_consumer_poison_total` | 判定为毒消息并跳过的事件数（`reason` 维度） | `KafkaConsumerPoisonMessages` |
+| `app_kafka_consumer_lag` | 上次 fetch 的 lag 水位（非 group committed lag） | `KafkaConsumerLagHigh` |
+| `app_kafka_consumer_last_processed_timestamp_seconds` | 最近一次提交 offset 的时间 | `KafkaConsumerStalled` |
+
 另见 resource 侧 `app_outbox_*`（积压 / 丢弃），告警规则在 `config/prometheus-event-alerts.yaml`。
 
 ---

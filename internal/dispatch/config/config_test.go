@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/mushroomyuan/vpp-backend/dispatch/options"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
 // TestRepoYAML_OutboundServiceCredentials guards the auth.service block:
@@ -33,6 +34,9 @@ func TestRepoYAML_OutboundServiceCredentials(t *testing.T) {
 	}
 	if len(cfg.Authn.ServiceAudiences) != 1 || cfg.Authn.ServiceAudiences[0] != "vpp-decision-svc" {
 		t.Fatalf("service audiences=%v", cfg.Authn.ServiceAudiences)
+	}
+	if cfg.Kafka.RetryBackoff != opts.Kafka.RetryBackoff || cfg.Kafka.RetryBackoff != platkafka.DefaultRetryBackoff {
+		t.Fatalf("kafka retry-backoff %v", cfg.Kafka.RetryBackoff)
 	}
 }
 

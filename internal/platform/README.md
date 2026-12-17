@@ -55,7 +55,7 @@ Logging → Metrics → Tracing → 业务 Handler
 
 - **postgres**：共享 `Config`（含 DSN 逃生舱）与连接池封装，供 GORM 仓储使用  
 - **redis**：`New` + Ping 校验；各服务用不同 db（如 resource=0、telemetry=1）  
-- **kafka**：producer 工厂 `NewWriter`（acks=all、按 key 哈希分区、可按需同步/异步、`allow-auto-topic-creation` 默认关闭）；topic 与投递语义仍由各服务决定  
+- **kafka**：producer 工厂 `NewWriter`（acks=all、按 key 哈希分区、可按需同步/异步、`allow-auto-topic-creation` 默认关闭）与消费循环 `RunConsumer`（`Class.Commit=true` 才提交，否则按 `Backoff` 重试同一条；`Class` / `HeadersToCarrier` / `PeekEventType` 共用）；消费循环指标用 `NewMetrics(service)` 暴露 `app_kafka_consumer_*`（messages / handler_errors / poison / lag / last_processed），服务注册其 `Collector()`；topic、payload 与投递语义仍由各服务决定  
 
 不包含表结构或业务 SQL。
 
@@ -98,7 +98,7 @@ platform/
 ├── middleware/    # HTTP 中间件
 ├── postgres/      # DB 连接工厂
 ├── redis/         # Redis 客户端
-├── kafka/         # Kafka producer 工厂
+├── kafka/         # Kafka producer 工厂 + 消费循环
 ├── discovery/     # 服务发现（Consul）
 ├── event/         # Kafka 事件契约
 ├── idgen/         # UUIDv7
@@ -112,5 +112,7 @@ platform/
 1. **新服务**：优先接 `server` + `decorator` + `logging` / `telemetry` / `metrics`，可观测性默认一致。  
 2. **跨服务事件**：只改 `event/*` 常量与 payload，再改生产/消费方。  
    生产方统一用 `kafka.NewWriter` 构造 writer（acks=all + 按 key 哈希），不要各自 `&kafka.Writer{...}`；需要"发布成功即已送达"的服务传 `WriterOptions{Sync: true}`。  
+   消费方统一用 `kafka.RunConsumer` 驱动消费循环：handler 返回 `kafka.Class`（`Commit=false` = 退避后原地重试同一条，`Commit=true` = 提交并前进），不要各自写 Fetch/Commit 循环，也不要复制 header→carrier、peek `event_type` 的辅助函数。  
+   消费循环指标统一用 `kafka.NewMetrics(service)`：注册 `Collector()` 并把实例传给 `ConsumerOptions.Metrics`，不要在各服务再定义 `*_consumer_lag` 之类指标。  
 3. **不要**在 platform 里写某服务的领域逻辑或表访问；那属于 `internal/<service>`。  
 4. 基础设施（Kafka / tracing endpoint）未配置时，各服务应能降级启动——具体降级策略由各服务 wiring 决定，platform 提供可选实现。

@@ -172,7 +172,7 @@ func TestDispatchHandle_DedupHit(t *testing.T) {
 
 func TestNewDispatchConsumer_NoBrokers(t *testing.T) {
 	t.Parallel()
-	c := NewDispatchConsumer(DispatchConsumerConfig{}, &stubIngest{}, nil)
+	c := NewDispatchConsumer(DispatchConsumerConfig{}, &stubIngest{}, nil, nil)
 	if c.reader != nil {
 		t.Fatal("expected no-op reader")
 	}

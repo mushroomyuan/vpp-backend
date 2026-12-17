@@ -127,3 +127,6 @@ kafka:
   # produce. Keep this false in production (KAFKA_ALLOW_AUTO_TOPIC_CREATION=false)
   # so a mistyped topic name fails loudly.
   allow-auto-topic-creation: true
+  # Wait before retrying the same message (or a failed fetch) in the consume
+  # loop. Default 2s.
+  retry-backoff: 2s

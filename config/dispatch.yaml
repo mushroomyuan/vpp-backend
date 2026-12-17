@@ -115,3 +115,6 @@ kafka:
   # Local convenience: let the broker create the dispatch topic on first
   # produce. Keep this false in production (KAFKA_ALLOW_AUTO_TOPIC_CREATION=false).
   allow-auto-topic-creation: true
+  # Wait before retrying the same message (or a failed fetch) in the consume
+  # loop. Default 2s.
+  retry-backoff: 2s

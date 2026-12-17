@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
 func TestValidateMappingReconcile(t *testing.T) {
@@ -51,5 +53,28 @@ func TestValidateMappingReconcile(t *testing.T) {
 				t.Fatalf("expected %q, got %s", tc.wantErr, joined)
 			}
 		})
+	}
+}
+
+func TestValidateKafkaRetryBackoff(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	opts := NewOptions()
+	if opts.Kafka.RetryBackoff != platkafka.DefaultRetryBackoff {
+		t.Fatalf("default retry-backoff = %v, want %v", opts.Kafka.RetryBackoff, platkafka.DefaultRetryBackoff)
+	}
+	joined := ""
+	for _, err := range opts.Validate() {
+		joined += err.Error() + "\n"
+	}
+	if strings.Contains(joined, "kafka.retry-backoff") {
+		t.Fatalf("default should be valid: %s", joined)
+	}
+	opts.Kafka.RetryBackoff = 0
+	joined = ""
+	for _, err := range opts.Validate() {
+		joined += err.Error() + "\n"
+	}
+	if !strings.Contains(joined, "kafka.retry-backoff") {
+		t.Fatalf("zero retry-backoff should be rejected: %s", joined)
 	}
 }

@@ -3,6 +3,8 @@ package kafka
 import (
 	"testing"
 
+	segkafka "github.com/segmentio/kafka-go"
+
 	plattelemetry "github.com/mushroomyuan/vpp-backend/platform/telemetry"
 )
 
@@ -33,5 +35,19 @@ func TestMapToHeaders(t *testing.T) {
 		if got[k] != v {
 			t.Fatalf("header %q = %q, want %q", k, got[k], v)
 		}
+	}
+}
+
+func TestHeadersToCarrier(t *testing.T) {
+	t.Parallel()
+
+	if got := HeadersToCarrier(nil); got != nil {
+		t.Fatalf("HeadersToCarrier(nil) = %v, want nil", got)
+	}
+
+	header := segkafka.Header{Key: "traceparent", Value: []byte("tp")}
+	got := HeadersToCarrier([]segkafka.Header{header})
+	if string(got["traceparent"]) != "tp" {
+		t.Fatalf("carrier = %v", got)
 	}
 }

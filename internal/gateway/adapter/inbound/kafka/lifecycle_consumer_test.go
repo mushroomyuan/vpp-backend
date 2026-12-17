@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/segmentio/kafka-go"
 
 	"github.com/mushroomyuan/vpp-backend/gateway/application/command"
+	gatewaydomain "github.com/mushroomyuan/vpp-backend/gateway/domain"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event"
 	resEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
 type stubDisableHandler struct {
@@ -34,16 +37,6 @@ func TestIsInactiveStatus(t *testing.T) {
 	}
 }
 
-func TestPeekEventType(t *testing.T) {
-	t.Parallel()
-	if got := peekEventType([]byte(`{"event_type":"resource.deleted"}`)); got != "resource.deleted" {
-		t.Fatalf("got %q", got)
-	}
-	if got := peekEventType([]byte(`not-json`)); got != "" {
-		t.Fatalf("got %q", got)
-	}
-}
-
 func TestHandleMessage_ResourceDeleted(t *testing.T) {
 	t.Parallel()
 	h := &stubDisableHandler{}
@@ -58,8 +51,8 @@ func TestHandleMessage_ResourceDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if len(h.calls) != 1 || h.calls[0].TenantID != "tenant-env" || h.calls[0].CUCode != "cu-99" {
 		t.Fatalf("calls = %+v", h.calls)
@@ -76,8 +69,8 @@ func TestHandleMessage_ResourceDeleted_TenantFallback(t *testing.T) {
 		Payload:   resEvent.ResourceDeletedPayload{ResourceID: "cu-1", TenantID: "from-payload"},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if h.calls[0].TenantID != "from-payload" {
 		t.Fatalf("tenant = %q", h.calls[0].TenantID)
@@ -96,8 +89,8 @@ func TestHandleMessage_LifecycleChanged(t *testing.T) {
 			Payload: resEvent.LifecycleChangedPayload{ResourceID: "cu", Status: "active"},
 		}
 		body, _ := json.Marshal(env)
-		if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-			t.Fatal(err)
+		if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+			t.Fatalf("class = %+v", class)
 		}
 		if len(h.calls) != 0 {
 			t.Fatal("should skip active")
@@ -113,8 +106,8 @@ func TestHandleMessage_LifecycleChanged(t *testing.T) {
 			Payload: resEvent.LifecycleChangedPayload{ResourceID: "cu-2", Status: "disabled"},
 		}
 		body, _ := json.Marshal(env)
-		if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-			t.Fatal(err)
+		if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+			t.Fatalf("class = %+v", class)
 		}
 		if len(h.calls) != 1 || h.calls[0].CUCode != "cu-2" {
 			t.Fatalf("calls = %+v", h.calls)
@@ -127,15 +120,15 @@ func TestHandleMessage_SkipUnknownAndBadJSON(t *testing.T) {
 	h := &stubDisableHandler{}
 	c := &LifecycleConsumer{handler: h}
 
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: []byte(`not-json`)}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: []byte(`not-json`)}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	env := platEvent.Envelope[map[string]any]{
 		EventType: "resource.created", TenantID: "t", Payload: map[string]any{},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if len(h.calls) != 0 {
 		t.Fatal("unknown/bad should not call handler")
@@ -170,8 +163,8 @@ func TestHandleMessage_PointUpdatedInvalidatesCUAndDoesNotDisable(t *testing.T) 
 		Payload: resEvent.PointUpdatedPayload{PointID: "pt-1", CUID: "cu-1", MetricID: "m"},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if len(h.calls) != 0 {
 		t.Fatal("point update must not disable a mapping")
@@ -192,8 +185,8 @@ func TestHandleMessage_DeletedForwardsSubjectVersion(t *testing.T) {
 		Payload:        resEvent.ResourceDeletedPayload{ResourceID: "cu-1", TenantID: "tenant"},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if len(handler.calls) != 1 {
 		t.Fatalf("calls = %d", len(handler.calls))
@@ -212,8 +205,8 @@ func TestHandleMessage_PointUpdatedWithoutCUUsesPointID(t *testing.T) {
 		Payload:   resEvent.PointUpdatedPayload{PointID: "pt-9", TenantID: "from-payload"},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if len(inv.points) != 1 || inv.points[0] != "from-payload/pt-9" {
 		t.Fatalf("points=%v", inv.points)
@@ -229,8 +222,8 @@ func TestHandleMessage_ImportPointDropsTenant(t *testing.T) {
 		Payload: resEvent.ImportCompletedPayload{TargetType: "point"},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatal(err)
+	if class := c.handleMessage(context.Background(), kafka.Message{Value: body}); !class.Commit {
+		t.Fatalf("class = %+v", class)
 	}
 	if len(inv.tenants) != 1 || inv.tenants[0] != "tenant" {
 		t.Fatalf("tenants=%v", inv.tenants)
@@ -246,7 +239,54 @@ func TestHandleMessage_HandlerError(t *testing.T) {
 		Payload: resEvent.ResourceDeletedPayload{ResourceID: "cu"},
 	}
 	body, _ := json.Marshal(env)
-	if err := c.handleMessage(context.Background(), kafka.Message{Value: body}); err == nil {
-		t.Fatal("want error")
+	class := c.handleMessage(context.Background(), kafka.Message{Value: body})
+	if class.Commit || class.Result != platkafka.ResultRetry {
+		t.Fatalf("class = %+v, want retry without commit", class)
+	}
+}
+
+func TestHandleMessage_HandlerErrorsClassified(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		err    error
+		commit bool
+		result string
+	}{
+		{
+			name:   "missing mapping is already converged",
+			err:    fmt.Errorf("disable mapping on lifecycle.changed: %w", gatewaydomain.ErrMappingNotFound),
+			commit: true,
+			result: platkafka.ResultOK,
+		},
+		{
+			name:   "malformed command is poison",
+			err:    fmt.Errorf("disable mapping: %w", command.ErrInvalidDisableMapping),
+			commit: true,
+			result: platkafka.ResultPoison,
+		},
+		{
+			name:   "db failure retries",
+			err:    errors.New("db down"),
+			commit: false,
+			result: platkafka.ResultRetry,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &LifecycleConsumer{handler: &stubDisableHandler{err: tc.err}}
+			env := platEvent.Envelope[resEvent.ResourceDeletedPayload]{
+				EventType: resEvent.TypeResourceDeleted,
+				TenantID:  "t",
+				Payload:   resEvent.ResourceDeletedPayload{ResourceID: "cu"},
+			}
+			body, _ := json.Marshal(env)
+			class := c.handleMessage(context.Background(), kafka.Message{Value: body})
+			if class.Commit != tc.commit || class.Result != tc.result {
+				t.Fatalf("class = %+v, want commit=%v result=%s", class, tc.commit, tc.result)
+			}
+		})
 	}
 }

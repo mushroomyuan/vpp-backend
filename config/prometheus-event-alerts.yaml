@@ -1,10 +1,12 @@
 # Resource-event delivery and derived-state convergence alerts.
 # Loaded by config/prometheus.yaml via rule_files.
 #
-# Two independent signals are intentionally separated:
+# Independent signals are intentionally separated:
 #   - app_outbox_* (resource)  : can events leave the service at all?
 #   - app_mapping_reconcile_* (gateway) : is the derived mapping state still
 #     converging even when events are lost?
+#   - app_kafka_consumer_* (gateway / dispatch / alarm) : is each consumer loop
+#     keeping up, retrying, or skipping poison messages?
 groups:
   - name: vpp-event-consistency
     rules:
@@ -58,3 +60,62 @@ groups:
             or is not active. This is the safety net working; it also means a
             disable event was lost or delayed. Correlate with
             ResourceOutboxBacklogGrowing / Kafka availability.
+
+  - name: vpp-kafka-consumers
+    rules:
+      - alert: KafkaConsumerLagHigh
+        expr: max by (service, source) (app_kafka_consumer_lag) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer lag high on {{ $labels.service }}/{{ $labels.source }}"
+          description: >-
+            The {{ $labels.source }} consumer on {{ $labels.service }} has been more
+            than 1000 messages behind on its last fetch for 10m. Either the
+            consumer is down, a handler is stuck retrying, or it cannot keep up.
+            Lag is Reader.Stats lag, not group committed lag. See
+            docs/EVENT_CONSISTENCY_RUNBOOK.md section 2.5.
+
+      - alert: KafkaConsumerStalled
+        expr: >-
+          (time() - max by (service, source) (app_kafka_consumer_last_processed_timestamp_seconds) > 900)
+          and on (service, source)
+          (max by (service, source) (app_kafka_consumer_lag) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer stalled on {{ $labels.service }}/{{ $labels.source }}"
+          description: >-
+            The consumer still reports lag but has not committed any message for
+            15m. Check handler_errors and the retry loop logs. See
+            docs/EVENT_CONSISTENCY_RUNBOOK.md section 2.6.
+
+      - alert: KafkaConsumerPoisonMessages
+        expr: increase(app_kafka_consumer_poison_total[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Poison Kafka messages skipped on {{ $labels.service }}/{{ $labels.source }} ({{ $labels.reason }})"
+          description: >-
+            {{ $value }} message(s) could not be processed and were committed to
+            unblock the partition (reason={{ $labels.reason }}). The event is gone
+            from the consumer's point of view: check producer schema/version and
+            whether derived state needs reconcile. See
+            docs/EVENT_CONSISTENCY_RUNBOOK.md section 2.7.
+
+      - alert: KafkaConsumerHandlerErrors
+        expr: increase(app_kafka_consumer_handler_errors_total[10m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer retry/fetch errors on {{ $labels.service }}/{{ $labels.source }}"
+          description: >-
+            More than 10 fetch/commit failures or transient handler retries in 10m
+            and still firing for 5m. With the default 2s backoff one stuck message
+            produces roughly 300 errors per 10m, while a brief broker or DB blip
+            stays well below the threshold. See
+            docs/EVENT_CONSISTENCY_RUNBOOK.md section 2.8.

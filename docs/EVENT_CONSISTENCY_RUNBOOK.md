@@ -1,6 +1,6 @@
 # 事件一致性与对账 Runbook
 
-> 适用服务：`resource`（生产者）、`gateway`（消费者 / 派生状态）。
+> 适用服务：`resource`（生产者）、`gateway` / `dispatch` / `alarm`（消费者）、gateway 派生状态。
 > 相关告警：`config/prometheus-event-alerts.yaml`。
 
 ## 1. 一致性模型（先读这段再看告警）
@@ -9,7 +9,7 @@
 |---|---|---|
 | 写库 + 发事件 | 事务型 outbox + 同步 ack（`Async=false` + acks=all，由 `platform/kafka` 统一构造） | 库改了事件一定落 outbox；`published` = broker 已确认 |
 | 事件投递 | OutboxRelay 批量 + 指数退避 + `dropped` 终态 | at-least-once；毒消息不会无限重试 |
-| 消费 | Gateway lifecycle consumer（快路径） | 秒级收敛 |
+| 消费 | gateway / dispatch / alarm 的消费者（统一 `RunConsumer`） | 秒级收敛；lag / poison 看 `app_kafka_consumer_*` |
 | 收敛兜底 | Gateway `MappingReconciler`（默认 5m 一轮） | 丢事件 / Kafka 长期不可用也能自动修复 |
 | 安全 | decision 的 `resource_revision` fence；gateway 版本守卫 | 绝不用陈旧数据做不可逆动作 |
 
@@ -80,6 +80,54 @@ WHERE tenant_id = '<tenant>' AND cu_code = '<cu-id>' AND status = 'active';
 
 > 重新启用映射仍是**显式操作**（调 `DisableMapping` 的反向管理接口 / 重建 mapping），对账不会自动启用任何东西。
 
+### 2.5 `KafkaConsumerLagHigh`（warning）
+
+症状：`app_kafka_consumer_lag{service,source} > 1000` 持续 10 分钟。
+
+`lag` 来自 kafka-go `Reader.Stats().Lag`（最近一次 fetch 的 high-watermark 差），**不是** consumer group 的 committed lag（group consumer 用不了 `ReadLag`）。它只在上次 fetch 时更新，可能滞后于真实积压。
+
+排查：
+1. 服务是否活着、消费者是否启动：`app_kafka_consumer_messages_total{service,source}` 是否增长；`kafka.brokers` 为空时消费者按设计 no-op（只 warn，不报错）。
+2. 是否卡在 handler 重试：`app_kafka_consumer_handler_errors_total` 是否增长，日志关键字 `kafka: transient ingest, retrying same message`（`component` 为 `LifecycleConsumer` / `CommandResultConsumer` / `AlarmDispatchConsumer` / `AlarmSOEConsumer`）。
+3. 依赖是否变慢或不可用：DB、resource gRPC（gateway）、gateway gRPC（dispatch）。看 error 日志与依赖服务指标。
+4. 消费能力是否不足：看 CPU、单条处理耗时（alarm 的 `alarm_ingest_duration_seconds`）。
+
+处置：依赖恢复后 lag 会自动回落；gateway 的派生状态另有 `MappingReconciler` 兜底，dispatch / alarm 没有对账，长时间积压要评估数据延迟的影响。提高并发只能靠增加分区 + 组内副本（同一分区同一时刻只被一个成员消费）。
+
+### 2.6 `KafkaConsumerStalled`（warning）
+
+症状：`lag > 0` 且 `app_kafka_consumer_last_processed_timestamp_seconds` 距今超过 15 分钟（持续 5 分钟）。
+
+含义比 lag 更明确：**消费者仍有积压，但已经 15 分钟没提交过任何 offset**。常见原因：
+1. 同一条消息瞬时错误无限重试（退避 `kafka.retry-backoff`，默认 2s）——`handler_errors` 会持续增长。
+2. handler 挂死（依赖调用没有超时，被 DB / gRPC 阻塞）。
+3. 永久错误被错误分类为可重试（返回了 `Commit=false`）：日志里 `result/reason` 一直不变。
+
+排查与处置：
+- 先按 2.5 的第 2、3 步查依赖与日志。
+- 依赖恢复后会自动追平；如需丢弃一条确认无用的消息，**不要手工改 offset**：让代码把该错误分类为 poison（`Commit=true`），或在明确接受派生状态不一致的前提下走对账补齐。
+- gateway 的 mapping 最终会由 `MappingReconciler` 修复；dispatch / alarm 的丢失消息需按业务口径处理。
+
+### 2.7 `KafkaConsumerPoisonMessages`（warning）
+
+症状：`increase(app_kafka_consumer_poison_total[15m]) > 0`，标签带 `service` / `source` / `reason`。
+
+poison = 消息被判定为永久不可处理，**已 commit 跳过**（避免卡住分区）。`reason` 常见值：`decode`（信封/payload 解不开）、`invalid`（缺必填字段、domain 拒绝、状态机非法）；alarm 另有 `rule`、`unique`、`fingerprint_collision` 等。
+
+- `decode`：看日志 `kafka: poison ... committing skip` / `failed to deserialise ...`，检查生产方 schema / 版本，或事件是否被写坏。
+- `invalid`：通常是生产方字段与消费方预期不一致，或重复/乱序事件撞上终态；结合日志里的 `error` 判断。
+- 事件已被跳过：gateway 的 mapping 由 `MappingReconciler` 兜底；dispatch 的命令结果丢失会让 task 停到超时；alarm 的告警可能缺失，需按事件 ID 补查。
+- 修复根因后可以对账收敛，但关键业务数据需要人工补齐。
+
+### 2.8 `KafkaConsumerHandlerErrors`（warning）
+
+症状：10 分钟内 `app_kafka_consumer_handler_errors_total` 增量超过 10（持续 5 分钟）。
+
+该计数包括 fetch 失败、commit 失败，以及 handler 返回 `Commit=false` 的瞬时重试（**每次重试都 +1**）。默认 2s 退避下，一条卡住的消息 10 分钟约 300 次。
+
+- 短时 broker / coordinator / DB 抖动通常远低于阈值。
+- 持续增长说明消费者在空转重试：按 2.6 的步骤区分依赖故障和错误分类问题。
+
 ## 3. Kafka 故障期间与恢复后
 
 **期间**（预期行为，不是故障）：
@@ -92,6 +140,7 @@ WHERE tenant_id = '<tenant>' AND cu_code = '<cu-id>' AND status = 'active';
 1. 观察 `app_outbox_pending_rows` 归零、`app_outbox_oldest_pending_age_seconds` 回落。
 2. 观察 `app_mapping_reconcile_drift_total` 是否出现一波增长——出现属正常（对账在修复窗口期留下的 drift），确认后不再增长即可。
 3. 若窗口期内产生了需要清理的脏数据（例如已删 CU 的遥测仍被接收），按业务口径清理，并在 `docs/EVENT_CONSISTENCY_RUNBOOK.md` 记录本次事件。
+4. 观察各消费者 `app_kafka_consumer_lag` 回落；`app_kafka_consumer_poison_total` 不应因重放而增长（出现 `decode` poison 说明事件格式或版本有问题）。
 
 ## 4. 对账开关与事件投递配置
 

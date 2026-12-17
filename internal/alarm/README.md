@@ -216,11 +216,13 @@ alarm_ingest_total{source,result,reason}
 - `result`：`ok` \| `dedup_hit` \| `dropped` \| `poison` \| `retry`
 - `reason`：`none`（ok / dedup_hit）\| `rule` \| `decode` \| `db` \| `unique` \| `fingerprint_collision` \| `transient`
 
-另有 `alarm_ingest_duration_seconds{source}`、`alarm_ack_conflict_total`、`alarm_close_conflict_total`、`alarm_consumer_messages_total`、`alarm_consumer_handler_errors_total`。
+另有 `alarm_ingest_duration_seconds{source}`、`alarm_ack_conflict_total`、`alarm_close_conflict_total`。
+
+消费循环层指标（fetch 数、fetch/commit 失败与瞬时重试、lag、毒消息跳过、最后提交时间）已统一在 platform：`app_kafka_consumer_*{service="alarm",source}`，不再有 `alarm_consumer_*`；说明见 `internal/platform/README.md`，告警与处置见 `config/prometheus-event-alerts.yaml` 与 `docs/EVENT_CONSISTENCY_RUNBOOK.md`。
 
 **Open gauge（进程内）：** `alarm_open_alarms{source}`。新开 +1，close −1，SOE 合单不变。启动时 `CalibrateOpenAlarms` 扫一次 DB 校准；**校准查询不是每 scrape 都跑**，不要周期性 `SELECT COUNT(*) FROM alarms WHERE status <> 'closed'`。
 
-**Lag：** kafka-go `ReadLag()` 不能和 consumer group 一起用。v1 用 `Reader.Stats().Lag`（最近一次 fetch 的 high-watermark 差），不是 group committed lag。真 group lag 是下一刀。
+**Lag：** kafka-go `ReadLag()` 不能和 consumer group 一起用。v1 用 `Reader.Stats().Lag`（最近一次 fetch 的 high-watermark 差，暴露为 `app_kafka_consumer_lag{service="alarm",source}`），不是 group committed lag。真 group lag 是下一刀。
 
 毒消息看 `result="poison"`；数据完整性单独看 `reason="fingerprint_collision"`，不要和 `reason="decode"` 绑同一条阈值。
 
@@ -295,4 +297,4 @@ cd internal/alarm && go run ./cmd/main.go -c ../../config/alarm.yaml
 - SOE 无 Envelope；合成 event_id 依赖 `observed_at` 精度。schema 只接受 v2。
 - 单副本消费者；表已经为分区扩展预留。
 - 恢复事件单独开 info 单，不自动关闭质量 / 陈旧单。无 webhook、无 APISIX `/alarm/*`。
-- `alarm_consumer_lag` 是 Stats 水位，不是 group committed lag。
+- `app_kafka_consumer_lag{service="alarm"}` 是 Stats 水位，不是 group committed lag。

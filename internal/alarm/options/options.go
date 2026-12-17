@@ -3,9 +3,11 @@ package options
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
 // Options holds all configurable parameters for the alarm service.
@@ -85,6 +87,9 @@ type KafkaOptions struct {
 	SOETopic        string   `mapstructure:"soe-topic"`
 	DispatchGroupID string   `mapstructure:"dispatch-group-id"`
 	SOEGroupID      string   `mapstructure:"soe-group-id"`
+	// RetryBackoff is the wait before a consumer retries the same message or a
+	// failed fetch. Defaults to the platform value (2s) and must be positive.
+	RetryBackoff time.Duration `mapstructure:"retry-backoff"`
 }
 
 func NewOptions() *Options {
@@ -123,6 +128,7 @@ func NewOptions() *Options {
 			SOETopic:        "vpp.soe.events",
 			DispatchGroupID: "vpp-alarm-dispatch-events",
 			SOEGroupID:      "vpp-alarm-soe-events",
+			RetryBackoff:    platkafka.DefaultRetryBackoff,
 		},
 	}
 }
@@ -160,6 +166,9 @@ func (o *Options) Validate() []error {
 	}
 	if err := o.Alarm.Auth.Authz.ValidatePolicy(); err != nil {
 		errs = append(errs, err)
+	}
+	if o.Kafka.RetryBackoff <= 0 {
+		errs = append(errs, fmt.Errorf("kafka.retry-backoff must be positive"))
 	}
 	return errs
 }

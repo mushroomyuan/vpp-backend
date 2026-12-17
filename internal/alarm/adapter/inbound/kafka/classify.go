@@ -5,31 +5,31 @@ import (
 
 	"github.com/mushroomyuan/vpp-backend/alarm/application/command"
 	"github.com/mushroomyuan/vpp-backend/alarm/domain"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
-const (
-	ResultOK       = "ok"
-	ResultDedupHit = "dedup_hit"
-	ResultDropped  = "dropped"
-	ResultPoison   = "poison"
-	ResultRetry    = "retry"
+// Class is the shared consumer decision: Commit true commits the offset, false
+// retries the same message. Result and Reason are the labels on
+// alarm_ingest_total.
+type Class = platkafka.Class
 
-	ReasonNone                 = "none"
+const (
+	// ResultOK, ResultDropped, ResultPoison and ResultRetry share the platform
+	// consumer vocabulary; the remaining values are alarm-specific outcomes.
+	ResultOK       = platkafka.ResultOK
+	ResultDedupHit = "dedup_hit"
+	ResultDropped  = platkafka.ResultDropped
+	ResultPoison   = platkafka.ResultPoison
+	ResultRetry    = platkafka.ResultRetry
+
+	ReasonNone                 = platkafka.ReasonNone
 	ReasonRule                 = "rule"
-	ReasonDecode               = "decode"
+	ReasonDecode               = platkafka.ReasonDecode
 	ReasonDB                   = "db"
 	ReasonUnique               = "unique"
 	ReasonFingerprintCollision = "fingerprint_collision"
 	ReasonTransient            = "transient"
 )
-
-// Class is the ingest commit/retry decision. Result/Reason match
-// alarm_ingest_total labels.
-type Class struct {
-	Result string
-	Reason string
-	Commit bool
-}
 
 func Classify(res *command.IngestEventResult, err error) Class {
 	if err != nil {

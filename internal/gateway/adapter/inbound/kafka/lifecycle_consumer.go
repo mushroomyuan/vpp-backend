@@ -6,6 +6,7 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,8 +14,10 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/mushroomyuan/vpp-backend/gateway/application/command"
+	gatewaydomain "github.com/mushroomyuan/vpp-backend/gateway/domain"
 	platEvent "github.com/mushroomyuan/vpp-backend/platform/event"
 	resEvent "github.com/mushroomyuan/vpp-backend/platform/event/resource"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	plattelemetry "github.com/mushroomyuan/vpp-backend/platform/telemetry"
 )
@@ -24,6 +27,9 @@ type LifecycleConsumerConfig struct {
 	Brokers []string
 	Topic   string
 	GroupID string
+	// RetryBackoff is the wait before retrying the same message or a failed
+	// fetch; zero uses platform/kafka's default.
+	RetryBackoff time.Duration
 }
 
 // BindingInvalidator drops cached point bindings. Event handling must not
@@ -38,15 +44,18 @@ type BindingInvalidator interface {
 // mapping state changes. Point and CU events also drop the binding cache.
 //
 // Design decisions:
-//   - at-least-once delivery: offset is committed only after successful handling.
-//   - On handler failure the message is NOT committed so the consumer group
-//     will retry on the next poll.
+//   - at-least-once delivery: the offset is committed only after the handler
+//     reports a Class with Commit set.
+//   - On a transient handler failure the same message is retried in place after
+//     the configured backoff; poison and permanently rejected messages are
+//     committed and skipped.
 //   - When Brokers is empty the consumer is not started (no-op degradation).
 type LifecycleConsumer struct {
 	cfg      LifecycleConsumerConfig
 	reader   *kafka.Reader
 	handler  command.DisableMappingByCUCodeHandler
 	bindings BindingInvalidator
+	metrics  platkafka.ConsumerMetrics
 }
 
 // NewLifecycleConsumer constructs the consumer. If cfg.Brokers is empty
@@ -55,8 +64,9 @@ func NewLifecycleConsumer(
 	cfg LifecycleConsumerConfig,
 	handler command.DisableMappingByCUCodeHandler,
 	bindings BindingInvalidator,
+	metrics platkafka.ConsumerMetrics,
 ) *LifecycleConsumer {
-	c := &LifecycleConsumer{cfg: cfg, handler: handler, bindings: bindings}
+	c := &LifecycleConsumer{cfg: cfg, handler: handler, bindings: bindings, metrics: metrics}
 	if len(cfg.Brokers) == 0 {
 		logrus.Warn("kafka: no brokers configured — lifecycle consumer will not start")
 		return c
@@ -82,45 +92,12 @@ func NewLifecycleConsumer(
 // Run starts the consume loop. It blocks until ctx is cancelled.
 // Designed to be launched in a goroutine / errgroup.
 func (c *LifecycleConsumer) Run(ctx context.Context) error {
-	if c.reader == nil {
-		// No-op mode — wait for context cancellation and exit cleanly.
-		<-ctx.Done()
-		return nil
-	}
-
-	for {
-		msg, err := c.reader.FetchMessage(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				// Normal shutdown — context cancelled.
-				return nil
-			}
-			// Transient broker/coordinator errors (e.g. offsets topic not ready)
-			// must not tear down the whole process via errgroup.
-			logging.Warnf(ctx, logrus.Fields{
-				"component": "LifecycleConsumer",
-				"error":     err.Error(),
-			}, "kafka: fetch message failed, retrying")
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(2 * time.Second):
-			}
-			continue
-		}
-
-		if handleErr := c.handleMessage(ctx, msg); handleErr != nil {
-			// Error already logged inside handleMessage with consumer span context.
-			continue
-		}
-
-		if err := c.reader.CommitMessages(ctx, msg); err != nil {
-			logging.Warnf(ctx, logrus.Fields{
-				"component": "LifecycleConsumer",
-				"error":     err.Error(),
-			}, "kafka: commit failed — message may be reprocessed")
-		}
-	}
+	return platkafka.RunConsumer(ctx, c.reader, platkafka.ConsumerOptions{
+		Component: "LifecycleConsumer",
+		Backoff:   c.cfg.RetryBackoff,
+		Metrics:   c.metrics,
+		Handle:    c.handleMessage,
+	})
 }
 
 // Close shuts down the underlying Kafka reader.
@@ -135,12 +112,13 @@ func (c *LifecycleConsumer) Close() error {
 }
 
 // handleMessage deserialises the envelope and dispatches to the appropriate
-// domain handler based on EventType.
-func (c *LifecycleConsumer) handleMessage(ctx context.Context, msg kafka.Message) (err error) {
-	carrier := kafkaHeadersToCarrier(msg.Headers)
+// domain handler based on EventType. An undecodable envelope is poison and is
+// committed; a handler failure is transient and the same message is retried.
+func (c *LifecycleConsumer) handleMessage(ctx context.Context, msg kafka.Message) (class platkafka.Class) {
+	carrier := platkafka.HeadersToCarrier(msg.Headers)
 
 	// Peek event type for span attrs (best-effort; full parse follows).
-	eventType := peekEventType(msg.Value)
+	eventType := platkafka.PeekEventType(msg.Value)
 
 	ctx, span := plattelemetry.StartKafkaConsumer(ctx, carrier, plattelemetry.KafkaConsumeInfo{
 		Topic:     msg.Topic,
@@ -151,74 +129,79 @@ func (c *LifecycleConsumer) handleMessage(ctx context.Context, msg kafka.Message
 		Offset:    msg.Offset,
 	})
 	defer func() {
-		if err != nil {
-			logging.Errorf(ctx, logrus.Fields{
-				"component": "LifecycleConsumer",
-				"topic":     msg.Topic,
-				"partition": msg.Partition,
-				"offset":    msg.Offset,
-				"error":     err.Error(),
-			}, "kafka: message handling failed, skipping commit for retry")
+		var spanErr error
+		if !class.Commit {
+			spanErr = fmt.Errorf("handle resource event: %s/%s", class.Result, class.Reason)
 		}
-		plattelemetry.EndSpan(span, err)
+		plattelemetry.EndSpan(span, spanErr)
 	}()
 
 	var env platEvent.Envelope[json.RawMessage]
-	if unmarshalErr := json.Unmarshal(msg.Value, &env); unmarshalErr != nil {
-		// Unparseable message — log and skip (commit will happen after return nil).
+	if err := json.Unmarshal(msg.Value, &env); err != nil {
+		// Unparseable message — poison, committed so it cannot block the partition.
 		logging.Warnf(ctx, logrus.Fields{
 			"component": "LifecycleConsumer",
 			"offset":    msg.Offset,
-			"error":     unmarshalErr.Error(),
+			"error":     err.Error(),
 		}, "kafka: failed to deserialise envelope, skipping message")
-		return nil
+		return platkafka.Ack(platkafka.ResultPoison, platkafka.ReasonDecode)
 	}
 
+	var err error
 	switch env.EventType {
 	case resEvent.TypeResourceDeleted:
-		return c.handleResourceDeleted(ctx, env)
+		err = c.handleResourceDeleted(ctx, env)
 
 	case resEvent.TypeLifecycleChanged:
-		return c.handleLifecycleChanged(ctx, env)
+		err = c.handleLifecycleChanged(ctx, env)
 
 	case resEvent.TypePointCreated:
-		return c.handlePointCreated(ctx, env)
+		err = c.handlePointCreated(ctx, env)
 
 	case resEvent.TypePointUpdated:
-		return c.handlePointUpdated(ctx, env)
+		err = c.handlePointUpdated(ctx, env)
 
 	case resEvent.TypePointDeleted:
-		return c.handlePointDeleted(ctx, env)
+		err = c.handlePointDeleted(ctx, env)
 
 	case resEvent.TypeCUUpdated:
-		return c.handleCUUpdated(ctx, env)
+		err = c.handleCUUpdated(ctx, env)
 
 	case resEvent.TypeImportCompleted:
-		return c.handleImportCompleted(ctx, env)
+		err = c.handleImportCompleted(ctx, env)
 
 	default:
 		// Site, asset, and rename events do not change a CU's point bindings.
-		return nil
+		return platkafka.Ack(platkafka.ResultDropped, platkafka.ReasonNone)
 	}
+	if err != nil {
+		class = classifyHandlerError(err)
+		logging.Errorf(ctx, logrus.Fields{
+			"component": "LifecycleConsumer",
+			"topic":     msg.Topic,
+			"partition": msg.Partition,
+			"offset":    msg.Offset,
+			"error":     err.Error(),
+			"result":    class.Result,
+			"reason":    class.Reason,
+		}, "kafka: message handling failed")
+		return class
+	}
+	return platkafka.Ack(platkafka.ResultOK, platkafka.ReasonNone)
 }
 
-func kafkaHeadersToCarrier(headers []kafka.Header) plattelemetry.MapCarrier {
-	if len(headers) == 0 {
-		return nil
+// classifyHandlerError maps a handler failure to a commit/retry decision. A
+// mapping that disappeared between lookup and update is already converged, and
+// a malformed command is permanent; everything else (DB, transport) is retried.
+func classifyHandlerError(err error) platkafka.Class {
+	switch {
+	case errors.Is(err, command.ErrInvalidDisableMapping):
+		return platkafka.Ack(platkafka.ResultPoison, platkafka.ReasonInvalid)
+	case errors.Is(err, gatewaydomain.ErrMappingNotFound):
+		return platkafka.Ack(platkafka.ResultOK, platkafka.ReasonNone)
+	default:
+		return platkafka.Retry(platkafka.ResultRetry, platkafka.ReasonHandler)
 	}
-	c := make(plattelemetry.MapCarrier, len(headers))
-	for _, h := range headers {
-		c[h.Key] = string(h.Value)
-	}
-	return c
-}
-
-func peekEventType(value []byte) string {
-	var head struct {
-		EventType string `json:"event_type"`
-	}
-	_ = json.Unmarshal(value, &head)
-	return head.EventType
 }
 
 func (c *LifecycleConsumer) handleResourceDeleted(

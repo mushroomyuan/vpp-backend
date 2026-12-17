@@ -41,7 +41,7 @@ type DispatchTask struct {
 // Start transitions the task from Pending to Running.
 func (t *DispatchTask) Start() error {
 	if t.Status != TaskStatusPending {
-		return fmt.Errorf("dispatch: task %s cannot start from %q", t.ID, t.Status)
+		return fmt.Errorf("%w: task %s cannot start from %q", ErrInvalidTransition, t.ID, t.Status)
 	}
 	now := time.Now()
 	t.Status = TaskStatusRunning
@@ -52,7 +52,7 @@ func (t *DispatchTask) Start() error {
 // Complete transitions the task from Running to Completed.
 func (t *DispatchTask) Complete() error {
 	if t.Status != TaskStatusRunning {
-		return fmt.Errorf("dispatch: task %s cannot complete from %q", t.ID, t.Status)
+		return fmt.Errorf("%w: task %s cannot complete from %q", ErrInvalidTransition, t.ID, t.Status)
 	}
 	now := time.Now()
 	t.Status = TaskStatusCompleted
@@ -63,7 +63,7 @@ func (t *DispatchTask) Complete() error {
 // Fail transitions the task from Running to Failed.
 func (t *DispatchTask) Fail() error {
 	if t.Status != TaskStatusRunning {
-		return fmt.Errorf("dispatch: task %s cannot fail from %q", t.ID, t.Status)
+		return fmt.Errorf("%w: task %s cannot fail from %q", ErrInvalidTransition, t.ID, t.Status)
 	}
 	now := time.Now()
 	t.Status = TaskStatusFailed

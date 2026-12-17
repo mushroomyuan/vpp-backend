@@ -5,6 +5,7 @@ import (
 
 	"github.com/mushroomyuan/vpp-backend/alarm/domain/model"
 	"github.com/mushroomyuan/vpp-backend/alarm/options"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 )
 
 func TestCreateFromOptions_Defaults(t *testing.T) {
@@ -28,6 +29,9 @@ func TestCreateFromOptions_Defaults(t *testing.T) {
 	}
 	if cfg.Kafka.DispatchGroupID != "vpp-alarm-dispatch-events" {
 		t.Fatalf("kafka %+v", cfg.Kafka)
+	}
+	if cfg.Kafka.RetryBackoff != opts.Kafka.RetryBackoff || cfg.Kafka.RetryBackoff != platkafka.DefaultRetryBackoff {
+		t.Fatalf("kafka retry-backoff %v", cfg.Kafka.RetryBackoff)
 	}
 }
 

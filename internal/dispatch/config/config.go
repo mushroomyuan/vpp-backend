@@ -52,6 +52,9 @@ type KafkaConfig struct {
 	GroupID       string
 	// AllowAutoTopicCreation applies to the task-event producer.
 	AllowAutoTopicCreation bool
+	// RetryBackoff is the wait before the consumer retries the same message or
+	// a failed fetch.
+	RetryBackoff time.Duration
 }
 
 // RateLimitConfig holds ready-to-use limiters resolved from
@@ -92,6 +95,7 @@ func CreateFromOptions(opts *options.Options) *Config {
 			DispatchTopic:          opts.Kafka.DispatchTopic,
 			GroupID:                opts.Kafka.GroupID,
 			AllowAutoTopicCreation: opts.Kafka.AllowAutoTopicCreation,
+			RetryBackoff:           opts.Kafka.RetryBackoff,
 		},
 		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{

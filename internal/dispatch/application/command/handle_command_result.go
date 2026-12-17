@@ -2,15 +2,21 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	appport "github.com/mushroomyuan/vpp-backend/dispatch/application/port"
+	"github.com/mushroomyuan/vpp-backend/dispatch/domain"
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain/model"
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain/port"
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain/service"
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
 )
+
+// ErrInvalidCommandResult reports a command.completed event that cannot be
+// applied because command_id or result is missing. Retrying cannot fix it.
+var ErrInvalidCommandResult = errors.New("dispatch: invalid command result")
 
 // HandleCommandResult is driven by the Kafka command-result consumer.
 // It advances the task state machine for a single command outcome and may
@@ -67,10 +73,10 @@ func NewHandleCommandResultHandler(
 
 func (h handleCommandResultHandler) Handle(ctx context.Context, cmd HandleCommandResult) (any, error) {
 	if strings.TrimSpace(cmd.CommandID) == "" {
-		return nil, fmt.Errorf("command_id is required")
+		return nil, fmt.Errorf("%w: command_id is required", ErrInvalidCommandResult)
 	}
 	if cmd.Result == nil {
-		return nil, fmt.Errorf("result is required")
+		return nil, fmt.Errorf("%w: result is required", ErrInvalidCommandResult)
 	}
 
 	task, err := h.helper.taskRepo.FindByCommandID(ctx, cmd.CommandID)
@@ -80,7 +86,7 @@ func (h handleCommandResultHandler) Handle(ctx context.Context, cmd HandleComman
 
 	_, existing := task.FindCommand(cmd.CommandID)
 	if existing == nil {
-		return nil, fmt.Errorf("command %s not found in task %s", cmd.CommandID, task.ID)
+		return nil, fmt.Errorf("%w: %s in task %s", domain.ErrCommandNotFound, cmd.CommandID, task.ID)
 	}
 	// Idempotency: ignore late/duplicate Kafka events for terminal commands.
 	if existing.IsTerminal() {

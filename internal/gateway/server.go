@@ -38,6 +38,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
 	"github.com/mushroomyuan/vpp-backend/platform/authz"
+	platkafka "github.com/mushroomyuan/vpp-backend/platform/kafka"
 	"github.com/mushroomyuan/vpp-backend/platform/metrics"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/grpcauth"
 	"github.com/mushroomyuan/vpp-backend/platform/middleware/keyauth"
@@ -103,6 +104,12 @@ func createServer(
 	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
 		metricsCancel()
 		return nil, fmt.Errorf("register authn metrics: %w", err)
+	}
+
+	consumerMetrics := platkafka.NewMetrics(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(consumerMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register kafka consumer metrics: %w", err)
 	}
 
 	var userVerifier, serviceVerifier *jwt.Verifier
@@ -221,12 +228,14 @@ func createServer(
 
 	lifecycleConsumer := kafkasub.NewLifecycleConsumer(
 		kafkasub.LifecycleConsumerConfig{
-			Brokers: appCfg.Kafka.Brokers,
-			Topic:   appCfg.Kafka.Topic,
-			GroupID: appCfg.Kafka.GroupID,
+			Brokers:      appCfg.Kafka.Brokers,
+			Topic:        appCfg.Kafka.Topic,
+			GroupID:      appCfg.Kafka.GroupID,
+			RetryBackoff: appCfg.Kafka.RetryBackoff,
 		},
 		app.Commands.DisableMappingByCUCode,
 		bindingCache,
+		consumerMetrics,
 	)
 
 	// Mapping reconciler: the convergence half of resource-event consumption. It

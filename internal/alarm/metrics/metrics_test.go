@@ -77,7 +77,7 @@ func TestMetrics_OpenGaugeProcessLocal(t *testing.T) {
 	}
 }
 
-func TestMetrics_AckCloseConflictAndConsumer(t *testing.T) {
+func TestMetrics_AckCloseConflict(t *testing.T) {
 	t.Parallel()
 	reg := prometheus.NewRegistry()
 	m := New()
@@ -88,17 +88,11 @@ func TestMetrics_AckCloseConflictAndConsumer(t *testing.T) {
 	m.AckConflict()
 	m.AckConflict()
 	m.CloseConflict()
-	m.IncConsumerMessages(SourceDispatch)
-	m.IncConsumerHandlerErrors(SourceDispatch)
-	m.SetConsumerLag(SourceSOE, 7)
 
 	body := scrape(t, reg)
 	for _, want := range []string{
 		`alarm_ack_conflict_total 2`,
 		`alarm_close_conflict_total 1`,
-		`alarm_consumer_messages_total{source="dispatch"} 1`,
-		`alarm_consumer_handler_errors_total{source="dispatch"} 1`,
-		`alarm_consumer_lag{source="soe"} 7`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q\n%s", want, body)
@@ -115,9 +109,6 @@ func TestMetrics_NilSafe(t *testing.T) {
 	m.SetOpenCount(SourceDispatch, 1)
 	m.AckConflict()
 	m.CloseConflict()
-	m.IncConsumerMessages(SourceSOE)
-	m.IncConsumerHandlerErrors(SourceSOE)
-	m.SetConsumerLag(SourceSOE, 1)
 	if m.Collector() == nil {
 		t.Fatal("nil collector")
 	}

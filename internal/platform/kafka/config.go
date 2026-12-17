@@ -1,8 +1,8 @@
-// Package kafka provides the shared Kafka producer factory used by every
-// service that publishes events. It mirrors platform/postgres and
-// platform/redis: the client-level configuration and construction live here,
-// while each service keeps its own topic choice, payload shape, and delivery
-// strategy.
+// Package kafka provides the shared Kafka producer factory and consume loop
+// used by every service that publishes or consumes events. It mirrors
+// platform/postgres and platform/redis: the client-level configuration and
+// construction live here, while each service keeps its own topic choice,
+// payload shape, and delivery strategy.
 //
 // Two invariants are deliberately not configurable. Every writer acknowledges
 // with acks=all, so an acknowledged batch survives the loss of a partition
