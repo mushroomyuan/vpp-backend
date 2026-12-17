@@ -33,6 +33,8 @@ gateway:
       allowlist:
         - method: /gatewaypb.GatewayService/ExecuteCommand
           callers: [vpp-dispatch-svc]
+        - method: /gatewaypb.GatewayService/GetCommandStatus
+          callers: [vpp-dispatch-svc]
     # Inbound API-key verification for the EMS ingest endpoint (external systems).
     # Pilot: static keys; production moves to a hashed registry.
     external:

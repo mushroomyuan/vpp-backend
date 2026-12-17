@@ -179,6 +179,7 @@ func createServer(
 
 	mappingInfra := infrapg.NewMappingRepository(pg)
 	mappingRepo := adapterpostgres.NewMappingRepositoryPostgres(mappingInfra)
+	commandExecutions := adapterpostgres.NewCommandExecutionRepositoryPostgres(infrapg.NewCommandExecutionRepository(pg))
 
 	telemetryClient, err := telemetrygrpc.NewTelemetryGRPCClient(telemetryCfg)
 	if err != nil {
@@ -218,12 +219,13 @@ func createServer(
 	})
 
 	app := application.NewApplication(application.Dependencies{
-		MappingRepo:     mappingRepo,
-		Bindings:        bindingCache,
-		TelemetryClient: telemetryClient,
-		EMSClient:       emsClient,
-		CommandEvents:   commandEventPublisher,
-		Metrics:         metricsClient,
+		MappingRepo:       mappingRepo,
+		CommandExecutions: commandExecutions,
+		Bindings:          bindingCache,
+		TelemetryClient:   telemetryClient,
+		EMSClient:         emsClient,
+		CommandEvents:     commandEventPublisher,
+		Metrics:           metricsClient,
 	})
 
 	lifecycleConsumer := kafkasub.NewLifecycleConsumer(

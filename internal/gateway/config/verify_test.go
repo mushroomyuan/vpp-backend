@@ -34,12 +34,17 @@ func TestLoadAuthConfig(t *testing.T) {
 	if len(cfg.Authn.ServiceAudiences) != 1 || cfg.Authn.ServiceAudiences[0] != "vpp-dispatch-svc" {
 		t.Fatalf("service audiences=%v", cfg.Authn.ServiceAudiences)
 	}
-	if len(cfg.Authn.Rules) != 1 {
+	if len(cfg.Authn.Rules) != 2 {
 		t.Fatalf("rules=%d", len(cfg.Authn.Rules))
 	}
-	rule := cfg.Authn.Rules["/gatewaypb.GatewayService/ExecuteCommand"]
-	if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-dispatch-svc" {
-		t.Fatalf("ExecuteCommand rule=%+v", rule)
+	for _, method := range []string{
+		"/gatewaypb.GatewayService/ExecuteCommand",
+		"/gatewaypb.GatewayService/GetCommandStatus",
+	} {
+		rule := cfg.Authn.Rules[method]
+		if len(rule.Callers) != 1 || rule.Callers[0] != "vpp-dispatch-svc" {
+			t.Fatalf("%s rule=%+v", method, rule)
+		}
 	}
 	if !cfg.Authn.ExternalEnabled {
 		t.Fatal("ExternalEnabled should be true (gateway verifies EMS ingest API keys)")

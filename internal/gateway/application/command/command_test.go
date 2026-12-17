@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -291,6 +292,7 @@ func TestExecuteCommand(t *testing.T) {
 		t.Parallel()
 		src := &stubBindings{}
 		h := executeCommandHandler{
+			executions:  newStubExecutionRepo(),
 			mappingRepo: &stubMappingRepo{}, bindings: src, emsClient: &stubEMSClient{}, publisher: &stubPublisher{},
 		}
 		for _, cmd := range []ExecuteCommand{
@@ -314,6 +316,7 @@ func TestExecuteCommand(t *testing.T) {
 		ems := &stubEMSClient{}
 		pub := &stubPublisher{}
 		h := executeCommandHandler{
+			executions:  newStubExecutionRepo(),
 			mappingRepo: repo, bindings: &stubBindings{snap: writableSetpoint()}, emsClient: ems, publisher: pub,
 		}
 
@@ -352,6 +355,7 @@ func TestExecuteCommand(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				h := executeCommandHandler{
+					executions:  newStubExecutionRepo(),
 					mappingRepo: &stubMappingRepo{byCU: activeMapping()},
 					bindings:    tc.src, emsClient: ems, publisher: pub,
 				}
@@ -367,6 +371,7 @@ func TestExecuteCommand(t *testing.T) {
 		t.Parallel()
 		repo := &stubMappingRepo{byCU: activeMapping()}
 		h := executeCommandHandler{
+			executions:  newStubExecutionRepo(),
 			mappingRepo: repo,
 			bindings:    &stubBindings{snap: writableSetpoint()},
 			emsClient:   &stubEMSClient{},
@@ -383,6 +388,7 @@ func TestExecuteCommand(t *testing.T) {
 		ems := &stubEMSClient{}
 		src := &stubBindings{}
 		h1 := executeCommandHandler{
+			executions:  newStubExecutionRepo(),
 			mappingRepo: &stubMappingRepo{getCUErr: domain.ErrMappingNotFound},
 			bindings:    src, emsClient: ems, publisher: &stubPublisher{},
 		}
@@ -393,6 +399,7 @@ func TestExecuteCommand(t *testing.T) {
 		m := activeMapping()
 		m.Disable()
 		h2 := executeCommandHandler{
+			executions:  newStubExecutionRepo(),
 			mappingRepo: &stubMappingRepo{byCU: m},
 			bindings:    src, emsClient: ems, publisher: &stubPublisher{},
 		}
@@ -405,6 +412,7 @@ func TestExecuteCommand(t *testing.T) {
 		t.Parallel()
 		ems := &stubEMSClient{}
 		h := executeCommandHandler{
+			executions:  newStubExecutionRepo(),
 			mappingRepo: &stubMappingRepo{byCU: activeMapping()},
 			bindings:    &stubBindings{err: errors.New("resource down")},
 			emsClient:   ems, publisher: &stubPublisher{},
@@ -463,5 +471,272 @@ func TestDisableMappingByCUCode(t *testing.T) {
 	}
 	if repoLegacy.disabledID != "m1" || repoLegacy.disabledVersion != 0 {
 		t.Fatalf("legacy disable id=%q version=%d", repoLegacy.disabledID, repoLegacy.disabledVersion)
+	}
+}
+
+// stubExecutionRepo models the claim/conditional-update contract in memory.
+type stubExecutionRepo struct {
+	mu          sync.Mutex
+	records     map[string]*model.CommandExecution
+	claimErr    error
+	getErr      error
+	updateErr   error
+	claimCalls  int
+	updateCalls int
+}
+
+func newStubExecutionRepo() *stubExecutionRepo {
+	return &stubExecutionRepo{records: make(map[string]*model.CommandExecution)}
+}
+
+func (r *stubExecutionRepo) Claim(_ context.Context, e *model.CommandExecution) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.claimCalls++
+	if r.claimErr != nil {
+		return false, r.claimErr
+	}
+	if _, ok := r.records[e.CommandID]; ok {
+		return false, nil
+	}
+	c := *e
+	r.records[e.CommandID] = &c
+	return true, nil
+}
+
+func (r *stubExecutionRepo) Get(_ context.Context, tenantID, commandID string) (*model.CommandExecution, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
+	rec, ok := r.records[commandID]
+	if !ok || rec.TenantID != tenantID {
+		return nil, domain.ErrCommandNotFound
+	}
+	c := *rec
+	return &c, nil
+}
+
+func (r *stubExecutionRepo) UpdateState(_ context.Context, e *model.CommandExecution, expected model.CommandExecutionStatus) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updateCalls++
+	if r.updateErr != nil {
+		return false, r.updateErr
+	}
+	rec, ok := r.records[e.CommandID]
+	if !ok || rec.TenantID != e.TenantID || rec.Status != expected {
+		return false, nil
+	}
+	c := *e
+	c.Version = rec.Version + 1
+	r.records[e.CommandID] = &c
+	return true, nil
+}
+
+func (r *stubExecutionRepo) put(e *model.CommandExecution) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := *e
+	r.records[c.CommandID] = &c
+}
+
+func (r *stubExecutionRepo) record(commandID string) *model.CommandExecution {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.records[commandID]
+	if !ok {
+		return nil
+	}
+	c := *rec
+	return &c
+}
+
+func testDuplicateCommand() ExecuteCommand {
+	return ExecuteCommand{
+		CommandID: "dup-1", TenantID: "tenant", CUCode: "cu-1",
+		PointKey: string(contracts.MetricElectricalActivePowerSetpoint), Value: -8,
+	}
+}
+
+func TestExecuteCommandDuplicateIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubExecutionRepo()
+	mappings := &stubMappingRepo{byCU: activeMapping()}
+	bindings := &stubBindings{snap: writableSetpoint()}
+	ems := &stubEMSClient{}
+	pub := &stubPublisher{}
+	h := executeCommandHandler{
+		mappingRepo: mappings, executions: repo, bindings: bindings, emsClient: ems, publisher: pub,
+	}
+	cmd := testDuplicateCommand()
+
+	if _, err := h.Handle(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if ems.n != 1 || pub.n != 1 || repo.claimCalls != 1 {
+		t.Fatalf("first call ems=%d pub=%d claims=%d", ems.n, pub.n, repo.claimCalls)
+	}
+
+	// The mapping is disabled after acceptance; a duplicate call must use the
+	// recorded state and must not re-validate current mappings or bindings.
+	mappings.byCU.Disable()
+	if _, err := h.Handle(ctx, cmd); err != nil {
+		t.Fatalf("duplicate after mapping disabled: %v", err)
+	}
+	if ems.n != 1 || bindings.n != 1 || repo.claimCalls != 1 {
+		t.Fatalf("duplicate re-executed: ems=%d loads=%d claims=%d", ems.n, bindings.n, repo.claimCalls)
+	}
+	if pub.n != 2 {
+		t.Fatalf("succeeded duplicate should re-publish terminal event once, pub=%d", pub.n)
+	}
+	if rec := repo.record(cmd.CommandID); rec == nil || rec.Status != model.CommandExecutionSucceeded {
+		t.Fatalf("record=%+v", rec)
+	}
+}
+
+func TestExecuteCommandDuplicateConflict(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubExecutionRepo()
+	h := executeCommandHandler{
+		mappingRepo: &stubMappingRepo{byCU: activeMapping()},
+		executions:  repo,
+		bindings:    &stubBindings{snap: writableSetpoint()},
+		emsClient:   &stubEMSClient{},
+		publisher:   &stubPublisher{},
+	}
+	cmd := testDuplicateCommand()
+	if _, err := h.Handle(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := cmd
+	changed.Value = -7
+	_, err := h.Handle(ctx, changed)
+	if !errors.Is(err, domain.ErrCommandConflict) {
+		t.Fatalf("want ErrCommandConflict, got %v", err)
+	}
+	if rec := repo.record(cmd.CommandID); rec == nil || rec.Status != model.CommandExecutionSucceeded {
+		t.Fatalf("record changed by conflicting request: %+v", rec)
+	}
+}
+
+func TestExecuteCommandDuplicateFailedDoesNotResend(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubExecutionRepo()
+	ems := &stubEMSClient{err: errors.New("device offline")}
+	pub := &stubPublisher{}
+	h := executeCommandHandler{
+		mappingRepo: &stubMappingRepo{byCU: activeMapping()},
+		executions:  repo,
+		bindings:    &stubBindings{snap: writableSetpoint()},
+		emsClient:   ems,
+		publisher:   pub,
+	}
+	cmd := testDuplicateCommand()
+
+	if _, err := h.Handle(ctx, cmd); err == nil {
+		t.Fatal("first call should fail")
+	}
+	if ems.n != 1 || pub.n != 0 {
+		t.Fatalf("failed call ems=%d pub=%d", ems.n, pub.n)
+	}
+	if rec := repo.record(cmd.CommandID); rec == nil || rec.Status != model.CommandExecutionFailed || rec.ErrorCode != "ems_send_failed" {
+		t.Fatalf("failed record=%+v", rec)
+	}
+
+	if _, err := h.Handle(ctx, cmd); err == nil {
+		t.Fatal("duplicate of failed record should fail")
+	}
+	if ems.n != 1 || pub.n != 0 {
+		t.Fatalf("duplicate of failed record emitted/re-sent: ems=%d pub=%d", ems.n, pub.n)
+	}
+}
+
+func TestExecuteCommandClaimFailureDoesNotSend(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubExecutionRepo()
+	repo.claimErr = errors.New("db down")
+	ems := &stubEMSClient{}
+	pub := &stubPublisher{}
+	h := executeCommandHandler{
+		mappingRepo: &stubMappingRepo{byCU: activeMapping()},
+		executions:  repo,
+		bindings:    &stubBindings{snap: writableSetpoint()},
+		emsClient:   ems,
+		publisher:   pub,
+	}
+	if _, err := h.Handle(ctx, testDuplicateCommand()); err == nil {
+		t.Fatal("claim error should fail the call")
+	}
+	if ems.n != 0 || pub.n != 0 {
+		t.Fatalf("claim error still reached external side effects: ems=%d pub=%d", ems.n, pub.n)
+	}
+}
+
+func TestExecuteCommandDoesNotRevealOtherTenantsCommand(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubExecutionRepo()
+	other, err := model.NewCommandExecution(
+		"dup-1", "other-tenant", "cu-1", "point", "hash", "ems", "dev-1", time.Now(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.put(other)
+	ems := &stubEMSClient{}
+	pub := &stubPublisher{}
+	h := executeCommandHandler{
+		mappingRepo: &stubMappingRepo{byCU: activeMapping()},
+		executions:  repo,
+		bindings:    &stubBindings{snap: writableSetpoint()},
+		emsClient:   ems,
+		publisher:   pub,
+	}
+	cmd := testDuplicateCommand()
+	_, err = h.Handle(ctx, cmd)
+	if !errors.Is(err, domain.ErrCommandConflict) {
+		t.Fatalf("want ErrCommandConflict, got %v", err)
+	}
+	if ems.n != 0 || pub.n != 0 {
+		t.Fatalf("cross-tenant duplicate reached side effects: ems=%d pub=%d", ems.n, pub.n)
+	}
+}
+
+func TestExecuteCommandDuplicateInFlight(t *testing.T) {
+	ctx := context.Background()
+	cmd := testDuplicateCommand()
+	execution, err := model.NewCommandExecution(
+		cmd.CommandID, cmd.TenantID, cmd.CUCode, cmd.PointKey, commandRequestHash(cmd),
+		"ems-sg", "dev-1", time.Now(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := execution.MarkExecuting(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	repo := newStubExecutionRepo()
+	repo.put(execution)
+	ems := &stubEMSClient{}
+	pub := &stubPublisher{}
+	bindings := &stubBindings{snap: writableSetpoint()}
+	h := executeCommandHandler{
+		mappingRepo: &stubMappingRepo{getCUErr: errors.New("mapping must not be consulted on duplicate")},
+		executions:  repo,
+		bindings:    bindings,
+		emsClient:   ems,
+		publisher:   pub,
+	}
+	res, err := h.Handle(ctx, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExternalSystem != "ems-sg" || res.ExternalID != "dev-1" {
+		t.Fatalf("response=%+v", res)
+	}
+	if ems.n != 0 || pub.n != 0 || bindings.n != 0 {
+		t.Fatalf("in-flight duplicate caused work: ems=%d pub=%d binds=%d", ems.n, pub.n, bindings.n)
 	}
 }

@@ -59,6 +59,8 @@ func TestToGRPCError(t *testing.T) {
 		{domain.ErrMappingDisabled, codes.FailedPrecondition},
 		{domain.ErrMappingConflict, codes.AlreadyExists},
 		{domain.ErrCommandRejected, codes.FailedPrecondition},
+		{domain.ErrCommandNotFound, codes.NotFound},
+		{domain.ErrCommandConflict, codes.AlreadyExists},
 		{errors.New("tenant_id is required"), codes.InvalidArgument},
 		{errors.New("invalid telemetry"), codes.InvalidArgument},
 		{errors.New("boom"), codes.Internal},

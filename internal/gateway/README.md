@@ -90,22 +90,32 @@ EMS HTTP POST
 
 ```
 dispatch gRPC ExecuteCommand
-  { TenantID, CUCode, PointKey=canonical MetricID, Value=canonical }
+  { CommandID, TenantID, CUCode, PointKey=canonical MetricID, Value=canonical }
        │
        ▼
-[1] 反查 device_mappings（tenant + cu_code）
+[1] 按 (tenant_id, command_id) 查 command_executions
+       │  已存在：accepted/executing 返回受理；succeeded 重发终态事件；
+       │           failed 返回失败；不再次调用 EMS
+       ▼
+[2] 反查 device_mappings（tenant + cu_code）
        │
        ▼
-[2] 按 (tenant, cu, metric_id) 取绑定，逆转换
+[3] 按 (tenant, cu, metric_id) 取绑定，逆转换
        │  raw = (canonical - offset) / scale
        │  缓存回退、revision 不一致、不可写、越界、不可逆 → 拒绝，不下发
        ▼
-[3] EMSClient.SendCommand(external_system, external_id, external_address, raw)
+[4] Claim 写入 command_executions（command_id 主键幂等）
+       │  accepted → executing
+       ▼
+[5] EMSClient.SendCommand(external_system, external_id, external_address, raw)
        │  ExternalSystem=simulator → adapter/outbound/simulator
        │  其它 → ems_log（仅打日志）
+       │  成功 → succeeded；失败 → failed（错误写入记录）
        ▼
-[4] 返回 { ExternalID, ExternalSystem }
+[6] 成功：保存终态后发布 command.completed；返回 { ExternalID, ExternalSystem }
 ```
+
+> 同步响应只表示 gateway 已受理；同一 `command_id` 的重复请求不会再次下发。命令状态可由 `GetCommandStatus` 查询，最终结果仍以 `command.completed` 事件为准。当前 `ems_log` / `simulator` 是同步适配器，`executing` 状态只覆盖 gateway 调用 EMS 的窗口；真实异步 EMS 回调在后续阶段接入。
 
 ---
 
@@ -113,7 +123,7 @@ dispatch gRPC ExecuteCommand
 
 ### Postgres — 设备映射表
 
-Schema 定义见 `migrations/gateway/000001_init.up.sql`，由 compose init 脚本自动建库建表。
+Schema 定义见 `migrations/gateway/`（`000001` 设备映射、`000002` mapping resource version、`000003` 命令执行记录），由 compose init 脚本自动建库建表。
 
 ```sql
 device_mappings (
@@ -131,6 +141,32 @@ device_mappings (
 ```
 
 > 映射仍不校验 CU 是否存在，由运维显式创建。遥测上行会按 CU 调用 Resource `ListPoints` 读取点绑定并短时缓存。
+
+### Postgres — 命令执行记录表
+
+`command_executions` 记录被 gateway 受理的控制命令，是命令执行事实的平台内载体。迁移见 `migrations/gateway/000003_command_executions.up.sql`，表结构：
+
+```sql
+command_executions (
+    command_id      VARCHAR(64)  PRIMARY KEY,  -- 幂等键
+    tenant_id       VARCHAR(64)  NOT NULL,
+    cu_code         VARCHAR(128) NOT NULL,
+    point_key       VARCHAR(128) NOT NULL,
+    request_hash    CHAR(64)     NOT NULL,     -- 同 command_id 不同请求 → 冲突
+    external_system VARCHAR(64)  NOT NULL,
+    external_id     VARCHAR(128) NOT NULL,
+    status          VARCHAR(16)  NOT NULL,     -- accepted/executing/succeeded/failed
+    error_code      VARCHAR(64)  NOT NULL DEFAULT '',
+    error_message   TEXT         NOT NULL DEFAULT '',
+    accepted_at     TIMESTAMPTZ  NOT NULL,
+    ack_at          TIMESTAMPTZ,
+    finished_at     TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ  NOT NULL,
+    version         BIGINT       NOT NULL DEFAULT 1
+)
+```
+
+`command_id` 主键就是幂等认领：只有插入成功的调用才会调用 EMS。状态推进使用 `WHERE command_id = ? AND status = ?` 条件更新，防止并发覆盖。命令校验失败（参数/映射/绑定）不写记录；已受理但未成功下发或进程崩溃后的续传策略在后续阶段实现。
 
 ### 派生状态对账（MappingReconciler）
 
@@ -176,7 +212,8 @@ proto 定义见 `api/gateway/proto/gateway.proto`。
 
 | RPC | 方向 | 说明 |
 |---|---|---|
-| `ExecuteCommand` | Write | 内部 CUCode → 外部设备 ID，下发控制指令 |
+| `ExecuteCommand` | Write | 内部 CUCode → 外部设备 ID，受理并记录命令；重复 `command_id` 幂等 |
+| `GetCommandStatus` | Read | 按 `tenant_id + command_id` 查询命令执行状态（阶段 2 起供 dispatch 对账） |
 
 ---
 
@@ -480,14 +517,17 @@ curl -s -X POST "${BASE}/mappings" \
 
 ```bash
 grpcurl -plaintext -d '{
-  "TenantID": "001",
-  "CUCode":   "cu-001",
-  "PointKey": "electrical.active_power_setpoint.v1",
+  "CommandID": "0190a8c0-0000-7000-8000-000000000001",
+  "TenantID":  "001",
+  "CUCode":    "cu-001",
+  "PointKey":  "electrical.active_power_setpoint.v1",
   "FloatValue": -20
 }' 127.0.0.1:5005 gatewaypb.GatewayService/ExecuteCommand
 ```
 
 `PointKey` 是 canonical MetricID。该 CU 上要有可写绑定，Gateway 才把值逆转换后发给设备。没有绑定、缓存回退、revision 不一致或越界时，命令会被拒绝。
+
+同步响应只表示 Gateway 已受理；同一 `CommandID` 重复调用不会再次调用 EMS。终态可查 `GetCommandStatus(TenantID, CommandID)`，或消费 `vpp.command.events` 的 `command.completed`。
 
 预期响应：
 
@@ -545,7 +585,8 @@ curl http://127.0.0.1:9104/metrics | grep app_
 - [x] 出站端口接口（`MappingRepository` / `TelemetryClient` / `EMSClient`）
 - [x] 应用层 CQRS：遥测接入、指令下发、映射 CRUD + 禁用
 - [x] HTTP 入站适配器（Gin，纯 REST，无 grpc-gateway）
-- [x] gRPC 入站适配器（`GatewayService.ExecuteCommand`）
+- [x] gRPC 入站适配器（`GatewayService.ExecuteCommand` / `GetCommandStatus`）
+- [x] 命令执行记录与幂等受理（`command_executions`，按 `command_id` 认领）
 - [x] Postgres 映射仓储（GORM + 迁移脚本）
 - [x] Telemetry gRPC 出站客户端（`IngestTelemetry`）
 - [x] EMS log-only 出站客户端（v1 占位）

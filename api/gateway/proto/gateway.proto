@@ -4,12 +4,19 @@ package gatewaypb;
 
 option go_package = "github.com/mushroomyuan/vpp-backend/api/gateway/proto/gen;gatewaypb";
 
+import "google/protobuf/timestamp.proto";
+
 // GatewayService exposes internal APIs for dispatch and other platform services.
 // External EMS/IoT systems use the HTTP adapter instead.
 service GatewayService {
   // ExecuteCommand translates an internal CUCode to an external device ID and
   // forwards the control command to the configured EMS adapter.
   rpc ExecuteCommand(ExecuteCommandRequest) returns (ExecuteCommandResponse);
+
+  // GetCommandStatus returns the persisted execution state of a command that
+  // ExecuteCommand previously accepted. Dispatch uses it to reconcile timeouts
+  // or missing terminal events without blindly re-sending the command.
+  rpc GetCommandStatus(GetCommandStatusRequest) returns (GetCommandStatusResponse);
 }
 
 message ExecuteCommandRequest {
@@ -28,6 +35,35 @@ message ExecuteCommandRequest {
 message ExecuteCommandResponse {
   string ExternalID = 1;
   string ExternalSystem = 2;
-  // Synchronous response means accepted/completed at the gateway boundary;
-  // final device outcome is delivered via vpp.command.events (Phase 6).
+  // A successful response only confirms that gateway accepted the command.
+  // The terminal outcome is delivered via vpp.command.events and can be
+  // queried with GetCommandStatus.
+}
+
+// CommandExecutionStatus is the gateway-owned lifecycle of an accepted command.
+// Accepted and executing are intermediate states; only terminal states are
+// also published on vpp.command.events.
+enum CommandExecutionStatus {
+  COMMAND_EXECUTION_STATUS_UNSPECIFIED = 0;
+  COMMAND_EXECUTION_STATUS_ACCEPTED = 1;
+  COMMAND_EXECUTION_STATUS_EXECUTING = 2;
+  COMMAND_EXECUTION_STATUS_SUCCEEDED = 3;
+  COMMAND_EXECUTION_STATUS_FAILED = 4;
+}
+
+message GetCommandStatusRequest {
+  string CommandID = 1;
+  string TenantID = 2;
+}
+
+message GetCommandStatusResponse {
+  CommandExecutionStatus Status = 1;
+  string ExternalSystem = 2;
+  string ExternalID = 3;
+  string ErrorCode = 4;
+  string ErrorMessage = 5;
+  google.protobuf.Timestamp AcceptedAt = 6;
+  google.protobuf.Timestamp AckAt = 7;
+  google.protobuf.Timestamp FinishedAt = 8;
+  int64 Version = 9;
 }

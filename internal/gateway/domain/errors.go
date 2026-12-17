@@ -17,4 +17,12 @@ var (
 	// ErrCommandRejected means the command was not sent. The binding was missing,
 	// stale, duplicated, not writable, out of bounds, or not reversible.
 	ErrCommandRejected = errors.New("command rejected")
+
+	// ErrCommandNotFound is returned when no command execution record matches
+	// the lookup key (or it belongs to another tenant).
+	ErrCommandNotFound = errors.New("command execution not found")
+
+	// ErrCommandConflict means the command ID was already used with a different
+	// tenant or request. The existing execution must not be repeated.
+	ErrCommandConflict = errors.New("command id already used with a different request")
 )

@@ -161,7 +161,11 @@ func buildEnv() (*env, func(), error) {
 	}
 	closers = append(closers, dispatchClose)
 
-	gatewayDSN, gatewayClose, err := startPostgres(ctx, "postgres:16-alpine", "gateway", "../../migrations/gateway/000001_init.up.sql")
+	gatewayDSN, gatewayClose, err := startPostgres(ctx, "postgres:16-alpine", "gateway",
+		"../../migrations/gateway/000001_init.up.sql",
+		"../../migrations/gateway/000002_mapping_resource_version.up.sql",
+		"../../migrations/gateway/000003_command_executions.up.sql",
+	)
 	if err != nil {
 		return fail(fmt.Errorf("start gateway postgres: %w", err))
 	}
@@ -278,6 +282,7 @@ func buildEnv() (*env, func(), error) {
 	// --- Gateway application (mapping repo + binding cache + log-only EMS + real telemetry gRPC client + real Kafka publisher) ---
 	gwPG := gatewayinfrapg.NewPostgres(platformpostgres.Config{DSN: gatewayDSN})
 	mappingRepo := gatewaypg.NewMappingRepositoryPostgres(gatewayinfrapg.NewMappingRepository(gwPG))
+	commandExecutions := gatewaypg.NewCommandExecutionRepositoryPostgres(gatewayinfrapg.NewCommandExecutionRepository(gwPG))
 	commandEvents := gatewaykafkaout.NewCommandEventPublisher(gatewaykafkaout.CommandEventPublisherConfig{
 		Brokers: brokers,
 		Topic:   commandTopic,
@@ -286,12 +291,13 @@ func buildEnv() (*env, func(), error) {
 
 	sentCommands := &recordingEMS{next: gatewayemslog.NewEMSLogClient()}
 	gatewayApplication := gatewayapp.NewApplication(gatewayapp.Dependencies{
-		MappingRepo:     mappingRepo,
-		Bindings:        bindingCache,
-		TelemetryClient: telemetryClient,
-		EMSClient:       sentCommands,
-		CommandEvents:   commandEvents,
-		Metrics:         noopMetrics{},
+		MappingRepo:       mappingRepo,
+		CommandExecutions: commandExecutions,
+		Bindings:          bindingCache,
+		TelemetryClient:   telemetryClient,
+		EMSClient:         sentCommands,
+		CommandEvents:     commandEvents,
+		Metrics:           noopMetrics{},
 	})
 
 	// --- Gateway's lifecycle consumer, driving DisableMappingByCUCode from resource's events ---
@@ -299,6 +305,7 @@ func buildEnv() (*env, func(), error) {
 		gatewaylifecyclekafka.LifecycleConsumerConfig{Brokers: brokers, Topic: resourceTopic, GroupID: "it-gateway-lifecycle"},
 		gatewayApplication.Commands.DisableMappingByCUCode,
 		bindingCache,
+		nil,
 	)
 	lifecycleCtx, cancelLifecycle := context.WithCancel(context.Background())
 	go func() { _ = lifecycleConsumer.Run(lifecycleCtx) }()
@@ -358,6 +365,7 @@ func buildEnv() (*env, func(), error) {
 	consumer := dispatchkafkain.NewCommandResultConsumer(
 		dispatchkafkain.CommandResultConsumerConfig{Brokers: brokers, Topic: commandTopic},
 		dispatchApplication.Commands.HandleCommandResult,
+		nil,
 	)
 	consumerCtx, cancelConsumer := context.WithCancel(context.Background())
 	go func() { _ = consumer.Run(consumerCtx) }()

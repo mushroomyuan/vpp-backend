@@ -24,18 +24,20 @@ type Commands struct {
 }
 
 type Queries struct {
-	ListMappings query.ListMappingsHandler
+	ListMappings     query.ListMappingsHandler
+	GetCommandStatus query.GetCommandStatusHandler
 }
 
 // Dependencies groups all outbound port implementations required by the
 // application. The composition root (server.go) assembles this from concrete
 // adapter implementations.
 type Dependencies struct {
-	MappingRepo     port.MappingRepository
-	Bindings        command.PointBindings
-	TelemetryClient port.TelemetryClient
-	EMSClient       port.EMSClient
-	CommandEvents   port.CommandEventPublisher
+	MappingRepo       port.MappingRepository
+	CommandExecutions port.CommandExecutionRepository
+	Bindings          command.PointBindings
+	TelemetryClient   port.TelemetryClient
+	EMSClient         port.EMSClient
+	CommandEvents     port.CommandEventPublisher
 
 	// Metrics is optional; pass nil to disable metrics decoration.
 	Metrics decorator.MetricsClient
@@ -44,6 +46,9 @@ type Dependencies struct {
 func NewApplication(deps Dependencies) Application {
 	if deps.MappingRepo == nil {
 		panic("NewApplication: MappingRepo is required")
+	}
+	if deps.CommandExecutions == nil {
+		panic("NewApplication: CommandExecutions is required")
 	}
 	if deps.Bindings == nil {
 		panic("NewApplication: Bindings is required")
@@ -62,7 +67,7 @@ func NewApplication(deps Dependencies) Application {
 		Commands: Commands{
 			ReceiveTelemetry: command.NewReceiveTelemetryHandler(deps.MappingRepo, deps.Bindings, deps.TelemetryClient, deps.Metrics),
 			ExecuteCommand: command.NewExecuteCommandHandler(
-				deps.MappingRepo, deps.Bindings, deps.EMSClient, deps.CommandEvents, deps.Metrics,
+				deps.MappingRepo, deps.Bindings, deps.EMSClient, deps.CommandEvents, deps.CommandExecutions, deps.Metrics,
 			),
 			CreateMapping:          command.NewCreateMappingHandler(deps.MappingRepo, deps.Metrics),
 			DeleteMapping:          command.NewDeleteMappingHandler(deps.MappingRepo, deps.Metrics),
@@ -70,7 +75,8 @@ func NewApplication(deps Dependencies) Application {
 			DisableMappingByCUCode: command.NewDisableMappingByCUCodeHandler(deps.MappingRepo, deps.Metrics),
 		},
 		Queries: Queries{
-			ListMappings: query.NewListMappingsHandler(deps.MappingRepo, deps.Metrics),
+			ListMappings:     query.NewListMappingsHandler(deps.MappingRepo, deps.Metrics),
+			GetCommandStatus: query.NewGetCommandStatusHandler(deps.CommandExecutions, deps.Metrics),
 		},
 	}
 }

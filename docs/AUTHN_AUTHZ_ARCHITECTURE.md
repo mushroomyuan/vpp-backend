@@ -432,6 +432,7 @@ gRPC 面没有 RBAC，只有"这个方法允许谁调"：
 | resource  | `ListPoints`                           | `vpp-gateway-svc`      | simulator 需补服务 token（§7） |
 | resource  | `ResolveScope`                         | `vpp-decision-svc`     | 就绪                          |
 | gateway   | `ExecuteCommand`                       | `vpp-dispatch-svc`     | 就绪                          |
+| gateway   | `GetCommandStatus`                     | `vpp-dispatch-svc`     | 就绪                          |
 | telemetry | `IngestTelemetry`                      | `vpp-gateway-svc`      | 就绪                          |
 | telemetry | `GetSnapshots`                         | `vpp-decision-svc`     | 就绪                          |
 | telemetry | `QueryAggregation`                     | `vpp-forecast-svc`     | forecast 需补 client（§7）      |
