@@ -16,6 +16,7 @@ type DispatchTaskModel struct {
 	StartedAt      *time.Time `gorm:"column:started_at"`
 	FinishedAt     *time.Time `gorm:"column:finished_at"`
 	IdempotencyKey *string    `gorm:"column:idempotency_key"`
+	Version        int64      `gorm:"column:version;not null;default:1"`
 }
 
 func (DispatchTaskModel) TableName() string { return "dispatch_tasks" }
@@ -50,8 +51,12 @@ type ControlCommandModel struct {
 	TimeoutMs  int64      `gorm:"column:timeout_ms;not null;default:30000"`
 	SentAt     *time.Time `gorm:"column:sent_at"`
 	DeadlineAt *time.Time `gorm:"column:deadline_at"`
-	FinishedAt *time.Time `gorm:"column:finished_at"`
-	Result     []byte     `gorm:"column:result;type:jsonb"`
+	AcceptedAt *time.Time `gorm:"column:accepted_at"`
+	// ExecutionWaitExceededAt records the first reconcile that saw this accepted
+	// command waiting longer than execution-wait-limit (observability only).
+	ExecutionWaitExceededAt *time.Time `gorm:"column:execution_wait_exceeded_at"`
+	FinishedAt              *time.Time `gorm:"column:finished_at"`
+	Result                  []byte     `gorm:"column:result;type:jsonb"`
 }
 
 func (ControlCommandModel) TableName() string { return "control_commands" }

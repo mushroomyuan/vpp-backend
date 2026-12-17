@@ -51,11 +51,13 @@ func TestDispatcher_SequentialSuccess(t *testing.T) {
 	if task.Actions[0].Commands[0].Status != model.CommandStatusSucceeded {
 		t.Fatal("c1 not succeeded")
 	}
-	if len(out.NextCommands) != 1 || out.NextCommands[0].ID != "c2" || out.TaskFinished {
-		t.Fatalf("next = %+v finished=%v", out.NextCommands, out.TaskFinished)
+	if out.TaskFinished || task.Status != model.TaskStatusRunning || task.Actions[0].Status != model.ActionStatusRunning {
+		t.Fatalf("task=%s action=%s finished=%v", task.Status, task.Actions[0].Status, out.TaskFinished)
+	}
+	if task.Actions[0].Commands[1].Status != model.CommandStatusPending {
+		t.Fatalf("c2 should still be pending for driveTask, got %s", task.Actions[0].Commands[1].Status)
 	}
 
-	_ = out.NextCommands[0].MarkSending(time.Now())
 	out, err = d.OnCommandResult(task, "c2", model.NewSuccessResult(time.Now()))
 	if err != nil {
 		t.Fatal(err)
@@ -65,9 +67,6 @@ func TestDispatcher_SequentialSuccess(t *testing.T) {
 	}
 	if task.Actions[0].Status != model.ActionStatusCompleted {
 		t.Fatal(task.Actions[0].Status)
-	}
-	if len(out.NextCommands) != 0 {
-		t.Fatal(out.NextCommands)
 	}
 }
 
@@ -106,8 +105,8 @@ func TestDispatcher_FailFastCircuitBreaker(t *testing.T) {
 	if a1.Status != model.ActionStatusFailed || a2.Status != model.ActionStatusCancelled {
 		t.Fatalf("a1=%s a2=%s", a1.Status, a2.Status)
 	}
-	if c3.Status != model.CommandStatusCancelled || len(out.NextCommands) != 0 {
-		t.Fatalf("c3=%s next=%v", c3.Status, out.NextCommands)
+	if c3.Status != model.CommandStatusCancelled {
+		t.Fatalf("c3=%s", c3.Status)
 	}
 }
 
@@ -137,71 +136,175 @@ func TestDispatcher_AdvanceToNextAction(t *testing.T) {
 	if a1.Status != model.ActionStatusCompleted || a2.Status != model.ActionStatusRunning {
 		t.Fatalf("a1=%s a2=%s", a1.Status, a2.Status)
 	}
-	if len(out.NextCommands) != 1 || out.NextCommands[0].ID != "c2" || out.TaskFinished {
-		t.Fatalf("%+v", out)
+	if out.TaskFinished || a2.Status != model.ActionStatusRunning {
+		t.Fatalf("finished=%v a2=%s", out.TaskFinished, a2.Status)
+	}
+	if a2.Commands[0].ID != "c2" || a2.Commands[0].Status != model.CommandStatusPending {
+		t.Fatalf("c2 should be pending for driveTask: %+v", a2.Commands[0])
 	}
 }
 
-func TestDispatcher_OnCommandTimeout(t *testing.T) {
+func TestDispatcher_OnCommandNotAccepted(t *testing.T) {
 	t.Parallel()
 	d := NewDispatcher()
 
-	t.Run("retry", func(t *testing.T) {
+	t.Run("retry resets to pending and increments retry count", func(t *testing.T) {
 		t.Parallel()
 		c := validCmd("c1")
-		c.Status = model.CommandStatusSending
+		c.Status = model.CommandStatusDispatching
 		c.MaxRetries = 2
 		c.RetryCount = 0
 		task := singleCmdRunningTask(c)
 
-		out, err := d.OnCommandTimeout(task, "c1")
+		out, err := d.OnCommandNotAccepted(task, "c1", "not found")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if c.Status != model.CommandStatusPending || c.RetryCount != 1 {
 			t.Fatalf("%+v", c)
 		}
-		if len(out.NextCommands) != 1 || out.TaskFinished {
+		if len(out.ChangedCommands) != 1 || out.TaskFinished {
 			t.Fatalf("%+v", out)
 		}
 	})
 
-	t.Run("exhausted fails task", func(t *testing.T) {
+	t.Run("exhausted fails task via circuit breaker", func(t *testing.T) {
 		t.Parallel()
 		c := validCmd("c1")
-		c.Status = model.CommandStatusSending
+		c.Status = model.CommandStatusDispatching
 		c.MaxRetries = 0
 		c.RetryCount = 0
 		task := singleCmdRunningTask(c)
 
-		out, err := d.OnCommandTimeout(task, "c1")
+		out, err := d.OnCommandNotAccepted(task, "c1", "not found")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if c.Status != model.CommandStatusFailed || task.Status != model.TaskStatusFailed || !out.TaskFinished {
 			t.Fatalf("c=%s task=%s finished=%v", c.Status, task.Status, out.TaskFinished)
 		}
+		if c.Result == nil || c.Result.ErrorCode != "gateway_not_accepted" {
+			t.Fatalf("result=%+v", c.Result)
+		}
 	})
 
-	t.Run("idempotent when not sending", func(t *testing.T) {
+	t.Run("no-op when not dispatching", func(t *testing.T) {
 		t.Parallel()
 		c := validCmd("c1")
-		c.Status = model.CommandStatusSucceeded
+		c.Status = model.CommandStatusSending
 		task := singleCmdRunningTask(c)
-		out, err := d.OnCommandTimeout(task, "c1")
+		out, err := d.OnCommandNotAccepted(task, "c1", "not found")
 		if err != nil || out.TaskFinished || len(out.ChangedCommands) != 0 {
 			t.Fatalf("err=%v out=%+v", err, out)
+		}
+		if c.Status != model.CommandStatusSending {
+			t.Fatalf("status=%s", c.Status)
 		}
 	})
 
 	t.Run("missing command", func(t *testing.T) {
 		t.Parallel()
 		task := singleCmdRunningTask(validCmd("c1"))
-		_, err := d.OnCommandTimeout(task, "missing")
+		_, err := d.OnCommandNotAccepted(task, "missing", "not found")
 		if !errors.Is(err, domain.ErrCommandNotFound) {
 			t.Fatalf("%v", err)
 		}
 	})
+}
+
+func TestDispatcher_OnCommandAcceptedAndWait(t *testing.T) {
+	t.Parallel()
+	d := NewDispatcher()
+
+	t.Run("dispatching to sending records accepted_at and next check", func(t *testing.T) {
+		t.Parallel()
+		c := validCmd("c1")
+		c.Status = model.CommandStatusDispatching
+		task := singleCmdRunningTask(c)
+		at := time.Now()
+		next := at.Add(10 * time.Second)
+		out, err := d.OnCommandAccepted(task, "c1", at, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Status != model.CommandStatusSending || c.AcceptedAt == nil || !c.AcceptedAt.Equal(at) {
+			t.Fatalf("%+v", c)
+		}
+		if c.DeadlineAt == nil || !c.DeadlineAt.Equal(next) || len(out.ChangedCommands) != 1 {
+			t.Fatalf("deadline=%v out=%+v", c.DeadlineAt, out)
+		}
+	})
+
+	t.Run("wait keeps sending, never increments retries, records first overdue only", func(t *testing.T) {
+		t.Parallel()
+		c := validCmd("c1")
+		c.Status = model.CommandStatusSending
+		accepted := time.Now().Add(-time.Hour)
+		c.AcceptedAt = &accepted
+		task := singleCmdRunningTask(c)
+		now := time.Now()
+		next := now.Add(10 * time.Second)
+		out, err := d.OnCommandWait(task, "c1", next, now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Status != model.CommandStatusSending || c.RetryCount != 0 {
+			t.Fatalf("status=%s retry=%d", c.Status, c.RetryCount)
+		}
+		if c.DeadlineAt == nil || !c.DeadlineAt.Equal(next) {
+			t.Fatalf("deadline=%v", c.DeadlineAt)
+		}
+		if !out.ExecutionWaitFirstExceeded || c.ExecutionWaitExceededAt == nil {
+			t.Fatalf("out=%+v", out)
+		}
+		out2, err := d.OnCommandWait(task, "c1", next.Add(time.Second), now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out2.ExecutionWaitFirstExceeded {
+			t.Fatal("overdue must be reported only on first detection")
+		}
+	})
+
+	t.Run("zero wait limit disables observation", func(t *testing.T) {
+		t.Parallel()
+		c := validCmd("c1")
+		c.Status = model.CommandStatusSending
+		accepted := time.Now().Add(-24 * time.Hour)
+		c.AcceptedAt = &accepted
+		task := singleCmdRunningTask(c)
+		out, err := d.OnCommandWait(task, "c1", time.Now(), time.Now(), 0)
+		if err != nil || out.ExecutionWaitFirstExceeded || c.ExecutionWaitExceededAt != nil {
+			t.Fatalf("err=%v out=%+v", err, out)
+		}
+	})
+
+	t.Run("terminal command wait is a no-op", func(t *testing.T) {
+		t.Parallel()
+		c := validCmd("c1")
+		c.Status = model.CommandStatusSucceeded
+		task := singleCmdRunningTask(c)
+		out, err := d.OnCommandWait(task, "c1", time.Now(), time.Now(), time.Minute)
+		if err != nil || len(out.ChangedCommands) != 0 || c.DeadlineAt != nil {
+			t.Fatalf("err=%v out=%+v", err, out)
+		}
+	})
+}
+
+func TestDispatcher_TerminalResultFromDispatching(t *testing.T) {
+	t.Parallel()
+	d := NewDispatcher()
+	c := validCmd("c1")
+	c.Status = model.CommandStatusDispatching
+	task := singleCmdRunningTask(c)
+
+	out, err := d.OnCommandResult(task, "c1", model.NewSuccessResult(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != model.CommandStatusSucceeded || task.Status != model.TaskStatusCompleted || !out.TaskFinished {
+		t.Fatalf("cmd=%s task=%s finished=%v", c.Status, task.Status, out.TaskFinished)
+	}
 }
 
 func TestDispatcher_ParallelPartialSuccess(t *testing.T) {
@@ -226,8 +329,8 @@ func TestDispatcher_ParallelPartialSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	// c2 still sending → action not complete
-	if out.TaskFinished || a.Status != model.ActionStatusRunning || len(out.NextCommands) != 0 {
-		t.Fatalf("partial: action=%s finished=%v next=%d", a.Status, out.TaskFinished, len(out.NextCommands))
+	if out.TaskFinished || a.Status != model.ActionStatusRunning {
+		t.Fatalf("partial: action=%s finished=%v", a.Status, out.TaskFinished)
 	}
 
 	out, err = d.OnCommandResult(task, "c2", model.NewSuccessResult(time.Now()))

@@ -79,8 +79,9 @@ func (a *DispatchAction) CancelPendingCommands() {
 // Sequential policy:
 //
 //	Returns the first Pending command (in slice order), but only if no command
-//	is currently in Sending state. If a command is already in-flight, returns nil
-//	(the continuation will be driven by the Kafka callback for that command).
+//	is currently in flight (Dispatching or Sending). If a command is already
+//	in-flight, returns nil: the continuation is driven once its result has been
+//	applied (Kafka event or status reconciliation).
 //
 // Parallel policy:
 //
@@ -97,9 +98,11 @@ func (a *DispatchAction) CommandsToDispatch() []*ControlCommand {
 		return cmds
 
 	default: // Sequential
-		// Do not dispatch if another command is already in-flight.
+		// Do not dispatch if another command is already in-flight: either its
+		// dispatch intent is persisted (dispatching) or gateway already
+		// accepted it (sending).
 		for _, cmd := range a.Commands {
-			if cmd.Status == CommandStatusSending {
+			if cmd.Status == CommandStatusDispatching || cmd.Status == CommandStatusSending {
 				return nil
 			}
 		}

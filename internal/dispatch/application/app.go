@@ -34,14 +34,16 @@ type Queries struct {
 // application. The composition root (server.go) assembles this from concrete
 // adapter implementations.
 type Dependencies struct {
-	TaskRepo    port.TaskRepository
-	ActionRepo  port.ActionRepository
-	CommandRepo port.CommandRepository
-	Gateway     appport.GatewayPort
-	Publisher   port.TaskEventPublisher
+	// TaskRepo is the single aggregate repository (read + version-guarded Apply
+	// + reconciliation scan queries). Action/command writes are part of Apply.
+	TaskRepo  port.TaskRepository
+	Gateway   appport.GatewayPort
+	Publisher port.TaskEventPublisher
 
 	// Metrics is optional; pass nil to disable metrics decoration.
 	Metrics decorator.MetricsClient
+	// CommandMetrics is optional; pass nil to disable dispatch/reconcile counters.
+	CommandMetrics appport.DispatchMetrics
 
 	// SubmitTaskLimiter / CancelTaskLimiter are optional; pass nil to
 	// disable rate limiting for the corresponding RPC (see
@@ -49,20 +51,19 @@ type Dependencies struct {
 	SubmitTaskLimiter *rate.Limiter
 	CancelTaskLimiter *rate.Limiter
 
-	TimeoutScanInterval   time.Duration // default 10s
-	DefaultCommandTimeout time.Duration // default 30s
-	DefaultMaxRetries     int           // default 3
+	TimeoutScanInterval   time.Duration // default 10s; also the accepted-command reconciliation cadence
+	DefaultCommandTimeout time.Duration // default 30s; per-attempt acceptance wait budget
+	DefaultMaxRetries     int           // default 3; retries only after confirmed non-acceptance
+	// ExecutionWaitLimit is the observation threshold for accepted commands
+	// that have not reached a terminal state. Exceeding it only alerts (metric
+	// + log) and keeps polling: it never fails or re-dispatches the command.
+	// Zero disables the observation.
+	ExecutionWaitLimit time.Duration
 }
 
 func NewApplication(deps Dependencies) Application {
 	if deps.TaskRepo == nil {
 		panic("NewApplication: TaskRepo is required")
-	}
-	if deps.ActionRepo == nil {
-		panic("NewApplication: ActionRepo is required")
-	}
-	if deps.CommandRepo == nil {
-		panic("NewApplication: CommandRepo is required")
 	}
 	if deps.Gateway == nil {
 		panic("NewApplication: Gateway is required")
@@ -87,8 +88,6 @@ func NewApplication(deps Dependencies) Application {
 		Commands: Commands{
 			SubmitTask: command.NewSubmitTaskHandler(
 				deps.TaskRepo,
-				deps.ActionRepo,
-				deps.CommandRepo,
 				deps.Gateway,
 				deps.Publisher,
 				dispatcher,
@@ -96,26 +95,25 @@ func NewApplication(deps Dependencies) Application {
 				deps.DefaultCommandTimeout,
 				deps.DefaultMaxRetries,
 				deps.Metrics,
+				deps.CommandMetrics,
 				decorator.WithRateLimiter[command.SubmitTask, *command.SubmitTaskResult](deps.SubmitTaskLimiter),
 			),
 			CancelTask: command.NewCancelTaskHandler(
 				deps.TaskRepo,
-				deps.ActionRepo,
-				deps.CommandRepo,
 				deps.Gateway,
 				deps.Publisher,
 				dispatcher,
 				deps.Metrics,
+				deps.CommandMetrics,
 				decorator.WithRateLimiter[command.CancelTask, *command.CancelTaskResult](deps.CancelTaskLimiter),
 			),
 			HandleCommandResult: command.NewHandleCommandResultHandler(
 				deps.TaskRepo,
-				deps.ActionRepo,
-				deps.CommandRepo,
 				deps.Gateway,
 				deps.Publisher,
 				dispatcher,
 				deps.Metrics,
+				deps.CommandMetrics,
 			),
 		},
 		Queries: Queries{
@@ -123,12 +121,12 @@ func NewApplication(deps Dependencies) Application {
 		},
 		TimeoutScanner: command.NewTimeoutScanner(
 			deps.TaskRepo,
-			deps.ActionRepo,
-			deps.CommandRepo,
 			deps.Gateway,
 			deps.Publisher,
 			dispatcher,
 			deps.TimeoutScanInterval,
+			deps.ExecutionWaitLimit,
+			deps.CommandMetrics,
 		),
 	}
 }

@@ -9,9 +9,19 @@ dispatch:
   metrics-addr: 127.0.0.1:9105
   # Empty: skip Consul. Discovery is YAML / K8s Service DNS.
   consul-addr: ""
+  # Reconciliation tick. The same interval paces the status query for an
+  # accepted command awaiting its terminal result (lost events are recovered
+  # through gateway GetCommandStatus, not by re-sending).
   timeout-scan-interval: 10s
+  # Acceptance-wait budget for one ExecuteCommand attempt. A timeout only
+  # triggers reconciliation; the command is retried with the same commandID
+  # only after gateway definitively reports NOT_FOUND.
   default-command-timeout: 30s
   default-max-retries: 3
+  # Observation threshold for an accepted but still non-terminal command.
+  # Crossing it only logs/metrics and keeps polling: never fails or re-sends.
+  # Set 0 to disable the observation.
+  execution-wait-limit: 10m
 
   # Reads are exposed over HTTP (user JWT) and gRPC (service token).
   # SubmitTask/CancelTask stay gRPC-only (decision).

@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/logging"
 	"gorm.io/gorm"
@@ -23,6 +25,13 @@ type TaskRepository struct {
 
 func NewTaskRepository(pg *Postgres) *TaskRepository {
 	return &TaskRepository{pg: pg}
+}
+
+// RunInTx runs fn inside one database transaction. The adapter uses it to
+// orchestrate Apply: one version-guarded task update plus the changed command
+// and action rows, committed or rolled back atomically.
+func (r *TaskRepository) RunInTx(fn func(tx *gorm.DB) error) error {
+	return r.pg.StartTransaction(fn)
 }
 
 // CreateTaskTree inserts the task, all actions, and all commands in a single
@@ -71,27 +80,34 @@ func (r *TaskRepository) CreateTaskTree(
 	})
 }
 
-// UpdateTask persists only the dispatch_tasks row fields that change at runtime
-// (status, started_at, finished_at). Actions and commands are not touched.
-func (r *TaskRepository) UpdateTask(ctx context.Context, task *DispatchTaskModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "TaskRepository.UpdateTask", task.ID)
+// UpdateTaskRuntimeTx writes the task runtime fields and bumps the aggregate
+// version, guarded by the expected version carried in task.Version.
+//
+// It returns applied=false when the row exists but the version no longer
+// matches (a concurrent writer won); the caller translates that into
+// domain.ErrVersionConflict and rolls the transaction back. A missing row is
+// also reported as applied=false.
+func (r *TaskRepository) UpdateTaskRuntimeTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	task *DispatchTaskModel,
+) (applied bool, err error) {
+	_, deferLog := logging.WhenDB(ctx, "TaskRepository.UpdateTaskRuntimeTx", task.ID)
 	defer func() { deferLog(nil, &err) }()
 
-	result := r.pg.DB().WithContext(ctx).
+	result := r.pg.UseTransaction(tx).WithContext(ctx).
 		Model(&DispatchTaskModel{}).
-		Where("id = ?", task.ID).
+		Where("id = ? AND version = ?", task.ID, task.Version).
 		Updates(map[string]any{
 			"status":      task.Status,
 			"started_at":  task.StartedAt,
 			"finished_at": task.FinishedAt,
+			"version":     gorm.Expr("version + 1"),
 		})
 	if result.Error != nil {
-		return result.Error
+		return false, result.Error
 	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return result.RowsAffected == 1, nil
 }
 
 // FindTaskByID loads the complete task tree (task + actions + commands).
@@ -139,38 +155,104 @@ func (r *TaskRepository) FindTaskByCommandID(ctx context.Context, commandID stri
 	return r.loadTaskTree(ctx, "id = ?", taskID)
 }
 
+// loadTaskTree reads task, actions and commands in one read-only REPEATABLE
+// READ transaction. A consistent snapshot is required for the optimistic
+// concurrency protocol: the version used for CAS and the command/action rows
+// must come from the same aggregate state. Without it a load interleaved with
+// a writer could observe task.Version=v and commands from v+1, producing false
+// invalid-transition errors.
 func (r *TaskRepository) loadTaskTree(ctx context.Context, where string, args ...any) (*TaskTree, error) {
-	var task DispatchTaskModel
-	if err := r.pg.DB().WithContext(ctx).Where(where, args...).First(&task).Error; err != nil {
-		return nil, err
-	}
-
-	var actions []*DispatchActionModel
-	if err := r.pg.DB().WithContext(ctx).
-		Where("task_id = ?", task.ID).
-		Order("sequence ASC").
-		Find(&actions).Error; err != nil {
-		return nil, err
-	}
-
-	actionIDs := make([]string, 0, len(actions))
-	for _, a := range actions {
-		actionIDs = append(actionIDs, a.ID)
-	}
-
-	var commands []*ControlCommandModel
-	if len(actionIDs) > 0 {
-		if err := r.pg.DB().WithContext(ctx).
-			Where("action_id IN ?", actionIDs).
-			Order("action_id ASC, sequence ASC").
-			Find(&commands).Error; err != nil {
-			return nil, err
+	var (
+		task     DispatchTaskModel
+		actions  []*DispatchActionModel
+		commands []*ControlCommandModel
+	)
+	err := r.pg.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where(where, args...).First(&task).Error; err != nil {
+			return err
 		}
-	}
 
+		if err := tx.Where("task_id = ?", task.ID).
+			Order("sequence ASC").
+			Find(&actions).Error; err != nil {
+			return err
+		}
+
+		actionIDs := make([]string, 0, len(actions))
+		for _, a := range actions {
+			actionIDs = append(actionIDs, a.ID)
+		}
+		if len(actionIDs) > 0 {
+			if err := tx.Where("action_id IN ?", actionIDs).
+				Order("action_id ASC, sequence ASC").
+				Find(&commands).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
 	return &TaskTree{
 		Task:     &task,
 		Actions:  actions,
 		Commands: commands,
 	}, nil
+}
+
+// FindDueForReconciliation returns commands whose status is dispatching or
+// sending and whose next-check time has arrived, restricted to running tasks.
+// Only columns needed by the reconciler are selected; the caller then loads the
+// full aggregate via FindTaskByCommandID.
+func (r *TaskRepository) FindDueForReconciliation(ctx context.Context, now time.Time) (results []*ControlCommandModel, err error) {
+	_, deferLog := logging.WhenDB(ctx, "TaskRepository.FindDueForReconciliation", now)
+	defer func() { deferLog(results, &err) }()
+
+	err = r.pg.DB().WithContext(ctx).
+		Table("control_commands AS c").
+		Select("c.id", "c.action_id", "c.tenant_id", "c.status", "c.deadline_at").
+		Joins("JOIN dispatch_actions AS a ON a.id = c.action_id").
+		Joins("JOIN dispatch_tasks AS t ON t.id = a.task_id").
+		Where("c.status IN ?", []string{"dispatching", "sending"}).
+		Where("c.deadline_at IS NOT NULL AND c.deadline_at <= ?", now).
+		Where("t.status = ?", "running").
+		Order("c.deadline_at ASC").
+		Find(&results).Error
+	return
+}
+
+// FindDispatchableTaskIDs returns distinct IDs of running tasks that have a
+// Pending command in a running action. The reconciler uses it to recover
+// continuations left behind by a crash or CAS conflict. Ordering is stable so a
+// bounded batch makes progress without relying on database row order.
+func (r *TaskRepository) FindDispatchableTaskIDs(ctx context.Context, limit int) (ids []string, err error) {
+	_, deferLog := logging.WhenDB(ctx, "TaskRepository.FindDispatchableTaskIDs", limit)
+	defer func() { deferLog(ids, &err) }()
+
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows []struct {
+		TaskID string `gorm:"column:task_id"`
+	}
+	err = r.pg.DB().WithContext(ctx).
+		Table("control_commands AS c").
+		Select("DISTINCT a.task_id AS task_id").
+		Joins("JOIN dispatch_actions AS a ON a.id = c.action_id").
+		Joins("JOIN dispatch_tasks AS t ON t.id = a.task_id").
+		Where("c.status = ?", "pending").
+		Where("a.status = ?", "running").
+		Where("t.status = ?", "running").
+		Order("a.task_id ASC").
+		Limit(limit).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	ids = make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.TaskID)
+	}
+	return ids, nil
 }

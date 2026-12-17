@@ -36,53 +36,86 @@ func TestControlCommand_Transitions(t *testing.T) {
 	}
 
 	sent := time.Unix(100, 0).UTC()
-	if err := c.MarkSending(sent); err != nil {
+	if err := c.BeginDispatch(sent); err != nil {
 		t.Fatal(err)
 	}
-	if c.Status != CommandStatusSending || c.DeadlineAt == nil || !c.DeadlineAt.Equal(sent.Add(5*time.Second)) {
+	if c.Status != CommandStatusDispatching || c.SentAt == nil || c.DeadlineAt == nil ||
+		!c.DeadlineAt.Equal(sent.Add(5*time.Second)) {
 		t.Fatalf("%+v", c)
 	}
-	if err := c.MarkSending(sent); err == nil {
-		t.Fatal("double sending")
+	if err := c.BeginDispatch(sent); err == nil {
+		t.Fatal("double begin dispatch")
 	}
-
+	if err := c.MarkAccepted(sent.Add(time.Second), sent.Add(20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != CommandStatusSending || c.AcceptedAt == nil || !c.AcceptedAt.Equal(sent.Add(time.Second)) {
+		t.Fatalf("%+v", c)
+	}
+	if !c.MarkExecutionWaitExceeded(sent.Add(2 * time.Second)) {
+		t.Fatal("first wait-limit observation should report true")
+	}
+	if c.MarkExecutionWaitExceeded(sent.Add(3 * time.Second)) {
+		t.Fatal("second wait-limit observation should be a no-op")
+	}
 	if err := c.MarkSucceeded(NewSuccessResult(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	if !c.IsTerminal() || c.Status != CommandStatusSucceeded {
 		t.Fatal(c.Status)
 	}
+	if err := c.MarkFailed(NewFailureResult("x", "late")); err == nil {
+		t.Fatal("terminal command must not be overwritten")
+	}
 
-	c2 := &ControlCommand{ID: "c2", Status: CommandStatusSending, MaxRetries: 1, Timeout: time.Second}
-	if err := c2.MarkTimeout(); err != nil {
+	// retry path: Dispatching → Pending increments RetryCount and clears the attempt markers.
+	c2 := &ControlCommand{ID: "c2", Status: CommandStatusPending, MaxRetries: 1, Timeout: time.Second}
+	if err := c2.BeginDispatch(sent); err != nil {
 		t.Fatal(err)
 	}
-	if !c2.CanRetry() {
-		t.Fatal("should retry")
-	}
-	if err := c2.ResetForRetry(); err != nil {
+	if err := c2.PrepareRetry(); err != nil {
 		t.Fatal(err)
 	}
-	if c2.Status != CommandStatusPending || c2.RetryCount != 1 || c2.SentAt != nil {
+	if c2.Status != CommandStatusPending || c2.RetryCount != 1 || c2.SentAt != nil || c2.DeadlineAt != nil {
 		t.Fatalf("%+v", c2)
 	}
-	_ = c2.MarkSending(time.Now())
-	_ = c2.MarkTimeout()
 	if c2.CanRetry() {
 		t.Fatal("retries exhausted")
 	}
-
-	c3 := &ControlCommand{ID: "c3", Status: CommandStatusPending}
-	if err := c3.Cancel(); err != nil {
+	if err := c2.BeginDispatch(sent.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if c3.Status != CommandStatusCancelled || !c3.IsTerminal() {
+	if err := c2.PrepareRetry(); err == nil {
+		t.Fatal("PrepareRetry without budget must fail")
+	}
+
+	// A gateway terminal result may supersede Pending as well (rolling-upgrade / recovery safety).
+	c3 := &ControlCommand{ID: "c3", Status: CommandStatusPending}
+	if err := c3.MarkFailed(NewFailureResult("gateway_failed", "x")); err != nil {
+		t.Fatal(err)
+	}
+	if c3.Status != CommandStatusFailed || !c3.IsTerminal() {
 		t.Fatal(c3.Status)
 	}
 
-	c4 := &ControlCommand{ID: "c4", Status: CommandStatusSending, DeadlineAt: ptrTime(time.Now().Add(-time.Second))}
-	if !c4.IsExpired(time.Now()) {
-		t.Fatal("want expired")
+	c4 := &ControlCommand{ID: "c4", Status: CommandStatusPending}
+	if err := c4.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	if c4.Status != CommandStatusCancelled || !c4.IsTerminal() {
+		t.Fatal(c4.Status)
+	}
+	if err := c4.MarkSucceeded(NewSuccessResult(time.Now())); err == nil {
+		t.Fatal("cancelled must not be overwritten by a late result")
+	}
+
+	c5 := &ControlCommand{ID: "c5", Status: CommandStatusSending}
+	next := time.Now()
+	if err := c5.ScheduleReconcile(next); err != nil || c5.DeadlineAt == nil || !c5.DeadlineAt.Equal(next) {
+		t.Fatalf("schedule reconcile: %v %+v", err, c5.DeadlineAt)
+	}
+	if err := (&ControlCommand{ID: "c6", Status: CommandStatusPending}).ScheduleReconcile(next); err == nil {
+		t.Fatal("pending command cannot be scheduled")
 	}
 }
 
@@ -127,7 +160,11 @@ func TestDispatchAction_CommandsToDispatch(t *testing.T) {
 	}
 	seq.Commands[0].Status = CommandStatusSending
 	if seq.CommandsToDispatch() != nil {
-		t.Fatal("seq with in-flight should wait")
+		t.Fatal("seq with sending in-flight should wait")
+	}
+	seq.Commands[0].Status = CommandStatusDispatching
+	if seq.CommandsToDispatch() != nil {
+		t.Fatal("seq with dispatching intent should wait")
 	}
 
 	par := &DispatchAction{

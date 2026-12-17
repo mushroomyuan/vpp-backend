@@ -62,8 +62,6 @@ type submitTaskHandler struct {
 
 func NewSubmitTaskHandler(
 	taskRepo port.TaskRepository,
-	actionRepo port.ActionRepository,
-	commandRepo port.CommandRepository,
 	gateway appport.GatewayPort,
 	publisher port.TaskEventPublisher,
 	dispatcher *service.Dispatcher,
@@ -71,16 +69,11 @@ func NewSubmitTaskHandler(
 	defaultCommandTimeout time.Duration,
 	defaultMaxRetries int,
 	metricsClient decorator.MetricsClient,
+	commandMetrics appport.DispatchMetrics,
 	opts ...decorator.Option[SubmitTask, *SubmitTaskResult],
 ) SubmitTaskHandler {
 	if taskRepo == nil {
 		panic("NewSubmitTaskHandler: taskRepo is required")
-	}
-	if actionRepo == nil {
-		panic("NewSubmitTaskHandler: actionRepo is required")
-	}
-	if commandRepo == nil {
-		panic("NewSubmitTaskHandler: commandRepo is required")
 	}
 	if gateway == nil {
 		panic("NewSubmitTaskHandler: gateway is required")
@@ -100,11 +93,11 @@ func NewSubmitTaskHandler(
 	if defaultMaxRetries <= 0 {
 		defaultMaxRetries = 3
 	}
+	helper := newDispatchHelper(taskRepo, gateway, publisher, dispatcher)
+	helper.metrics = commandMetrics
 	return decorator.ApplyCommandDecorators[SubmitTask, *SubmitTaskResult](
 		submitTaskHandler{
-			helper: newDispatchHelper(
-				taskRepo, actionRepo, commandRepo, gateway, publisher, dispatcher,
-			),
+			helper:                helper,
 			validator:             validator,
 			defaultCommandTimeout: defaultCommandTimeout,
 			defaultMaxRetries:     defaultMaxRetries,
@@ -207,6 +200,7 @@ func (h submitTaskHandler) Handle(ctx context.Context, cmd SubmitTask) (*SubmitT
 		Status:         model.TaskStatusPending,
 		CreatedAt:      now,
 		IdempotencyKey: idempotencyKey,
+		Version:        1,
 		Actions:        actions,
 	}
 
@@ -227,15 +221,45 @@ func (h submitTaskHandler) Handle(ctx context.Context, cmd SubmitTask) (*SubmitT
 		return nil, fmt.Errorf("persist task: %w", err)
 	}
 
-	firstCmds, err := h.helper.startTaskAndFirstAction(ctx, task)
-	if err != nil {
+	if err := h.startTask(ctx, task.ID); err != nil {
 		return nil, err
 	}
-	if err := h.helper.dispatchCommands(ctx, task, firstCmds); err != nil {
+	if err := h.helper.driveTask(ctx, task.ID); err != nil {
 		return nil, err
 	}
 
-	return submitTaskResult(task), nil
+	// The dispatch loop reloads and mutates the aggregate; read the current
+	// status for the response instead of returning the pre-dispatch snapshot.
+	fresh, err := h.helper.taskRepo.FindByID(ctx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	return submitTaskResult(fresh), nil
+}
+
+// startTask reloads the freshly created task and starts it plus its first
+// action. It retries on a version conflict; before the task is running it is
+// normally the only writer, but a concurrent CancelTask can still race it.
+func (h submitTaskHandler) startTask(ctx context.Context, taskID string) error {
+	var lastConflict error
+	for attempt := 0; attempt < maxCASRetries; attempt++ {
+		task, err := h.helper.taskRepo.FindByID(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if task.Status != model.TaskStatusPending {
+			return nil
+		}
+		if err := h.helper.startTaskAndFirstAction(ctx, task); err != nil {
+			if errors.Is(err, domain.ErrVersionConflict) {
+				lastConflict = err
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("start task %s after %d version conflicts: %w", taskID, maxCASRetries, lastConflict)
 }
 
 // lookupIdempotentTask returns the stored task, or (nil, nil) when this key has not been used.

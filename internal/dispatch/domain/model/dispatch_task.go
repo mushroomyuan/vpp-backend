@@ -35,6 +35,10 @@ type DispatchTask struct {
 	// Empty means each submit creates a new task.
 	IdempotencyKey string
 
+	// Version is the optimistic-concurrency token of the whole task aggregate.
+	// Every semantic write of the task, its actions or its commands bumps it.
+	Version int64
+
 	Actions []*DispatchAction
 }
 

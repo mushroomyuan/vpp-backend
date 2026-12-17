@@ -16,21 +16,19 @@ func NewActionRepository(pg *Postgres) *ActionRepository {
 	return &ActionRepository{pg: pg}
 }
 
-// UpdateActionStatus persists only the status column of a dispatch_actions row.
-// Returns gorm.ErrRecordNotFound when no row was updated.
-func (r *ActionRepository) UpdateActionStatus(ctx context.Context, action *DispatchActionModel) (err error) {
-	_, deferLog := logging.WhenDB(ctx, "ActionRepository.UpdateActionStatus", action.ID)
+// UpdateActionStatusTx persists only the status column of a dispatch_actions
+// row inside the caller's transaction. It returns applied=false when no row
+// matched (the caller decides how to surface that).
+func (r *ActionRepository) UpdateActionStatusTx(ctx context.Context, tx *gorm.DB, action *DispatchActionModel) (applied bool, err error) {
+	_, deferLog := logging.WhenDB(ctx, "ActionRepository.UpdateActionStatusTx", action.ID)
 	defer func() { deferLog(nil, &err) }()
 
-	result := r.pg.DB().WithContext(ctx).
+	result := r.pg.UseTransaction(tx).WithContext(ctx).
 		Model(&DispatchActionModel{}).
 		Where("id = ?", action.ID).
 		Update("status", action.Status)
 	if result.Error != nil {
-		return result.Error
+		return false, result.Error
 	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return result.RowsAffected == 1, nil
 }

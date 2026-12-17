@@ -27,6 +27,7 @@ import (
 	"github.com/mushroomyuan/vpp-backend/dispatch/application/command"
 	"github.com/mushroomyuan/vpp-backend/dispatch/config"
 	infrapg "github.com/mushroomyuan/vpp-backend/dispatch/infrastructure/persistent/postgres"
+	dispatchmetrics "github.com/mushroomyuan/vpp-backend/dispatch/metrics"
 	"github.com/mushroomyuan/vpp-backend/platform/authn"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/jwt"
 	"github.com/mushroomyuan/vpp-backend/platform/authn/token"
@@ -96,6 +97,11 @@ func createServer(
 		metricsCancel()
 		return nil, fmt.Errorf("register kafka consumer metrics: %w", err)
 	}
+	dispatchMetrics := dispatchmetrics.New()
+	if err := metricsClient.RegisterCollector(dispatchMetrics.Collector()); err != nil {
+		metricsCancel()
+		return nil, fmt.Errorf("register dispatch command metrics: %w", err)
+	}
 
 	// Outbound identity for the dispatch→gateway ExecuteCommand call.
 	var tokenSrc token.Provider
@@ -136,9 +142,7 @@ func createServer(
 	actionInfra := infrapg.NewActionRepository(pg)
 	commandInfra := infrapg.NewCommandRepository(pg)
 
-	taskRepo := adapterpostgres.NewTaskRepositoryPostgres(taskInfra)
-	actionRepo := adapterpostgres.NewActionRepositoryPostgres(actionInfra)
-	commandRepo := adapterpostgres.NewCommandRepositoryPostgres(commandInfra)
+	taskRepo := adapterpostgres.NewTaskRepositoryPostgres(taskInfra, commandInfra, actionInfra)
 
 	gatewayClient, err := gatewaygrpc.NewClient(gatewayCfg)
 	if err != nil {
@@ -154,16 +158,16 @@ func createServer(
 
 	app := application.NewApplication(application.Dependencies{
 		TaskRepo:              taskRepo,
-		ActionRepo:            actionRepo,
-		CommandRepo:           commandRepo,
 		Gateway:               gatewayClient,
 		Publisher:             eventPublisher,
 		Metrics:               metricsClient,
+		CommandMetrics:        dispatchMetrics,
 		SubmitTaskLimiter:     cfg.RateLimit.SubmitTask,
 		CancelTaskLimiter:     cfg.RateLimit.CancelTask,
 		TimeoutScanInterval:   cfg.TimeoutScanInterval,
 		DefaultCommandTimeout: cfg.DefaultCommandTimeout,
 		DefaultMaxRetries:     cfg.DefaultMaxRetries,
+		ExecutionWaitLimit:    cfg.ExecutionWaitLimit,
 	})
 
 	commandResultConsumer := kafkasub.NewCommandResultConsumer(

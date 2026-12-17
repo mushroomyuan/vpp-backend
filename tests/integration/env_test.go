@@ -155,6 +155,7 @@ func buildEnv() (*env, func(), error) {
 	dispatchDSN, dispatchClose, err := startPostgres(ctx, "postgres:16-alpine", "dispatch",
 		"../../migrations/dispatch/000001_init.up.sql",
 		"../../migrations/dispatch/000002_task_idempotency.up.sql",
+		"../../migrations/dispatch/000003_command_reconciliation.up.sql",
 	)
 	if err != nil {
 		return fail(fmt.Errorf("start dispatch postgres: %w", err))
@@ -340,20 +341,20 @@ func buildEnv() (*env, func(), error) {
 
 	// --- Dispatch application (task/action/command repos + gRPC gateway client + real Kafka publisher) ---
 	dpPG := dispatchinfrapg.NewPostgres(platformpostgres.Config{DSN: dispatchDSN})
-	taskRepo := dispatchpg.NewTaskRepositoryPostgres(dispatchinfrapg.NewTaskRepository(dpPG))
-	actionRepo := dispatchpg.NewActionRepositoryPostgres(dispatchinfrapg.NewActionRepository(dpPG))
-	commandRepo := dispatchpg.NewCommandRepositoryPostgres(dispatchinfrapg.NewCommandRepository(dpPG))
+	taskInfra := dispatchinfrapg.NewTaskRepository(dpPG)
+	actionInfra := dispatchinfrapg.NewActionRepository(dpPG)
+	commandInfra := dispatchinfrapg.NewCommandRepository(dpPG)
+	taskRepo := dispatchpg.NewTaskRepositoryPostgres(taskInfra, commandInfra, actionInfra)
 
 	taskEvents := dispatchkafkaout.NewEventPublisher(dispatchkafkaout.Config{Brokers: brokers, Topic: dispatchTopic})
 	closers = append(closers, func() { _ = taskEvents.Close() })
 
 	dispatchApplication := dispatchapp.NewApplication(dispatchapp.Dependencies{
-		TaskRepo:    taskRepo,
-		ActionRepo:  actionRepo,
-		CommandRepo: commandRepo,
-		Gateway:     gatewayClient,
-		Publisher:   taskEvents,
-		Metrics:     noopMetrics{},
+		TaskRepo:           taskRepo,
+		Gateway:            gatewayClient,
+		Publisher:          taskEvents,
+		Metrics:            noopMetrics{},
+		ExecutionWaitLimit: time.Minute,
 		// Short interval so TestTimeoutScanner_* observes expired commands
 		// quickly without slowing down the whole suite; safe to run
 		// continuously alongside the other tests since FindExpiredSending
@@ -374,7 +375,7 @@ func buildEnv() (*env, func(), error) {
 		_ = consumer.Close()
 	})
 
-	// --- Dispatch's TimeoutScanner, driving OnCommandTimeout for stuck Sending commands ---
+	// --- Dispatch's TimeoutScanner (now a reconcile scanner) ---
 	scannerCtx, cancelScanner := context.WithCancel(context.Background())
 	go func() { _ = dispatchApplication.TimeoutScanner.Run(scannerCtx) }()
 	closers = append(closers, cancelScanner)

@@ -63,6 +63,7 @@ func taskTreeToDomain(tree *infrapg.TaskTree) (*model.DispatchTask, error) {
 		StartedAt:      t.StartedAt,
 		FinishedAt:     t.FinishedAt,
 		IdempotencyKey: idempotencyKeyFromDB(t.IdempotencyKey),
+		Version:        t.Version,
 		Actions:        actions,
 	}, nil
 }
@@ -105,6 +106,7 @@ func taskDomainToDB(t *model.DispatchTask) *infrapg.DispatchTaskModel {
 		StartedAt:      t.StartedAt,
 		FinishedAt:     t.FinishedAt,
 		IdempotencyKey: idempotencyKeyToDB(t.IdempotencyKey),
+		Version:        t.Version,
 	}
 }
 
@@ -146,21 +148,23 @@ func commandDomainToDB(cmd *model.ControlCommand, sequence int) (*infrapg.Contro
 		return nil, err
 	}
 	return &infrapg.ControlCommandModel{
-		ID:         cmd.ID,
-		ActionID:   cmd.ActionID,
-		TenantID:   cmd.TenantID,
-		Sequence:   sequence,
-		CUCode:     cmd.CUCode,
-		PointKey:   cmd.PointKey,
-		Value:      valueBytes,
-		Status:     string(cmd.Status),
-		RetryCount: cmd.RetryCount,
-		MaxRetries: cmd.MaxRetries,
-		TimeoutMs:  cmd.Timeout.Milliseconds(),
-		SentAt:     cmd.SentAt,
-		DeadlineAt: cmd.DeadlineAt,
-		FinishedAt: cmd.FinishedAt,
-		Result:     resultBytes,
+		ID:                      cmd.ID,
+		ActionID:                cmd.ActionID,
+		TenantID:                cmd.TenantID,
+		Sequence:                sequence,
+		CUCode:                  cmd.CUCode,
+		PointKey:                cmd.PointKey,
+		Value:                   valueBytes,
+		Status:                  string(cmd.Status),
+		RetryCount:              cmd.RetryCount,
+		MaxRetries:              cmd.MaxRetries,
+		TimeoutMs:               cmd.Timeout.Milliseconds(),
+		SentAt:                  cmd.SentAt,
+		DeadlineAt:              cmd.DeadlineAt,
+		AcceptedAt:              cmd.AcceptedAt,
+		ExecutionWaitExceededAt: cmd.ExecutionWaitExceededAt,
+		FinishedAt:              cmd.FinishedAt,
+		Result:                  resultBytes,
 	}, nil
 }
 
@@ -170,13 +174,15 @@ func commandRuntimeToDB(cmd *model.ControlCommand) (*infrapg.ControlCommandModel
 		return nil, err
 	}
 	return &infrapg.ControlCommandModel{
-		ID:         cmd.ID,
-		Status:     string(cmd.Status),
-		RetryCount: cmd.RetryCount,
-		SentAt:     cmd.SentAt,
-		DeadlineAt: cmd.DeadlineAt,
-		FinishedAt: cmd.FinishedAt,
-		Result:     resultBytes,
+		ID:                      cmd.ID,
+		Status:                  string(cmd.Status),
+		RetryCount:              cmd.RetryCount,
+		SentAt:                  cmd.SentAt,
+		DeadlineAt:              cmd.DeadlineAt,
+		AcceptedAt:              cmd.AcceptedAt,
+		ExecutionWaitExceededAt: cmd.ExecutionWaitExceededAt,
+		FinishedAt:              cmd.FinishedAt,
+		Result:                  resultBytes,
 	}, nil
 }
 
@@ -192,20 +198,22 @@ func commandDBToDomain(row *infrapg.ControlCommandModel) (*model.ControlCommand,
 		return nil, fmt.Errorf("command %s result: %w", row.ID, err)
 	}
 	return &model.ControlCommand{
-		ID:         row.ID,
-		ActionID:   row.ActionID,
-		TenantID:   row.TenantID,
-		CUCode:     row.CUCode,
-		PointKey:   row.PointKey,
-		Value:      value,
-		Status:     model.CommandStatus(row.Status),
-		RetryCount: row.RetryCount,
-		MaxRetries: row.MaxRetries,
-		Timeout:    time.Duration(row.TimeoutMs) * time.Millisecond,
-		SentAt:     row.SentAt,
-		DeadlineAt: row.DeadlineAt,
-		FinishedAt: row.FinishedAt,
-		Result:     result,
+		ID:                      row.ID,
+		ActionID:                row.ActionID,
+		TenantID:                row.TenantID,
+		CUCode:                  row.CUCode,
+		PointKey:                row.PointKey,
+		Value:                   value,
+		Status:                  model.CommandStatus(row.Status),
+		RetryCount:              row.RetryCount,
+		MaxRetries:              row.MaxRetries,
+		Timeout:                 time.Duration(row.TimeoutMs) * time.Millisecond,
+		SentAt:                  row.SentAt,
+		DeadlineAt:              row.DeadlineAt,
+		AcceptedAt:              row.AcceptedAt,
+		ExecutionWaitExceededAt: row.ExecutionWaitExceededAt,
+		FinishedAt:              row.FinishedAt,
+		Result:                  result,
 	}, nil
 }
 

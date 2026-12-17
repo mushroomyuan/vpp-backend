@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,9 +17,9 @@ import (
 // CancelTask requests cancellation of a non-terminal DispatchTask.
 //
 // Pending Actions/Commands are cancelled immediately. A Command already
-// Sending cannot be recalled from Gateway; the Task is still marked
-// Cancelled, and the Sending command's eventual async result is dropped as a
-// no-op by HandleCommandResult/TimeoutScanner once the task is terminal.
+// Dispatching or Sending cannot be recalled from Gateway; the Task is still
+// marked Cancelled, and the in-flight command's eventual result is dropped as a
+// no-op by HandleCommandResult / the reconciler once the task is terminal.
 type CancelTask struct {
 	TenantID string
 	TaskID   string
@@ -37,22 +38,15 @@ type cancelTaskHandler struct {
 
 func NewCancelTaskHandler(
 	taskRepo port.TaskRepository,
-	actionRepo port.ActionRepository,
-	commandRepo port.CommandRepository,
 	gateway appport.GatewayPort,
 	publisher port.TaskEventPublisher,
 	dispatcher *service.Dispatcher,
 	metricsClient decorator.MetricsClient,
+	commandMetrics appport.DispatchMetrics,
 	opts ...decorator.Option[CancelTask, *CancelTaskResult],
 ) CancelTaskHandler {
 	if taskRepo == nil {
 		panic("NewCancelTaskHandler: taskRepo is required")
-	}
-	if actionRepo == nil {
-		panic("NewCancelTaskHandler: actionRepo is required")
-	}
-	if commandRepo == nil {
-		panic("NewCancelTaskHandler: commandRepo is required")
 	}
 	if gateway == nil {
 		panic("NewCancelTaskHandler: gateway is required")
@@ -63,11 +57,11 @@ func NewCancelTaskHandler(
 	if dispatcher == nil {
 		panic("NewCancelTaskHandler: dispatcher is required")
 	}
+	helper := newDispatchHelper(taskRepo, gateway, publisher, dispatcher)
+	helper.metrics = commandMetrics
 	return decorator.ApplyCommandDecorators[CancelTask, *CancelTaskResult](
 		cancelTaskHandler{
-			helper: newDispatchHelper(
-				taskRepo, actionRepo, commandRepo, gateway, publisher, dispatcher,
-			),
+			helper:  helper,
 			metrics: metricsClient,
 		},
 		metricsClient,
@@ -83,21 +77,27 @@ func (h cancelTaskHandler) Handle(ctx context.Context, cmd CancelTask) (*CancelT
 		return nil, fmt.Errorf("task_id is required")
 	}
 
-	task, err := h.helper.taskRepo.FindByID(ctx, cmd.TaskID)
-	if err != nil {
-		return nil, err
+	var lastConflict error
+	for attempt := 0; attempt < maxCASRetries; attempt++ {
+		task, err := h.helper.taskRepo.FindByID(ctx, cmd.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if task == nil || task.TenantID != cmd.TenantID {
+			return nil, domain.ErrTaskNotFound
+		}
+		outcome, err := h.helper.dispatcher.Cancel(task)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.helper.commitOutcome(ctx, task, outcome); err != nil {
+			if errors.Is(err, domain.ErrVersionConflict) {
+				lastConflict = err
+				continue
+			}
+			return nil, err
+		}
+		return &CancelTaskResult{Status: task.Status}, nil
 	}
-	if task == nil || task.TenantID != cmd.TenantID {
-		return nil, domain.ErrTaskNotFound
-	}
-
-	outcome, err := h.helper.dispatcher.Cancel(task)
-	if err != nil {
-		return nil, err
-	}
-	if err := h.helper.persistOutcome(ctx, task, outcome); err != nil {
-		return nil, err
-	}
-
-	return &CancelTaskResult{Status: task.Status}, nil
+	return nil, fmt.Errorf("cancel task %s after %d version conflicts: %w", cmd.TaskID, maxCASRetries, lastConflict)
 }

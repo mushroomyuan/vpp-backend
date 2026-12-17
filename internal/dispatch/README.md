@@ -35,16 +35,16 @@ VPP 平台的**调度执行服务**。负责将上层下发的控制意图编排
 |---|---|
 | **任务编排** | 维护 `DispatchTask` → `DispatchAction` → `ControlCommand` 聚合与状态机 |
 | **顺控 / 并发** | Action 间按 `Sequence` 顺序执行；Action 内按 `ExecutionPolicy`（sequential / parallel）调度 Command |
-| **指令下发** | 通过 `GatewayPort` 同步调用 Gateway；接受结果为 `Accepted` 后等待 Kafka 终态回调 |
-| **结果推进** | 消费 `command.completed` 事件，幂等推进 Command / Action / Task，并触发 Sequential continuation |
-| **超时重试** | `TimeoutScanner` 扫描 `Sending` 且过期的命令，可重试则重置为 Pending 再下发，否则 FailFast 熔断 |
+| **指令下发** | 先把命令意图落为 `dispatching`，再同步调用 Gateway `ExecuteCommand`；成功只表示“已受理”，随后等待 Kafka 终态事件或状态查询 |
+| **结果推进** | 消费 `command.completed` 事件或 `GetCommandStatus` 对账结果，幂等推进 Command / Action / Task；提交后统一 reload + `driveTask` 派发下一命令 |
+| **超时与对账** | `TimeoutScanner` 按 `timeout-scan-interval` 扫描：到期命令先查询 Gateway；只有确认 `NOT_FOUND`（未受理）才用同一 `commandID` 重试；已受理只等待，超过 `execution-wait-limit` 仅告警不失败不重发 |
 | **熔断不干预** | v1 固定 `FailurePolicy=fail_fast`：失败后取消剩余 Pending，Task → Failed，**不做自动补偿回滚** |
 
 ---
 
 ## 架构设计
 
-服务采用**六边形架构 + CQRS**，对外暴露 **gRPC**；异步路径由 Kafka consumer 与 TimeoutScanner 驱动。
+服务采用**六边形架构 + CQRS**，对外暴露 **gRPC**；异步路径由 Kafka consumer 与 TimeoutScanner（对账扫描）驱动。
 
 ```
 管理端 / 算法
@@ -71,14 +71,13 @@ VPP 平台的**调度执行服务**。负责将上层下发的控制意图编排
 │                       Domain Layer                           │
 │  model: DispatchTask · DispatchAction · ControlCommand       │
 │  service: Dispatcher · Validator                             │
-│  port: TaskRepository · ActionRepository · CommandRepository │
-│        TaskEventPublisher                                    │
+│  port: TaskRepository（聚合读写 + 扫描） · TaskEventPublisher  │
 └──────┬──────────────────────────────┬───────────────────────┘
        │ implements                   │
 ┌──────▼──────────────┐    ┌──────────▼───────────────────────┐
 │ adapter/outbound/   │    │ adapter/outbound/                 │
 │ postgres/           │    │ gateway_grpc/ → vpp-gateway       │
-│ (三 Repository)     │    │ kafka/        → vpp.dispatch.events│
+│ (TaskRepository)    │    │ kafka/        → vpp.dispatch.events│
 └──────────┬──────────┘    └──────────────────────────────────┘
            ▼
 ┌──────────────────────┐
@@ -98,50 +97,70 @@ domain ← application ← adapter ← infrastructure
 - `adapter`：实现 port（Postgres / Gateway gRPC / Kafka）
 - `infrastructure`：GORM model 与原始 SQL/CRUD，不引用 domain model
 
-### 三 Repository（写频率分层）
+### 聚合仓储与并发控制
 
-| Repository | 表 | 写频率 | 典型场景 |
-|---|---|---|---|
-| `TaskRepository` | `dispatch_tasks` | 极低 | 创建、开始、完成/失败 |
-| `ActionRepository` | `dispatch_actions` | 中 | Action 状态推进 |
-| `CommandRepository` | `control_commands` | 极高 | 每次 Kafka 回调 / 下发 Sending |
+应用层只依赖一个 `TaskRepository` 聚合端口：
 
-Application 按 `CommandResultOutcome` **只更新真正变化的行**，避免整棵聚合写放大。
+- `Find*` 读取整棵 Task/Action/Command 树，使用只读 `REPEATABLE READ` 事务保证同一快照（`task.version` 与命令状态同版本）。
+- `Save` 创建整树，`version` 初始 1。
+- `Apply(task, changedCommands, changedActions)` 是唯一写入口：单事务内 `UPDATE dispatch_tasks SET ... version = version + 1 WHERE id = ? AND version = ?`，成功后写变化的 command/action 行；版本不匹配返回 `domain.ErrVersionConflict` 并回滚。应用层 reload 后重算（最多 5 次）。
+- 扫描读查询：`FindDueForReconciliation(now)`（`dispatching`/`sending` 且 deadline 到期的 running 任务命令）、`FindDispatchableTaskIDs(limit)`（running 任务里有可下发 Pending 命令的 task）。
+
+旧的 `ActionRepository` / `CommandRepository` 写端口已删除；命令/Action 的写入只能通过 `Apply`，不存在绕过版本守卫的路径。`CommandResultOutcome.NextCommands` 也已移除：续派发统一由 `driveTask` reload 后按 `DispatchAction.CommandsToDispatch()` 计算。
 
 ---
 
 ## 核心执行链路
 
-### 全异步路径（Gateway 返回 Accepted）
+### 核心语义（阶段 2 之后）
+
+命令状态（`control_commands.status`）：
+
+```text
+pending ──BeginDispatch（先落库）──▶ dispatching ──已受理──▶ sending ──终态事件/查询──▶ succeeded | failed
+                                             │
+                                             ├─ 明确业务拒绝 → failed（gateway_rejected，FailFast）
+                                             ├─ 查询 NOT_FOUND 且还有预算 → pending（RetryCount+1，同 commandID 重试）
+                                             └─ 查询 NOT_FOUND 且预算耗尽 → failed（gateway_not_accepted，FailFast）
+sending ── 查询 NOT_FOUND → 保持 sending（不一致，告警，不重试不失败）
+任意非终态 ── Gateway 终态事件/查询终态 ──▶ succeeded | failed（终态粘滞，迟到/重复 no-op）
+```
+
+- `ExecuteCommand` 成功只代表 gateway 已记录并受理；**任何**返回错误（超时/传输/内部/认证/熔断等）都是“结果未知”，保持 `dispatching` 并在下一轮扫描查询，不使任务失败。
+- 只有以下 gRPC 业务码算明确拒绝：`NotFound`、`FailedPrecondition`、`InvalidArgument`、`AlreadyExists`；其余全部按未知处理。
+- `RetryCount` 只统计“查询确认 `NOT_FOUND`（未受理）后的重试”；`Timeout` 是单次尝试的受理等待预算；已受理命令超过 `execution-wait-limit` 只记日志/指标，不失败不重发。
+- `deadline_at` 是扫描器下一次对账时间：`BeginDispatch` 时为 `now+Timeout`；未受理的未知结果会立即置 `now`；受理后 `sending` 的检查间隔为 `timeout-scan-interval`。
+- 扫描查询的非终态结果（`ACCEPTED`/`EXECUTING`/`NOT_FOUND`）带 attempt 守卫：只有当前仍是同一 `(状态, retry_count, sent_at)` 才应用；终态查询/事件对 `commandID` 权威，不受 attempt 限制。
+
+### 下发与对账流程
 
 ```
-管理端 ──gRPC SubmitTask──▶ Dispatch
+SubmitTask
   ├─ 构建 Task（FailFast）+ idgen 分配 ID
-  ├─ validator → taskRepo.Save（Pending 整树）
-  ├─ task.Start / first Action.Start
-  ├─ gateway.ExecuteCommand(Command1)
-  │     └─ GatewayAccepted → Command1 = Sending
-  └─ 返回 TaskID (status=running)
+  ├─ validator → taskRepo.Save（Pending 整树，version=1）
+  ├─ startTask: Task.Start + first Action.Start → Apply
+  └─ driveTask（reload 驱动）:
+        ├─ 选择 ActionStatus=running 的 action / CommandsToDispatch()
+        ├─ 仅取一个可下发命令：BeginDispatch → Apply（先落 dispatching）
+        └─ gateway.ExecuteCommand
+              ├─ Accepted       → OnCommandAccepted → sending（下一轮对账兜底）
+              ├─ GatewayRejected → OnCommandResult(gateway_rejected) → failed + FailFast
+              └─ 其它错误/未知   → ScheduleReconcile(now)，保持 dispatching（不失败、不重试）
 
-Gateway（ems_log v1 同步成功）
-  └─ Publish CommandCompleted → vpp.command.events
-
-Dispatch CommandResultConsumer
-  └─ HandleCommandResult
-        ├─ 幂等：终态则忽略
-        ├─ Dispatcher.OnCommandResult → Succeeded
-        ├─ Sequential：NextCommands 继续下发
-        └─ 全部完成 → Task = Completed + PublishTaskCompleted
+Gateway ──Kafka command.completed──▶ Dispatch CommandResultConsumer → HandleCommandResult
+  ├─ reload → 终态则 no-op（但会 driveTask 恢复续派发）
+  └─ OnCommandResult → Apply → driveTask
 ```
 
-### 超时路径
-
 ```
-TimeoutScanner（默认每 10s）
-  → FindExpiredSending(now)
-  → OnCommandTimeout
-       ├─ CanRetry → Pending + 重新 ExecuteCommand
-       └─ 耗尽重试 → FailFast 熔断 → Task = Failed
+TimeoutScanner（默认每 10s；timeout-scan-interval）
+  ├─ FindDispatchableTaskIDs → driveTask（恢复崩溃/冲突遗留的 Pending 命令）
+  └─ FindDueForReconciliation(now) → 对每个命令 GetCommandStatus：
+        ├─ SUCCEEDED/FAILED           → OnCommandResult → Apply → driveTask
+        ├─ ACCEPTED/EXECUTING         → dispatching 确认受理转 sending；sending 仅延长下次检查
+        ├─ NOT_FOUND + dispatching    → 有预算：PrepareRetry（同 commandID 重发）；耗尽：failed(gateway_not_accepted)+FailFast
+        ├─ NOT_FOUND + sending        → 不一致：告警/指标，保持 sending，不重试
+        └─ 查询失败（超时/不可用等）   → 保持原状态，不加 RetryCount，下轮再查
 ```
 
 ### 与周边服务关系
@@ -159,8 +178,8 @@ Dispatch ──Kafka vpp.dispatch.events──▶ （告警/监控，可选）
 
 ### Postgres — `dispatch` 库
 
-Schema：`migrations/dispatch/000001_init.up.sql`  
-Compose 首次初始化：`migrations/initdb/50-dispatch-db.sh` + `51-dispatch-schema.sql`
+Schema：`migrations/dispatch/000001_init.up.sql` + `000002_task_idempotency.up.sql` + `000003_command_reconciliation.up.sql`
+Compose 首次初始化：`migrations/initdb/50-dispatch-db.sh` + `51-dispatch-schema.sql` + `52-dispatch-idempotency.sql` + `53-dispatch-command-reconciliation.sql`
 
 > 若 Postgres 数据卷在加入 init 脚本**之前**已创建，需手动建库并执行 up migration（见下方连通测试）。
 
@@ -170,13 +189,15 @@ Compose 首次初始化：`migrations/initdb/50-dispatch-db.sh` + `51-dispatch-s
 | `dispatch_actions` | Action：`sequence`、`execution_policy`、状态 |
 | `control_commands` | Command：`sequence`、CUCode、PointKey、`value`/`result` JSONB、超时字段 |
 
-TimeoutScanner 依赖 partial index：
+TimeoutScanner 依赖 partial index（`000003` 替换旧 `idx_control_commands_timeout_scan`）：
 
 ```sql
-CREATE INDEX idx_control_commands_timeout_scan
+CREATE INDEX idx_control_commands_reconcile
     ON control_commands (deadline_at)
-    WHERE status = 'sending';
+    WHERE status IN ('dispatching', 'sending');
 ```
+
+`dispatch_tasks.version` 是聚合乐观锁版本；`control_commands.accepted_at` 记录受理时间；`execution_wait_exceeded_at` 记录首次超过 `execution-wait-limit` 的时间（仅供告警）。
 
 ### Kafka Topics
 
@@ -244,7 +265,7 @@ CancelTaskResponse
 
 - Task 已处于终态（Completed/Failed/Cancelled）→ 返回 `FailedPrecondition`（`domain.ErrTaskAlreadyDone`）。
 - 否则：所有非终态 Action 及其 Pending Command 置 `Cancelled`，Task 置 `Cancelled`，发布 `PublishTaskCancelled`（`vpp.dispatch.events` / `task.cancelled`）。
-- 已处于 `Sending` 的 Command **不会**被强制取消——Gateway 没有撤回指令的 RPC，设备侧动作可能已发生。它保持 `Sending`，等待自己的异步结果或超时；`HandleCommandResult` / `TimeoutScanner` 在处理回调前会先判断 `task.IsFinished()`，若任务已被取消则直接丢弃该回调（no-op），不会试图在已终结的任务上继续推进状态机。
+- 已处于 `Dispatching` 或 `Sending` 的 Command **不会**被强制取消——Gateway 没有撤回指令的 RPC，设备侧动作可能已发生。它们保持原状态；`HandleCommandResult` / `TimeoutScanner` 在处理回调或对账前会先判断 `task.IsFinished()`，若任务已被取消则直接丢弃（no-op），不会试图在已终结的任务上继续推进状态机。
 
 ---
 

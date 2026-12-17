@@ -8,50 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dispatchquery "github.com/mushroomyuan/vpp-backend/dispatch/application/query"
+	dispatchdomain "github.com/mushroomyuan/vpp-backend/dispatch/domain"
 	dispatchmodel "github.com/mushroomyuan/vpp-backend/dispatch/domain/model"
 	"github.com/mushroomyuan/vpp-backend/platform/idgen"
 )
 
-// TestTimeoutScanner_FailsExpiredCommand exercises the periodic
-// TimeoutScanner goroutine (started once in buildEnv, on a 500ms interval)
-// independently of SubmitTask: it seeds a task tree directly via TaskRepo
-// with a ControlCommand already in Sending status and a deadline in the
-// past, so the very next scan tick finds it via FindExpiredSending.
-//
-// RetryCount is seeded equal to MaxRetries, so CanRetry() is false and
-// Dispatcher.OnCommandTimeout takes the FailFast circuit-breaker path
-// directly — no re-dispatch, no Kafka round trip, unlike the SubmitTask
-// chain. (MaxRetries can't be seeded as the Go zero value: the
-// control_commands.max_retries column has a GORM "default:3" tag, so
-// GORM silently skips zero-valued ints on INSERT and the DB applies its
-// own default instead — seeding a real retry budget that's already
-// exhausted avoids relying on that INSERT-time zero-value quirk.)
-func TestTimeoutScanner_FailsExpiredCommand(t *testing.T) {
-	e := sharedEnv
-	ctx := context.Background()
-
-	const tenantID = "tenant-timeout-scan"
-	taskID := idgen.Must()
-	actionID := idgen.Must()
-	commandID := idgen.Must()
-
-	startedAt := time.Now()
-	sentAt := startedAt.Add(-2 * time.Minute)
-
-	cmd := &dispatchmodel.ControlCommand{
-		ID:         commandID,
-		ActionID:   actionID,
-		TenantID:   tenantID,
-		CUCode:     "cu-timeout-001",
-		PointKey:   "switch",
-		Value:      dispatchmodel.BoolCommandValue(true),
-		Status:     dispatchmodel.CommandStatusPending,
-		RetryCount: 1,
-		MaxRetries: 1,
-		Timeout:    1 * time.Second,
-	}
-	require.NoError(t, cmd.MarkSending(sentAt), "seed command must already be past its deadline")
-
+func seedReconcilableTask(t *testing.T, tenantID, taskID, actionID, commandID string, cmd *dispatchmodel.ControlCommand) {
+	t.Helper()
+	startedAt := time.Now().Add(-2 * time.Minute)
 	action := &dispatchmodel.DispatchAction{
 		ID:              actionID,
 		TaskID:          taskID,
@@ -66,34 +30,134 @@ func TestTimeoutScanner_FailsExpiredCommand(t *testing.T) {
 	task := &dispatchmodel.DispatchTask{
 		ID:            taskID,
 		TenantID:      tenantID,
-		Name:          "timeout-scan-task",
+		Name:          "reconcile-task",
 		Type:          dispatchmodel.TaskTypeControl,
 		TriggerType:   dispatchmodel.TriggerManual,
 		FailurePolicy: dispatchmodel.FailFast,
 		Status:        dispatchmodel.TaskStatusRunning,
 		StartedAt:     &startedAt,
+		Version:       1,
 		Actions:       []*dispatchmodel.DispatchAction{action},
 	}
+	require.NoError(t, sharedEnv.TaskRepo.Save(context.Background(), task), "seed running task")
+}
 
-	require.NoError(t, e.TaskRepo.Save(ctx, task), "seed stuck-Sending task tree")
+// TestTimeoutScanner_AcceptedNotFoundStaysSending replaces the old
+// TestTimeoutScanner_FailsExpiredCommand. Under the stage-2 semantics a command
+// that dispatch considered accepted (Sending) is never failed or retried just
+// because the deadline passed. If gateway reports NOT_FOUND for it, the
+// reconciler records the inconsistency, keeps Sending, extends the next check
+// and waits. (The gateway record is absent because the seed bypasses
+// ExecuteCommand, which is exactly the "inconsistent" branch.)
+func TestTimeoutScanner_AcceptedNotFoundStaysSending(t *testing.T) {
+	e := sharedEnv
+	ctx := context.Background()
 
-	var finished *dispatchmodel.DispatchTask
+	const tenantID = "tenant-reconcile-accepted-notfound"
+	taskID := idgen.Must()
+	actionID := idgen.Must()
+	commandID := idgen.Must()
+
+	cmd := &dispatchmodel.ControlCommand{
+		ID:         commandID,
+		ActionID:   actionID,
+		TenantID:   tenantID,
+		CUCode:     "cu-timeout-001",
+		PointKey:   "switch",
+		Value:      dispatchmodel.BoolCommandValue(true),
+		Status:     dispatchmodel.CommandStatusPending,
+		RetryCount: 0,
+		MaxRetries: 2,
+		Timeout:    1 * time.Second,
+	}
+	start := time.Now()
+	require.NoError(t, cmd.BeginDispatch(start))
+	require.NoError(t, cmd.MarkAccepted(start.Add(10*time.Millisecond), start.Add(20*time.Millisecond)),
+		"seed an accepted command whose next-check time is already past")
+	seedReconcilableTask(t, tenantID, taskID, actionID, commandID, cmd)
+
+	// The reconciler runs every 500ms in the shared env. It queries gateway,
+	// gets NOT_FOUND and schedules the next check into the future without
+	// touching the command/task status.
 	requireEventuallyf(t, func() bool {
-		res, qErr := e.Dispatch.Queries.GetTask.Handle(ctx, dispatchquery.GetTask{
+		res, err := e.Dispatch.Queries.GetTask.Handle(ctx, dispatchquery.GetTask{
 			TenantID: tenantID,
 			TaskID:   taskID,
 		})
-		if qErr != nil {
+		if err != nil {
 			return false
 		}
-		finished = res.Task
-		return finished.IsFinished()
-	}, "task %s was never timed out by the scanner", taskID)
+		if res.Task.IsFinished() {
+			t.Fatalf("task %s was failed by reconciliation: status=%s", taskID, res.Task.Status)
+		}
+		c := res.Task.Actions[0].Commands[0]
+		return c.Status == dispatchmodel.CommandStatusSending &&
+			c.DeadlineAt != nil && c.DeadlineAt.After(start)
+	}, "scanner did not extend the next-check time for the accepted/NOT_FOUND command")
 
-	require.Equal(t, dispatchmodel.TaskStatusFailed, finished.Status)
-	require.Len(t, finished.Actions, 1)
-	require.Equal(t, dispatchmodel.ActionStatusFailed, finished.Actions[0].Status)
-	require.Len(t, finished.Actions[0].Commands, 1)
-	require.Equal(t, dispatchmodel.CommandStatusFailed, finished.Actions[0].Commands[0].Status)
-	require.Equal(t, 1, finished.Actions[0].Commands[0].RetryCount, "retry budget already exhausted at seed time, no further retry attempted")
+	// Give the scanner a few more ticks; the state must remain Sending with no retry.
+	time.Sleep(1200 * time.Millisecond)
+	res, err := e.Dispatch.Queries.GetTask.Handle(ctx, dispatchquery.GetTask{TenantID: tenantID, TaskID: taskID})
+	require.NoError(t, err)
+	require.Equal(t, dispatchmodel.TaskStatusRunning, res.Task.Status)
+	c := res.Task.Actions[0].Commands[0]
+	require.Equal(t, dispatchmodel.CommandStatusSending, c.Status)
+	require.Equal(t, 0, c.RetryCount, "NOT_FOUND for an already-accepted command must not trigger a retry")
+}
+
+// TestTaskRepositoryApply_VersionConflictAndNewFields exercises the real
+// PostgreSQL optimistic-concurrency path and the migration columns.
+func TestTaskRepositoryApply_VersionConflictAndNewFields(t *testing.T) {
+	e := sharedEnv
+	ctx := context.Background()
+
+	const tenantID = "tenant-reconcile-apply"
+	taskID := idgen.Must()
+	actionID := idgen.Must()
+	commandID := idgen.Must()
+
+	cmd := &dispatchmodel.ControlCommand{
+		ID: commandID, ActionID: actionID, TenantID: tenantID,
+		CUCode: "cu-apply", PointKey: "switch",
+		Value:      dispatchmodel.BoolCommandValue(true),
+		Status:     dispatchmodel.CommandStatusPending,
+		MaxRetries: 2, Timeout: 5 * time.Second,
+	}
+	seedReconcilableTask(t, tenantID, taskID, actionID, commandID, cmd)
+
+	loaded, err := e.TaskRepo.FindByID(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), loaded.Version)
+
+	c := loaded.Actions[0].Commands[0]
+	require.NoError(t, c.BeginDispatch(time.Now()))
+	require.NoError(t, e.TaskRepo.Apply(ctx, loaded, []*dispatchmodel.ControlCommand{c}, nil))
+	require.Equal(t, int64(2), loaded.Version)
+
+	stale, err := e.TaskRepo.FindByID(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), stale.Version)
+
+	// Winner commits version 3 (MarkAccepted writes accepted_at).
+	acceptedAt := time.Now()
+	require.NoError(t, stale.Actions[0].Commands[0].MarkAccepted(acceptedAt, acceptedAt.Add(time.Second)))
+	require.NoError(t, e.TaskRepo.Apply(ctx, stale, []*dispatchmodel.ControlCommand{stale.Actions[0].Commands[0]}, nil))
+	require.Equal(t, int64(3), stale.Version)
+
+	// A second snapshot still carrying version 2 must be rejected and write nothing.
+	conflictTask, err := e.TaskRepo.FindByID(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), conflictTask.Version)
+
+	// stale's old version is gone; reuse a fresh copy with an old version by
+	// constructing the conflict against the current row.
+	conflictTask.Version = 2
+	before := conflictTask.Actions[0].Commands[0].Status
+	require.ErrorIs(t, e.TaskRepo.Apply(ctx, conflictTask, nil, nil), dispatchdomain.ErrVersionConflict)
+
+	after, err := e.TaskRepo.FindByID(ctx, taskID)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), after.Version, "conflicting Apply must not bump/partially write the task")
+	require.Equal(t, before, after.Actions[0].Commands[0].Status)
+	require.NotNil(t, after.Actions[0].Commands[0].AcceptedAt)
 }

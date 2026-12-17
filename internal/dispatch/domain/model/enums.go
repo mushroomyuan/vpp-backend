@@ -75,20 +75,30 @@ const (
 )
 
 // CommandStatus is the lifecycle state of a ControlCommand.
+//
+// The gateway command record is the source of truth for execution. Dispatch's
+// command state is an orchestration projection of it:
+//
+//	pending      not yet handed to gateway
+//	dispatching  dispatch intent persisted; an ExecuteCommand attempt is
+//	             unconfirmed (in flight, or outcome unknown and awaiting
+//	             reconciliation through GetCommandStatus)
+//	sending      gateway confirmed acceptance; waiting for a terminal result
+//	succeeded    terminal, gateway confirmed success
+//	failed       terminal, gateway confirmed failure or dispatch was rejected
+//	cancelled    terminal, never handed to gateway
 type CommandStatus string
 
 const (
-	CommandStatusPending   CommandStatus = "pending"
-	CommandStatusSending   CommandStatus = "sending"
-	CommandStatusSucceeded CommandStatus = "succeeded"
-	CommandStatusFailed    CommandStatus = "failed"
-	// CommandStatusTimeout means the Gateway did not respond within the deadline.
-	// It is not a terminal state: if CanRetry() is true, the command is reset to Pending.
-	CommandStatusTimeout CommandStatus = "timeout"
+	CommandStatusPending     CommandStatus = "pending"
+	CommandStatusDispatching CommandStatus = "dispatching"
+	CommandStatusSending     CommandStatus = "sending"
+	CommandStatusSucceeded   CommandStatus = "succeeded"
+	CommandStatusFailed      CommandStatus = "failed"
 	// CommandStatusCancelled is set on Pending commands that were never
 	// dispatched — either because an earlier command/action failed
 	// (circuit-breaker) or because the task was cancelled externally
-	// (CancelTask). Commands already Sending are never force-cancelled; see
-	// Dispatcher.Cancel.
+	// (CancelTask). Commands already Dispatching or Sending are never
+	// force-cancelled; see Dispatcher.Cancel.
 	CommandStatusCancelled CommandStatus = "cancelled"
 )

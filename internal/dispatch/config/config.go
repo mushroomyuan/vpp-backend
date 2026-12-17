@@ -30,9 +30,15 @@ type Config struct {
 
 	Kafka KafkaConfig
 
-	TimeoutScanInterval   time.Duration
+	TimeoutScanInterval time.Duration
+	// DefaultCommandTimeout is the acceptance-wait budget of one dispatch
+	// attempt; DefaultMaxRetries counts retries allowed only after gateway
+	// definitively reports NOT_FOUND.
 	DefaultCommandTimeout time.Duration
 	DefaultMaxRetries     int
+	// ExecutionWaitLimit only drives an alert (log + metric) when an accepted
+	// command waits longer than this; it never fails/retries it. 0 disables.
+	ExecutionWaitLimit time.Duration
 
 	// Authn wires service-side user JWT verification and the east-west
 	// caller allowlist; resolved from the shared options shape by authn.Resolve.
@@ -89,6 +95,7 @@ func CreateFromOptions(opts *options.Options) *Config {
 		TimeoutScanInterval:   opts.Dispatch.TimeoutScanInterval,
 		DefaultCommandTimeout: opts.Dispatch.DefaultCommandTimeout,
 		DefaultMaxRetries:     opts.Dispatch.DefaultMaxRetries,
+		ExecutionWaitLimit:    opts.Dispatch.ExecutionWaitLimit,
 		Kafka: KafkaConfig{
 			Brokers:                opts.Kafka.Brokers,
 			CommandTopic:           opts.Kafka.CommandTopic,

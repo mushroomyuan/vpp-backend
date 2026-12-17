@@ -30,6 +30,10 @@ type DispatchOptions struct {
 	TimeoutScanInterval   time.Duration `mapstructure:"timeout-scan-interval"`
 	DefaultCommandTimeout time.Duration `mapstructure:"default-command-timeout"`
 	DefaultMaxRetries     int           `mapstructure:"default-max-retries"`
+	// ExecutionWaitLimit is the observation threshold for an accepted command
+	// that has not reached a terminal state. Exceeding it only logs/metrics and
+	// keeps querying: it never fails or re-dispatches the command. 0 disables.
+	ExecutionWaitLimit time.Duration `mapstructure:"execution-wait-limit"`
 
 	// Auth configures gRPC identity middleware (x-userinfo metadata / Casdoor).
 	Auth AuthOptions `mapstructure:"auth"`
@@ -148,6 +152,7 @@ func NewOptions() *Options {
 			TimeoutScanInterval:   10 * time.Second,
 			DefaultCommandTimeout: 30 * time.Second,
 			DefaultMaxRetries:     3,
+			ExecutionWaitLimit:    10 * time.Minute,
 		},
 		Database: DatabaseOptions{
 			Driver: "postgres",
@@ -211,6 +216,9 @@ func (o *Options) Validate() []error {
 	}
 	if o.Kafka.RetryBackoff <= 0 {
 		errs = append(errs, fmt.Errorf("kafka.retry-backoff must be positive"))
+	}
+	if o.Dispatch.ExecutionWaitLimit < 0 {
+		errs = append(errs, fmt.Errorf("dispatch.execution-wait-limit must be >= 0"))
 	}
 	return errs
 }

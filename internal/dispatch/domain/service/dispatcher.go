@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain"
 	"github.com/mushroomyuan/vpp-backend/dispatch/domain/model"
@@ -11,8 +12,8 @@ import (
 //
 // It is stateless and performs no I/O. All changes are made in-memory to the
 // provided Task aggregate. The Application layer is responsible for persisting
-// the results using the three-tiered Repository model (TaskRepository,
-// ActionRepository, CommandRepository) based on the returned CommandResultOutcome.
+// the results using the aggregate TaskRepository (version-guarded Apply) based
+// on the returned CommandResultOutcome.
 type Dispatcher struct{}
 
 // NewDispatcher constructs a Dispatcher.
@@ -20,41 +21,48 @@ func NewDispatcher() *Dispatcher {
 	return &Dispatcher{}
 }
 
-// CommandResultOutcome encapsulates all state changes produced by OnCommandResult
-// or OnCommandTimeout. The Application layer uses it to drive precise, fine-grained
+// CommandResultOutcome encapsulates all state changes produced by a dispatcher
+// call. The Application layer uses it to drive precise, fine-grained
 // Repository updates instead of rewriting the entire aggregate.
+//
+// Whether there are follow-up commands to dispatch is not carried here: after a
+// successful commit the Application reloads the aggregate and calls driveTask,
+// which selects eligible commands via DispatchAction.CommandsToDispatch. That
+// makes continuation dispatch recoverable after a crash or a version conflict.
 type CommandResultOutcome struct {
-	// ChangedCommands lists every ControlCommand whose status changed during this
-	// call. The Application layer calls commandRepo.Update for each entry.
+	// ChangedCommands lists every ControlCommand whose status or runtime fields
+	// changed during this call. The Application layer persists each entry.
 	ChangedCommands []*model.ControlCommand
 
 	// ChangedActions lists every DispatchAction whose status changed during this
-	// call. The Application layer calls actionRepo.Update for each entry.
+	// call. The Application layer persists each entry.
 	ChangedActions []*model.DispatchAction
 
 	// TaskChanged indicates the Task's own status (or timestamps) changed.
-	// The Application layer calls taskRepo.Update when this is true.
 	TaskChanged bool
 
-	// NextCommands holds commands that must be dispatched to Gateway immediately
-	// after this outcome is processed. In the Sequential path this is the next
-	// Pending command; in the retry path it is the retried command itself.
-	// Empty on the failure (circuit-breaker) path.
-	NextCommands []*model.ControlCommand
-
-	// TaskFinished indicates the task has reached a terminal state (Completed or
-	// Failed). The Application layer publishes the corresponding domain event.
+	// TaskFinished indicates the task has reached a terminal state (Completed,
+	// Failed or Cancelled). The Application layer publishes the corresponding
+	// domain event after the commit succeeds.
 	TaskFinished bool
+
+	// ExecutionWaitFirstExceeded is set when this call observed, for the first
+	// time, an accepted command waiting longer than execution-wait-limit. The
+	// Application layer emits the corresponding warning metric/log; the command
+	// state itself is not failed or retried.
+	ExecutionWaitFirstExceeded bool
 }
 
 // OnCommandResult processes the outcome of a dispatched command and advances the
 // state machine for the Command, its parent Action, and the Task.
 //
+// A terminal gateway result may be applied to any non-terminal command.
 // Success path:
 //  1. Marks the Command Succeeded.
-//  2. Checks for the next command to dispatch (Sequential continuation).
-//  3. If the Action is fully finished, marks it Completed and advances to the
+//  2. If the Action is fully finished, marks it Completed and advances to the
 //     next Pending Action, or marks the Task Completed if no more actions remain.
+//     Remaining commands are dispatched by the Application's driveTask after the
+//     commit.
 //
 // Failure path (FailFast policy, v1 only):
 //  1. Marks the Command Failed.
@@ -88,46 +96,100 @@ func (d *Dispatcher) OnCommandResult(
 	return d.applyCircuitBreaker(task, action, outcome)
 }
 
-// OnCommandTimeout handles a command whose deadline has passed.
+// OnCommandAccepted records that gateway confirmed acceptance of the current
+// dispatch attempt and moves the command from Dispatching to Sending.
 //
-// If retries remain (RetryCount < MaxRetries): resets the command to Pending,
-// increments RetryCount, and returns it in outcome.NextCommands so the
-// Application layer re-dispatches it.
-//
-// If no retries remain: treats the timeout as a failure and applies the
-// FailFast circuit breaker (same path as OnCommandResult with success=false).
-func (d *Dispatcher) OnCommandTimeout(
+// It is a no-op (empty outcome) when the command is already terminal or is not
+// Dispatching anymore: another writer (an early terminal event, a concurrent
+// reconciliation) has already advanced it. The Application layer enforces the
+// attempt guard before calling this.
+func (d *Dispatcher) OnCommandAccepted(
 	task *model.DispatchTask,
 	commandID string,
+	acceptedAt, nextCheck time.Time,
+) (*CommandResultOutcome, error) {
+	_, cmd := task.FindCommand(commandID)
+	if cmd == nil {
+		return nil, fmt.Errorf("%w: %s in task %s", domain.ErrCommandNotFound, commandID, task.ID)
+	}
+	if cmd.IsTerminal() || cmd.Status != model.CommandStatusDispatching {
+		return &CommandResultOutcome{}, nil
+	}
+	if err := cmd.MarkAccepted(acceptedAt, nextCheck); err != nil {
+		return nil, err
+	}
+	return &CommandResultOutcome{ChangedCommands: []*model.ControlCommand{cmd}}, nil
+}
+
+// OnCommandWait refreshes the next reconciliation time of an in-flight command
+// (normally a Sending one that gateway reports as Accepted/Executing). It never
+// changes the command status, never fails it, and never increments RetryCount.
+//
+// When the command has been accepted for at least waitLimit, the first such call
+// sets ExecutionWaitExceededAt and flags ExecutionWaitFirstExceeded in the
+// returned outcome. A zero waitLimit disables the observation.
+func (d *Dispatcher) OnCommandWait(
+	task *model.DispatchTask,
+	commandID string,
+	nextCheck, now time.Time,
+	waitLimit time.Duration,
+) (*CommandResultOutcome, error) {
+	_, cmd := task.FindCommand(commandID)
+	if cmd == nil {
+		return nil, fmt.Errorf("%w: %s in task %s", domain.ErrCommandNotFound, commandID, task.ID)
+	}
+	if cmd.IsTerminal() {
+		return &CommandResultOutcome{}, nil
+	}
+	if err := cmd.ScheduleReconcile(nextCheck); err != nil {
+		return nil, err
+	}
+	outcome := &CommandResultOutcome{ChangedCommands: []*model.ControlCommand{cmd}}
+	if waitLimit > 0 && cmd.Status == model.CommandStatusSending {
+		start := cmd.AcceptedAt
+		if start == nil {
+			start = cmd.SentAt
+		}
+		if start != nil && now.Sub(*start) >= waitLimit && cmd.MarkExecutionWaitExceeded(now) {
+			outcome.ExecutionWaitFirstExceeded = true
+		}
+	}
+	return outcome, nil
+}
+
+// OnCommandNotAccepted handles a definitive gateway reply that it has no record
+// for this commandID while the command is still Dispatching.
+//
+// If retries remain (RetryCount < MaxRetries): resets the command to Pending and
+// increments RetryCount. The Application layer then driveTask()s it again with
+// the same commandID.
+//
+// If no retries remain: marks the command Failed with gateway_not_accepted and
+// applies the FailFast circuit breaker, exactly like an explicit failure.
+//
+// A command that is not Dispatching (already accepted/terminal or a new attempt)
+// yields an empty outcome: the Application's attempt guard/reload makes this an
+// idempotent no-op.
+func (d *Dispatcher) OnCommandNotAccepted(
+	task *model.DispatchTask,
+	commandID, reason string,
 ) (*CommandResultOutcome, error) {
 	action, cmd := task.FindCommand(commandID)
 	if cmd == nil {
 		return nil, fmt.Errorf("%w: %s in task %s", domain.ErrCommandNotFound, commandID, task.ID)
 	}
-
-	// Idempotency guard: only process if the command is still awaiting a result.
-	if cmd.Status != model.CommandStatusSending {
+	if cmd.Status != model.CommandStatusDispatching {
 		return &CommandResultOutcome{}, nil
 	}
-
-	if err := cmd.MarkTimeout(); err != nil {
-		return nil, err
-	}
-
 	if cmd.CanRetry() {
-		if err := cmd.ResetForRetry(); err != nil {
+		if err := cmd.PrepareRetry(); err != nil {
 			return nil, err
 		}
-		return &CommandResultOutcome{
-			ChangedCommands: []*model.ControlCommand{cmd},
-			NextCommands:    []*model.ControlCommand{cmd},
-		}, nil
+		return &CommandResultOutcome{ChangedCommands: []*model.ControlCommand{cmd}}, nil
 	}
-
-	// Retries exhausted: convert to a failure and circuit-break.
 	failResult := model.NewFailureResult(
-		"timeout",
-		fmt.Sprintf("command timed out after %d attempt(s)", cmd.RetryCount+1),
+		"gateway_not_accepted",
+		fmt.Sprintf("command %s was not accepted by gateway after %d attempt(s): %s", cmd.ID, cmd.RetryCount+1, reason),
 	)
 	if err := cmd.MarkFailed(failResult); err != nil {
 		return nil, err
@@ -144,15 +206,15 @@ func (d *Dispatcher) OnCommandTimeout(
 // non-terminal Action Cancelled (via CancelPendingCommands + Action.Cancel)
 // and finally the Task itself.
 //
-// Commands already Sending are left untouched — Dispatch has no RPC to recall
-// a command already delivered to Gateway, so its eventual async result (or
-// timeout) must still be handled by the caller. The Application layer treats
-// that as a no-op once the owning Task is terminal (see the task.IsFinished
-// guards in HandleCommandResult / TimeoutScanner), which keeps this method
-// safe to call concurrently with an in-flight command's callback.
+// Commands already Dispatching or Sending are left untouched — Dispatch has no
+// RPC to recall a command already handed to Gateway, so its eventual result (or
+// timeout) is still handled by the caller. The Application layer treats that as
+// a no-op once the owning Task is terminal (see the task guards in
+// HandleCommandResult / the reconciler), which keeps this method safe to call
+// concurrently with an in-flight command's result.
 //
-// Returns domain.ErrTaskAlreadyDone if the task has already reached a
-// terminal state (Completed, Failed, or Cancelled).
+// Returns domain.ErrTaskAlreadyDone if the task has already reached a terminal
+// state (Completed, Failed, or Cancelled).
 func (d *Dispatcher) Cancel(task *model.DispatchTask) (*CommandResultOutcome, error) {
 	if task.IsFinished() {
 		return nil, domain.ErrTaskAlreadyDone
@@ -184,23 +246,17 @@ func (d *Dispatcher) Cancel(task *model.DispatchTask) (*CommandResultOutcome, er
 }
 
 // advanceAfterSuccess is called when a command succeeds. It drives the
-// sequential continuation and action/task completion logic.
+// action/task completion logic and starts the next action when needed. The
+// Application layer dispatches any Pending commands afterwards by reloading the
+// aggregate and calling driveTask.
 func (d *Dispatcher) advanceAfterSuccess(
 	task *model.DispatchTask,
 	action *model.DispatchAction,
 	outcome *CommandResultOutcome,
 ) (*CommandResultOutcome, error) {
-	// Check whether this action has more commands to dispatch right now.
-	nextCmds := action.CommandsToDispatch()
-	if len(nextCmds) > 0 {
-		// Sequential: at least one more command to send, or
-		// Parallel: more pending commands exist.
-		outcome.NextCommands = nextCmds
-		return outcome, nil
-	}
-
-	// No commands to dispatch at this moment.
-	// For Parallel actions, some commands may still be in-flight (Sending).
+	// While this action still has Commands to run or in-flight (Dispatching or
+	// Sending), it cannot be completed. The Application layer will dispatch any
+	// remaining Pending commands after this outcome is committed.
 	if !action.AllCommandsFinished() {
 		return outcome, nil
 	}
@@ -223,7 +279,6 @@ func (d *Dispatcher) advanceAfterSuccess(
 			return nil, fmt.Errorf("dispatch: start next action %s: %w", next.ID, err)
 		}
 		outcome.ChangedActions = append(outcome.ChangedActions, next)
-		outcome.NextCommands = next.CommandsToDispatch()
 		return outcome, nil
 	}
 
