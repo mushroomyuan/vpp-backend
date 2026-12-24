@@ -47,6 +47,7 @@ import (
 )
 
 type gatewayServer struct {
+	app                   application.Application
 	grpcSrv               *googlegrpc.Server
 	httpSrv               *http.Server
 	cfg                   *config.Config
@@ -216,16 +217,47 @@ func createServer(
 		Brokers:                appCfg.Kafka.Brokers,
 		Topic:                  appCfg.Kafka.CommandTopic,
 		AllowAutoTopicCreation: appCfg.Kafka.AllowAutoTopicCreation,
+		MaxMessageBytes:        appCfg.Kafka.MaxMessageBytes,
 	})
+	commandOutboxRepo := adapterpostgres.NewCommandOutboxRepositoryPostgres(infrapg.NewCommandOutboxRepository(pg))
+	commandOutboxMetrics := gatewaymetrics.NewCommandOutbox(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(commandOutboxMetrics.Collector()); err != nil {
+		metricsCancel()
+		_ = telemetryClient.Close()
+		_ = resourceClient.Close()
+		_ = commandEventPublisher.Close()
+		return nil, fmt.Errorf("register command outbox metrics: %w", err)
+	}
+	commandOutboxRelay := worker.NewCommandOutboxRelay(commandOutboxRepo, commandEventPublisher, worker.CommandOutboxRelayConfig{
+		PollInterval: cfg.CommandOutbox.PollInterval,
+		BatchSize:    cfg.CommandOutbox.BatchSize,
+	}, commandOutboxMetrics)
+	commandExecutionMetrics := gatewaymetrics.NewCommandExecution(cfg.ServiceName)
+	if err := metricsClient.RegisterCollector(commandExecutionMetrics.Collector()); err != nil {
+		metricsCancel()
+		_ = telemetryClient.Close()
+		_ = resourceClient.Close()
+		_ = commandEventPublisher.Close()
+		return nil, fmt.Errorf("register command execution metrics: %w", err)
+	}
+	commandExecutor := worker.NewCommandExecutor(commandExecutions, emsClient, worker.CommandExecutorConfig{
+		PollInterval:   cfg.CommandExecution.PollInterval,
+		BatchSize:      cfg.CommandExecution.BatchSize,
+		Lease:          cfg.CommandExecution.Lease,
+		AttemptTimeout: cfg.CommandExecution.AttemptTimeout,
+		RetryMin:       cfg.CommandExecution.RetryMin,
+		RetryMax:       cfg.CommandExecution.RetryMax,
+	}, commandExecutionMetrics)
 
 	app := application.NewApplication(application.Dependencies{
-		MappingRepo:       mappingRepo,
-		CommandExecutions: commandExecutions,
-		Bindings:          bindingCache,
-		TelemetryClient:   telemetryClient,
-		EMSClient:         emsClient,
-		CommandEvents:     commandEventPublisher,
-		Metrics:           metricsClient,
+		MappingRepo:        mappingRepo,
+		CommandExecutions:  commandExecutions,
+		Bindings:           bindingCache,
+		TelemetryClient:    telemetryClient,
+		EMSClient:          emsClient,
+		CommandOutboxRelay: commandOutboxRelay,
+		CommandExecutor:    commandExecutor,
+		Metrics:            metricsClient,
 	})
 
 	lifecycleConsumer := kafkasub.NewLifecycleConsumer(
@@ -247,6 +279,7 @@ func createServer(
 		metricsCancel()
 		_ = telemetryClient.Close()
 		_ = resourceClient.Close()
+		_ = commandEventPublisher.Close()
 		return nil, fmt.Errorf("register mapping reconcile metrics: %w", err)
 	}
 	mappingReconciler := worker.NewMappingReconciler(
@@ -291,6 +324,7 @@ func createServer(
 			metricsCancel()
 			_ = telemetryClient.Close()
 			_ = resourceClient.Close()
+			_ = commandEventPublisher.Close()
 			return nil, fmt.Errorf("wire authz: %w", err)
 		}
 		permissionChecker = wired.Checker
@@ -320,6 +354,7 @@ func createServer(
 	}
 
 	return &gatewayServer{
+		app:                   app,
 		grpcSrv:               grpcSrv,
 		httpSrv:               httpSrv,
 		cfg:                   cfg,
@@ -341,6 +376,8 @@ func (s *gatewayServer) PrepareRun() *preparedServer {
 func (s *preparedServer) Run() error {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
+	workerCtx, workerCancel := context.WithCancel(rootCtx)
+	defer workerCancel()
 
 	eg, egCtx := errgroup.WithContext(rootCtx)
 
@@ -387,6 +424,17 @@ func (s *preparedServer) Run() error {
 		return nil
 	})
 
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		s.app.Workers.CommandOutboxRelay.Start(workerCtx)
+	}()
+	executorDone := make(chan struct{})
+	go func() {
+		defer close(executorDone)
+		s.app.Workers.CommandExecutor.Start(workerCtx)
+	}()
+
 	if s.authzWiring != nil {
 		eg.Go(func() error {
 			return s.authzWiring.Start(egCtx)
@@ -428,6 +476,9 @@ func (s *preparedServer) Run() error {
 		if err := s.lifecycleConsumer.Close(); err != nil {
 			logrus.WithError(err).Warn("lifecycle consumer close error")
 		}
+		workerCancel()
+		<-relayDone
+		<-executorDone
 		if err := s.commandEventPublisher.Close(); err != nil {
 			logrus.WithError(err).Warn("command event publisher close error")
 		}

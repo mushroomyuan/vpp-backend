@@ -1,6 +1,6 @@
 # 事件一致性与对账 Runbook
 
-> 适用服务：`resource`（生产者）、`gateway` / `dispatch` / `alarm`（消费者）、gateway 派生状态。
+> 适用服务：`resource` / `gateway`（事务型 outbox 生产者）、`gateway` / `dispatch` / `alarm`（消费者）、dispatch 命令状态对账。
 > 相关告警：`config/prometheus-event-alerts.yaml`。
 
 ## 1. 一致性模型（先读这段再看告警）
@@ -92,7 +92,7 @@ WHERE tenant_id = '<tenant>' AND cu_code = '<cu-id>' AND status = 'active';
 3. 依赖是否变慢或不可用：DB、resource gRPC（gateway）、gateway gRPC（dispatch）。看 error 日志与依赖服务指标。
 4. 消费能力是否不足：看 CPU、单条处理耗时（alarm 的 `alarm_ingest_duration_seconds`）。
 
-处置：依赖恢复后 lag 会自动回落；gateway 的派生状态另有 `MappingReconciler` 兜底，dispatch / alarm 没有对账，长时间积压要评估数据延迟的影响。提高并发只能靠增加分区 + 组内副本（同一分区同一时刻只被一个成员消费）。
+处置：依赖恢复后 lag 会自动回落；gateway 的派生状态有 `MappingReconciler` 兜底，dispatch 命令有 `GetCommandStatus` 对账，alarm 没有事件对账。长时间积压要评估数据延迟的影响。提高并发只能靠增加分区 + 组内副本（同一分区同一时刻只被一个成员消费）。
 
 ### 2.6 `KafkaConsumerStalled`（warning）
 
@@ -106,7 +106,7 @@ WHERE tenant_id = '<tenant>' AND cu_code = '<cu-id>' AND status = 'active';
 排查与处置：
 - 先按 2.5 的第 2、3 步查依赖与日志。
 - 依赖恢复后会自动追平；如需丢弃一条确认无用的消息，**不要手工改 offset**：让代码把该错误分类为 poison（`Commit=true`），或在明确接受派生状态不一致的前提下走对账补齐。
-- gateway 的 mapping 最终会由 `MappingReconciler` 修复；dispatch / alarm 的丢失消息需按业务口径处理。
+- gateway 的 mapping 由 `MappingReconciler` 修复，dispatch 命令由 `GetCommandStatus` 对账；alarm 的丢失消息需按业务口径处理。
 
 ### 2.7 `KafkaConsumerPoisonMessages`（warning）
 
@@ -116,7 +116,7 @@ poison = 消息被判定为永久不可处理，**已 commit 跳过**（避免�
 
 - `decode`：看日志 `kafka: poison ... committing skip` / `failed to deserialise ...`，检查生产方 schema / 版本，或事件是否被写坏。
 - `invalid`：通常是生产方字段与消费方预期不一致，或重复/乱序事件撞上终态；结合日志里的 `error` 判断。
-- 事件已被跳过：gateway 的 mapping 由 `MappingReconciler` 兜底；dispatch 的命令结果丢失会让 task 停到超时；alarm 的告警可能缺失，需按事件 ID 补查。
+- 事件已被跳过：gateway 的 mapping 由 `MappingReconciler` 兜底；dispatch 通过 `GetCommandStatus` 对账命令终态，需同时观察对账异常告警；alarm 的告警可能缺失，需按事件 ID 补查。
 - 修复根因后可以对账收敛，但关键业务数据需要人工补齐。
 
 ### 2.8 `KafkaConsumerHandlerErrors`（warning）
@@ -128,10 +128,62 @@ poison = 消息被判定为永久不可处理，**已 commit 跳过**（避免�
 - 短时 broker / coordinator / DB 抖动通常远低于阈值。
 - 持续增长说明消费者在空转重试：按 2.6 的步骤区分依赖故障和错误分类问题。
 
+### 2.9 `GatewayCommandOutboxBacklogGrowing`（warning）
+
+gateway 的命令成功/失败终态已与 `command_event_outbox` 同事务提交。积压只影响事件投递，dispatch 的 `GetCommandStatus` 扫描仍可对账，因此任务已完成也不能单独证明 Kafka 已恢复。
+
+```sql
+SELECT status, count(*), min(created_at)
+FROM command_event_outbox GROUP BY status;
+
+SELECT id, command_id, tenant_id, attempts, last_error, claimed_at, created_at
+FROM command_event_outbox
+WHERE status IN ('pending', 'publishing')
+ORDER BY created_at LIMIT 20;
+```
+
+1. 检查 `vpp.command.events` 是否存在、broker 是否可达，以及 relay 日志中的 `component=CommandOutboxRelay`。
+2. `pending` 看 `next_attempt_at` 和 `last_error`；`publishing` 的 `claimed_at` 超过 2 分钟会被自动回收。backlog 指标同时统计两种状态。
+3. `kafka.brokers` 为空时 relay 不认领，行保持 `pending`。配置 broker 并重启后自动 drain。
+4. 恢复后观察 `app_outbox_pending_rows{service="gateway"}` 和最老年龄归零，并核对 outbox 确实进入 `published`；不要只看 dispatch 任务状态。
+5. 禁止手工把行标记为 `published`。只有 broker 同步确认后 relay 才能执行该状态迁移。
+
+### 2.10 `GatewayCommandOutboxDroppingEvents`（warning）
+
+```sql
+SELECT id, command_id, tenant_id, payload, last_error, dropped_at
+FROM command_event_outbox WHERE status='dropped' ORDER BY dropped_at DESC;
+```
+
+`dropped` 只表示事件无法投递，不改写 `command_executions` 的业务终态。修复非法 JSON、行与 payload 不一致或消息超限的根因；通过 dispatch `GetCommandStatus` 对账受影响任务。需要重建事件时由受控修复工具从终态记录生成，禁止直接伪造 `published`。
+
+### 2.11 `DispatchCommandExecutionOverdue` / `DispatchCommandReconcileInconsistent`（warning）
+
+- `ExecutionOverdue`：已受理命令等待超过 `execution-wait-limit`。检查 gateway `command_executions`、EMS 响应和 outbox；扫描器不会因执行慢而自动重发。
+- `ReconcileInconsistent`：dispatch 认为已受理，gateway 却返回 `NOT_FOUND`。保留现场并检查同 attempt 的在途 `ExecuteCommand`、数据库和 attempt 守卫；不要立即重发相同命令。
+
+### 2.12 `GatewayCommandExecutionRetrying`（warning）
+
+gateway 的 command worker 只在拿到有效租约后调用 EMS。成功或适配器明确拒绝（`EMSRejectedError`）会提交终态与 outbox；超时、断连、5xx、取消等未知结果会保持 `executing`，清掉租约并写 `next_attempt_at`，由后续 worker 重试。自动重试要求 adapter 声明 `IdempotentSubmit`，重复提交同一 `commandID` 不能再次产生外部效果。
+
+```sql
+SELECT command_id, status, attempt_count, lease_token, lease_expires_at,
+       next_attempt_at, last_error
+FROM command_executions
+WHERE status IN ('accepted', 'executing')
+ORDER BY COALESCE(next_attempt_at, accepted_at) LIMIT 50;
+```
+
+- 持续出现 unknown/retry：先确认 EMS 可达、adapter 的错误分类是否把可重试错误误判为 definitive，或把幂等提交协议破坏。
+- 租约到期本身允许重发；`lease_token` 是写回栅栏，不是“外部未执行”的证明。禁止手工把 unknown 改成 failed 或绕过 worker 重发。
+- 迁移前已存在的非终态行 `execution_plan_version=0` 不会被 worker 领取；上线前清点，上线后按 EMS 实际状态人工对账。
+- `AbandonUnacceptedCommand` 只在 command_id 没有记录时插入 failed tombstone 并写 outbox；已有记录原样返回。dispatch 在 tombstone 返回前不得把未受理尝试判失败。
+- `DispatchCommandAbandonFailing`：`dispatch_command_abandon_total{result="error"}` 增长说明封口 RPC 不可用或鉴权失败；任务会按设计保持未知，不会误失败。恢复 gateway 后扫描器会重试封口。`result=tombstone/active/terminal` 表示正常返回的三种 canonical 状态。
+
 ## 3. Kafka 故障期间与恢复后
 
 **期间**（预期行为，不是故障）：
-- resource 写请求照常成功（outbox 缓冲）。
+- resource 写请求照常成功，gateway 已完成的 EMS 调用也能持久化终态；两者都由 outbox 缓冲事件。
 - gateway 绑定缓存靠 TTL 30s 回源，遥测路由基本不受影响。
 - mapping 的禁用延迟 ≤ 对账周期（默认 5m）——这是可承诺的 staleness 上界。
 - 控制面不受影响：decision 用 `resource_revision` 在执行前 fence，不依赖事件。
@@ -158,7 +210,19 @@ mapping-reconcile:
 - 确认无误后改 `dry-run: false` 并重启 gateway。
 - 需要紧急停用对账：`dry-run: true` 或把 `interval` 调大（无破坏性副作用）。
 
-### 4.2 生产端 producer（resource / gateway / dispatch / telemetry）
+### 4.2 命令 outbox（gateway）
+
+```yaml
+gateway:
+  outbox-poll-interval: 1s
+  outbox-batch-size: 100
+kafka:
+  max-message-bytes: 0  # 使用平台默认值
+```
+
+relay 多副本通过 `FOR UPDATE SKIP LOCKED` 认领，允许重复投递，dispatch 必须保持终态幂等。停机先停流量并等待 relay 退出，再关闭 Kafka writer。
+
+### 4.3 生产端 producer（resource / gateway / dispatch / telemetry）
 
 ```yaml
 # config/resource.yaml（其余服务的 kafka 段同名同义）
@@ -176,10 +240,13 @@ kafka:
 |---|---|---|
 | `migrations/resource/000009_event_subject_version` | outbox 增加 `subject_version` | `DROP COLUMN`，旧代码可继续运行 |
 | `migrations/gateway/000002_mapping_resource_version` | mapping 增加 `resource_version` | `DROP COLUMN` |
+| `migrations/gateway/000004_command_event_outbox` | gateway 命令终态 outbox | 正常回滚保留表；仅在无 pending/publishing 且确认不需恢复时维护性删除 |
 
 - 两列都有默认值 0，滚动升级期间新旧版本可共存。
 - `subject_version = 0` 的事件按“未知版本”处理：消费端**无条件** disable（保持旧行为），不会误拒。
-- docker 初始化的库不走 golang-migrate，需要手工执行上面的 `ALTER TABLE`，或重建数据卷。
+- docker 初始化的库不走 golang-migrate，需要手工执行对应增量 SQL，或重建数据卷。
+- gateway 回滚二进制前等待 `pending+publishing=0`。若带积压回滚，旧版本不会 drain，这些命令只能依靠 dispatch 状态查询对账。
+- 正常代码回滚不执行 `000004_command_event_outbox.down.sql`，避免删除尚未补发的终态事件。
 
 ## 6. 不要做的事
 

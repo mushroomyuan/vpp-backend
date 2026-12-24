@@ -56,6 +56,35 @@ func TestValidateMappingReconcile(t *testing.T) {
 	}
 }
 
+func TestValidateCommandOutbox(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	opts := NewOptions()
+	if opts.Gateway.OutboxPollInterval != time.Second || opts.Gateway.OutboxBatchSize != 100 {
+		t.Fatalf("outbox defaults=%v/%d", opts.Gateway.OutboxPollInterval, opts.Gateway.OutboxBatchSize)
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(*Options)
+		wantErr string
+	}{
+		{name: "poll interval", change: func(o *Options) { o.Gateway.OutboxPollInterval = 0 }, wantErr: "gateway.outbox-poll-interval"},
+		{name: "batch size", change: func(o *Options) { o.Gateway.OutboxBatchSize = 0 }, wantErr: "gateway.outbox-batch-size"},
+		{name: "message size", change: func(o *Options) { o.Kafka.MaxMessageBytes = -1 }, wantErr: "kafka.max-message-bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := NewOptions()
+			tc.change(opts)
+			joined := ""
+			for _, err := range opts.Validate() {
+				joined += err.Error() + "\n"
+			}
+			if !strings.Contains(joined, tc.wantErr) {
+				t.Fatalf("errors=%s, want %s", joined, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateKafkaRetryBackoff(t *testing.T) {
 	t.Setenv("APP_ENV", "dev")
 	opts := NewOptions()

@@ -9,6 +9,19 @@ gateway:
   metrics-addr: 127.0.0.1:9104
   # Empty: skip Consul. Discovery is YAML / K8s Service DNS.
   consul-addr: ""
+  # Terminal events are committed to command_event_outbox and drained by the relay.
+  # Environment overrides: GATEWAY_OUTBOX_POLL_INTERVAL, GATEWAY_OUTBOX_BATCH_SIZE.
+  outbox-poll-interval: 1s
+  outbox-batch-size: 100
+  # Durable command execution worker. Accepted commands are sent outside the
+  # gRPC request context and recovered with leased, idempotent EMS submissions.
+  command-execution:
+    poll-interval: 1s
+    batch-size: 100
+    lease: 30s
+    attempt-timeout: 5s
+    retry-min: 1s
+    retry-max: 5m
 
   # Service-side JWT verification + east-west service token.
   auth:
@@ -34,6 +47,8 @@ gateway:
         - method: /gatewaypb.GatewayService/ExecuteCommand
           callers: [vpp-dispatch-svc]
         - method: /gatewaypb.GatewayService/GetCommandStatus
+          callers: [vpp-dispatch-svc]
+        - method: /gatewaypb.GatewayService/AbandonUnacceptedCommand
           callers: [vpp-dispatch-svc]
     # Inbound API-key verification for the EMS ingest endpoint (external systems).
     # Pilot: static keys; production moves to a hashed registry.
@@ -132,3 +147,5 @@ kafka:
   # Wait before retrying the same message (or a failed fetch) in the consume
   # loop. Default 2s.
   retry-backoff: 2s
+  # Zero uses the platform default. Override with KAFKA_MAX_MESSAGE_BYTES.
+  max-message-bytes: 0

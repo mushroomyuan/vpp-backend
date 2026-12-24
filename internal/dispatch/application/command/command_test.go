@@ -239,6 +239,11 @@ type stubGateway struct {
 	statusErr    error
 	statusFn     func(ctx context.Context, tenantID, commandID string) (*appport.GatewayCommandStatus, error)
 	statusCalls  int
+
+	abandonFn     func(ctx context.Context, tenantID, commandID string) (*appport.GatewayCommandStatus, error)
+	abandonStatus *appport.GatewayCommandStatus
+	abandonErr    error
+	abandonCalls  int
 }
 
 func (g *stubGateway) ExecuteCommand(ctx context.Context, cmd *model.ControlCommand) (*appport.GatewayExecuteResult, error) {
@@ -273,6 +278,27 @@ func (g *stubGateway) GetCommandStatus(ctx context.Context, tenantID, commandID 
 		return &cp, nil
 	}
 	return &appport.GatewayCommandStatus{State: appport.GatewayCommandExecuting}, nil
+}
+
+func (g *stubGateway) AbandonUnacceptedCommand(ctx context.Context, tenantID, commandID string) (*appport.GatewayCommandStatus, error) {
+	g.mu.Lock()
+	g.abandonCalls++
+	fn, res, err := g.abandonFn, g.abandonStatus, g.abandonErr
+	g.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, tenantID, commandID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if res != nil {
+		cp := *res
+		return &cp, nil
+	}
+	return &appport.GatewayCommandStatus{
+		State: appport.GatewayCommandFailed, ErrorCode: "gateway_not_accepted",
+		ErrorMessage: "gateway did not accept command",
+	}, nil
 }
 
 var _ appport.GatewayPort = (*stubGateway)(nil)
@@ -444,6 +470,18 @@ func TestSubmitTask_UnknownGatewayOutcomeDoesNotFailTask(t *testing.T) {
 	}
 }
 
+func TestAttemptSnapshotMatchesPostgresTimestamp(t *testing.T) {
+	sentAt := time.Date(2026, time.December, 20, 8, 0, 0, 123456789, time.Local)
+	cmd := testCmd("c1", model.CommandStatusDispatching)
+	cmd.SentAt = &sentAt
+	snapshot := newAttemptSnapshot(cmd)
+	persisted := sentAt.Truncate(time.Microsecond)
+	cmd.SentAt = &persisted
+	if !snapshot.matches(cmd) {
+		t.Fatal("postgres microsecond precision must not change attempt identity")
+	}
+}
+
 func TestSubmitTask_RejectedFailsTask(t *testing.T) {
 	t.Parallel()
 	repo := newStubRepo()
@@ -465,11 +503,11 @@ func TestSubmitTask_RejectedFailsTask(t *testing.T) {
 		t.Fatalf("status=%s failedPub=%d", task.Status, pub.failed)
 	}
 	cmd := task.Actions[0].Commands[0]
-	if cmd.Status != model.CommandStatusFailed || cmd.Result == nil || cmd.Result.ErrorCode != "gateway_rejected" {
+	if cmd.Status != model.CommandStatusFailed || cmd.Result == nil || cmd.Result.ErrorCode != "gateway_not_accepted" {
 		t.Fatalf("cmd=%+v", cmd)
 	}
-	if gw.n != 1 {
-		t.Fatalf("explicit rejection must not be retried: gw=%d", gw.n)
+	if gw.n != 1 || gw.abandonCalls != 1 {
+		t.Fatalf("explicit rejection must be fenced once without retry: execute=%d abandon=%d", gw.n, gw.abandonCalls)
 	}
 }
 

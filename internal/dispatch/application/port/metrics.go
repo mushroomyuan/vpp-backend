@@ -14,4 +14,6 @@ type DispatchMetrics interface {
 	DispatchRetry()
 	// ExecutionOverdue counts commands that first crossed execution-wait-limit.
 	ExecutionOverdue()
+	// Abandon counts gateway AbandonUnacceptedCommand outcomes: tombstone, active, terminal, error.
+	Abandon(result string)
 }

@@ -32,11 +32,19 @@ func (r *stubCommandExecutionRepo) Get(_ context.Context, tenantID, commandID st
 	return r.execution, nil
 }
 
-func (r *stubCommandExecutionRepo) UpdateState(
-	context.Context,
-	*model.CommandExecution,
-	model.CommandExecutionStatus,
-) (bool, error) {
+func (r *stubCommandExecutionRepo) Abandon(context.Context, *model.CommandExecution) (*model.CommandExecution, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (r *stubCommandExecutionRepo) ClaimNextDue(context.Context, time.Time, time.Duration) (*model.CommandExecution, bool, error) {
+	return nil, false, errors.New("not implemented")
+}
+
+func (r *stubCommandExecutionRepo) CompleteTerminal(context.Context, *model.CommandExecution, string) (bool, error) {
+	return false, errors.New("not implemented")
+}
+
+func (r *stubCommandExecutionRepo) ReleaseForRetry(context.Context, *model.CommandExecution, string, time.Time, string) (bool, error) {
 	return false, errors.New("not implemented")
 }
 

@@ -184,8 +184,10 @@ func (s *TimeoutScanner) reconcileCommand(ctx context.Context, commandID string)
 	}
 
 	var waitLimitFirstExceeded bool
+	var needsAbandon bool
 	updatedTask, err := s.helper.mutateByCommand(ctx, commandID,
 		func(task *model.DispatchTask, cur *model.ControlCommand) (*service.CommandResultOutcome, error) {
+			needsAbandon = false
 			if task.Status != model.TaskStatusRunning || cur.IsTerminal() {
 				return nil, nil
 			}
@@ -227,6 +229,12 @@ func (s *TimeoutScanner) reconcileCommand(ctx context.Context, commandID string)
 				case model.CommandStatusDispatching:
 					if !observed.matches(cur) {
 						return nil, nil
+					}
+					if !cur.CanRetry() {
+						// NOT_FOUND cannot prove no older in-flight call will accept this
+						// ID. Gateway must atomically insert an abandon tombstone first.
+						needsAbandon = true
+						return &service.CommandResultOutcome{}, nil
 					}
 					outcome, notAcceptedErr := s.helper.dispatcher.OnCommandNotAccepted(task, commandID,
 						"gateway has no execution record for this command")
@@ -272,6 +280,12 @@ func (s *TimeoutScanner) reconcileCommand(ctx context.Context, commandID string)
 		})
 	if err != nil {
 		return err
+	}
+	if needsAbandon {
+		if err := s.helper.requestAbandon(ctx, updatedTask.TenantID, commandID); err != nil {
+			return err
+		}
+		return s.helper.driveTask(ctx, updatedTask.ID)
 	}
 	if waitLimitFirstExceeded {
 		s.helper.countExecutionOverdue()

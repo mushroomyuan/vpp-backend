@@ -27,9 +27,9 @@ type Options struct {
 	MappingReconcile MappingReconcileOptions `mapstructure:"mapping-reconcile"`
 }
 
-// MappingReconcileOptions configures the mapping reconciler. It is the
-// convergence half of resource-event consumption: the Kafka path is the fast
-// path, this loop is the one that repairs lost events.
+// MappingReconcileOptions configures the mapping reconciler.
+// It is the convergence half of resource-event consumption: the Kafka path is
+// the fast path, this loop is the one that repairs lost events.
 type MappingReconcileOptions struct {
 	// Interval between sweeps; defaults to 5m.
 	Interval time.Duration `mapstructure:"interval"`
@@ -39,12 +39,26 @@ type MappingReconcileOptions struct {
 	DryRun bool `mapstructure:"dry-run"`
 }
 
+// CommandExecutionOptions configures gateway's durable command worker.
+type CommandExecutionOptions struct {
+	PollInterval   time.Duration `mapstructure:"poll-interval"`
+	BatchSize      int           `mapstructure:"batch-size"`
+	Lease          time.Duration `mapstructure:"lease"`
+	AttemptTimeout time.Duration `mapstructure:"attempt-timeout"`
+	RetryMin       time.Duration `mapstructure:"retry-min"`
+	RetryMax       time.Duration `mapstructure:"retry-max"`
+}
+
 type GatewayOptions struct {
 	GRPCAddr    string `mapstructure:"grpc-addr"`
 	HTTPAddr    string `mapstructure:"http-addr"`
 	MetricsAddr string `mapstructure:"metrics-addr"`
 	ServiceName string `mapstructure:"service-name"`
 	ConsulAddr  string `mapstructure:"consul-addr"`
+
+	OutboxPollInterval time.Duration           `mapstructure:"outbox-poll-interval"`
+	OutboxBatchSize    int                     `mapstructure:"outbox-batch-size"`
+	CommandExecution   CommandExecutionOptions `mapstructure:"command-execution"`
 
 	// Auth configures HTTP identity middleware for mappings plus
 	// service-side JWT verification and east-west tokens.
@@ -151,16 +165,30 @@ type KafkaOptions struct {
 	// RetryBackoff is the wait before a consumer retries the same message or
 	// a failed fetch. Defaults to the platform value (2s) and must be positive.
 	RetryBackoff time.Duration `mapstructure:"retry-backoff"`
+
+	// MaxMessageBytes rejects permanently oversized command events before produce.
+	// Zero uses the platform producer default.
+	MaxMessageBytes int `mapstructure:"max-message-bytes"`
 }
 
 func NewOptions() *Options {
 	return &Options{
 		Gateway: GatewayOptions{
-			Auth:        AuthOptions{Mode: authn.ModeEnforce},
-			GRPCAddr:    ":5005",
-			HTTPAddr:    ":8083",
-			MetricsAddr: ":9104",
-			ServiceName: "vpp-gateway",
+			Auth:               AuthOptions{Mode: authn.ModeEnforce},
+			GRPCAddr:           ":5005",
+			HTTPAddr:           ":8083",
+			MetricsAddr:        ":9104",
+			ServiceName:        "vpp-gateway",
+			OutboxPollInterval: time.Second,
+			OutboxBatchSize:    100,
+			CommandExecution: CommandExecutionOptions{
+				PollInterval:   time.Second,
+				BatchSize:      100,
+				Lease:          30 * time.Second,
+				AttemptTimeout: 5 * time.Second,
+				RetryMin:       time.Second,
+				RetryMax:       5 * time.Minute,
+			},
 		},
 		Database: DatabaseOptions{
 			Driver: "postgres",
@@ -214,6 +242,12 @@ func (o *Options) Validate() []error {
 	if o.Gateway.ServiceName == "" {
 		errs = append(errs, fmt.Errorf("gateway.service-name must not be empty"))
 	}
+	if o.Gateway.OutboxPollInterval <= 0 {
+		errs = append(errs, fmt.Errorf("gateway.outbox-poll-interval must be positive"))
+	}
+	if o.Gateway.OutboxBatchSize <= 0 {
+		errs = append(errs, fmt.Errorf("gateway.outbox-batch-size must be positive"))
+	}
 	if o.TelemetryGRPC.Addr == "" {
 		errs = append(errs, fmt.Errorf("telemetry-grpc.addr must not be empty"))
 	}
@@ -231,6 +265,19 @@ func (o *Options) Validate() []error {
 	}
 	if o.MappingReconcile.BatchSize <= 0 {
 		errs = append(errs, fmt.Errorf("mapping-reconcile.batch-size must be positive"))
+	}
+	if o.Gateway.CommandExecution.PollInterval <= 0 {
+		errs = append(errs, fmt.Errorf("gateway.command-execution.poll-interval must be positive"))
+	}
+	if o.Gateway.CommandExecution.BatchSize <= 0 {
+		errs = append(errs, fmt.Errorf("gateway.command-execution.batch-size must be positive"))
+	}
+	if o.Gateway.CommandExecution.Lease <= 0 || o.Gateway.CommandExecution.AttemptTimeout <= 0 ||
+		o.Gateway.CommandExecution.Lease <= o.Gateway.CommandExecution.AttemptTimeout {
+		errs = append(errs, fmt.Errorf("gateway.command-execution.lease must be greater than attempt-timeout"))
+	}
+	if o.Gateway.CommandExecution.RetryMin <= 0 || o.Gateway.CommandExecution.RetryMax < o.Gateway.CommandExecution.RetryMin {
+		errs = append(errs, fmt.Errorf("gateway.command-execution.retry-min/max are invalid"))
 	}
 	if o.Database.Driver == "" {
 		errs = append(errs, fmt.Errorf("database.driver must not be empty"))
@@ -263,6 +310,9 @@ func (o *Options) Validate() []error {
 	}
 	if o.Kafka.RetryBackoff <= 0 {
 		errs = append(errs, fmt.Errorf("kafka.retry-backoff must be positive"))
+	}
+	if o.Kafka.MaxMessageBytes < 0 {
+		errs = append(errs, fmt.Errorf("kafka.max-message-bytes must not be negative"))
 	}
 	return errs
 }

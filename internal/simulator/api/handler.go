@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,10 +17,18 @@ type Handler struct {
 	manager *runtime.Manager
 	faults  *fault.Engine
 	reload  func() error
+
+	commandMu      sync.Mutex
+	commandResults map[string]cachedCommandResult
+}
+
+type cachedCommandResult struct {
+	status int
+	body   commandResponse
 }
 
 func NewHandler(mgr *runtime.Manager, faults *fault.Engine, reload func() error) *Handler {
-	return &Handler{manager: mgr, faults: faults, reload: reload}
+	return &Handler{manager: mgr, faults: faults, reload: reload, commandResults: map[string]cachedCommandResult{}}
 }
 
 func RegisterRoutes(r *gin.Engine, h *Handler) {
@@ -59,6 +68,22 @@ func (h *Handler) ExecuteCommand(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, commandResponse{Accepted: false, Message: err.Error()})
 		return
 	}
+	if req.CommandID != "" {
+		h.commandMu.Lock()
+		defer h.commandMu.Unlock()
+		if previous, ok := h.commandResults[req.CommandID]; ok {
+			c.JSON(previous.status, previous.body)
+			return
+		}
+	}
+	status, body := h.execute(req)
+	if req.CommandID != "" {
+		h.commandResults[req.CommandID] = cachedCommandResult{status: status, body: body}
+	}
+	c.JSON(status, body)
+}
+
+func (h *Handler) execute(req commandRequest) (int, commandResponse) {
 	if err := h.manager.Execute(req.ExternalID, req.PointKey, req.Value); err != nil {
 		status := http.StatusBadRequest
 		switch err {
@@ -67,10 +92,9 @@ func (h *Handler) ExecuteCommand(c *gin.Context) {
 		case domain.ErrCommandRejected, domain.ErrDeviceOffline:
 			status = http.StatusConflict
 		}
-		c.JSON(status, commandResponse{Accepted: false, Message: err.Error()})
-		return
+		return status, commandResponse{Accepted: false, Message: err.Error()}
 	}
-	c.JSON(http.StatusOK, commandResponse{Accepted: true})
+	return http.StatusOK, commandResponse{Accepted: true}
 }
 
 func (h *Handler) ListRuntime(c *gin.Context) {
@@ -107,6 +131,9 @@ func (h *Handler) DeviceCommand(c *gin.Context) {
 
 func (h *Handler) ResetRuntime(c *gin.Context) {
 	h.manager.ResetAll()
+	h.commandMu.Lock()
+	h.commandResults = map[string]cachedCommandResult{}
+	h.commandMu.Unlock()
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

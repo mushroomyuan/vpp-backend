@@ -158,6 +158,33 @@ func (c *Client) GetCommandStatus(
 	if !ok {
 		return nil, fmt.Errorf("gateway GetCommandStatus: unsupported status %v", resp.GetStatus())
 	}
+	return commandStatusFromProto(resp, state), nil
+}
+
+// AbandonUnacceptedCommand asks gateway to atomically insert a "never
+// accepted" tombstone when no execution exists, or return the existing state.
+func (c *Client) AbandonUnacceptedCommand(
+	ctx context.Context,
+	tenantID, commandID string,
+) (*appport.GatewayCommandStatus, error) {
+	resp, err := c.client.AbandonUnacceptedCommand(ctx, &gatewaypb.GetCommandStatusRequest{
+		CommandID: commandID,
+		TenantID:  tenantID,
+	})
+	if err != nil {
+		if st, ok := status.FromError(err); ok && st.Code() == codes.NotFound {
+			return &appport.GatewayCommandStatus{State: appport.GatewayCommandNotFound}, nil
+		}
+		return nil, fmt.Errorf("gateway AbandonUnacceptedCommand: %w", err)
+	}
+	state, ok := gatewayCommandStateToPort(resp.GetStatus())
+	if !ok {
+		return nil, fmt.Errorf("gateway AbandonUnacceptedCommand: unsupported status %v", resp.GetStatus())
+	}
+	return commandStatusFromProto(resp, state), nil
+}
+
+func commandStatusFromProto(resp *gatewaypb.GetCommandStatusResponse, state appport.GatewayCommandState) *appport.GatewayCommandStatus {
 	return &appport.GatewayCommandStatus{
 		State:        state,
 		ErrorCode:    resp.GetErrorCode(),
@@ -166,7 +193,7 @@ func (c *Client) GetCommandStatus(
 		AckAt:        protoTimestampToTime(resp.GetAckAt()),
 		FinishedAt:   protoTimestampToTime(resp.GetFinishedAt()),
 		Version:      resp.GetVersion(),
-	}, nil
+	}
 }
 
 func gatewayCommandStateToPort(status gatewaypb.CommandExecutionStatus) (appport.GatewayCommandState, bool) {

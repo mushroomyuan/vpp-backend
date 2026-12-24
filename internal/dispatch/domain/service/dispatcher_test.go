@@ -168,7 +168,7 @@ func TestDispatcher_OnCommandNotAccepted(t *testing.T) {
 		}
 	})
 
-	t.Run("exhausted fails task via circuit breaker", func(t *testing.T) {
+	t.Run("exhausted leaves state unchanged for gateway abandon fence", func(t *testing.T) {
 		t.Parallel()
 		c := validCmd("c1")
 		c.Status = model.CommandStatusDispatching
@@ -180,11 +180,11 @@ func TestDispatcher_OnCommandNotAccepted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Status != model.CommandStatusFailed || task.Status != model.TaskStatusFailed || !out.TaskFinished {
+		if c.Status != model.CommandStatusDispatching || task.Status != model.TaskStatusRunning || out.TaskFinished {
 			t.Fatalf("c=%s task=%s finished=%v", c.Status, task.Status, out.TaskFinished)
 		}
-		if c.Result == nil || c.Result.ErrorCode != "gateway_not_accepted" {
-			t.Fatalf("result=%+v", c.Result)
+		if len(out.ChangedCommands) != 0 {
+			t.Fatalf("exhausted retry must wait for gateway fence, outcome=%+v", out)
 		}
 	})
 

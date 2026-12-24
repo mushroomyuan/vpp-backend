@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,14 +30,26 @@ type CommandExecution struct {
 	RequestHash    string
 	ExternalSystem string
 	ExternalID     string
-	Status         CommandExecutionStatus
-	ErrorCode      string
-	ErrorMessage   string
-	AcceptedAt     time.Time
-	AckAt          *time.Time
-	FinishedAt     *time.Time
-	UpdatedAt      time.Time
-	Version        int64
+	// TargetAddress/TargetValue are the immutable, already-translated EMS
+	// delivery plan. The worker uses them after mapping/bindings may have changed.
+	TargetAddress        string
+	TargetValue          float64
+	ExecutionPlanVersion int16
+	Status               CommandExecutionStatus
+	ErrorCode            string
+	ErrorMessage         string
+	AcceptedAt           time.Time
+	AckAt                *time.Time
+	FinishedAt           *time.Time
+	UpdatedAt            time.Time
+	Version              int64
+
+	// Worker bookkeeping; not part of the public command contract.
+	AttemptCount   int
+	LeaseToken     string
+	LeaseExpiresAt *time.Time
+	NextAttemptAt  *time.Time
+	LastError      string
 }
 
 // NewCommandExecution builds a freshly claimed execution record.
@@ -60,6 +74,21 @@ func NewCommandExecution(
 		return nil, err
 	}
 	return e, nil
+}
+
+// NewAbandonedCommandExecution builds the terminal tombstone written by
+// AbandonUnacceptedCommand when no execution record exists. The reserved
+// request hash deliberately never matches a real ExecuteCommand request: the
+// command ID is retired and a late request must not execute it.
+func NewAbandonedCommandExecution(commandID, tenantID string, now time.Time) *CommandExecution {
+	sum := sha256.Sum256([]byte("gateway_not_accepted:" + tenantID + ":" + commandID))
+	finished := now
+	return &CommandExecution{
+		CommandID: commandID, TenantID: tenantID, RequestHash: hex.EncodeToString(sum[:]),
+		Status: CommandExecutionFailed, ErrorCode: "gateway_not_accepted",
+		ErrorMessage: "gateway did not accept this command before it was abandoned",
+		AcceptedAt:   now, FinishedAt: &finished, UpdatedAt: now, Version: 1,
+	}
 }
 
 func (e *CommandExecution) Validate() error {

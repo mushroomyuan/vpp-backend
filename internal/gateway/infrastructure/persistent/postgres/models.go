@@ -39,6 +39,34 @@ type CommandExecutionModel struct {
 	FinishedAt     *time.Time `gorm:"column:finished_at"`
 	UpdatedAt      time.Time  `gorm:"column:updated_at;not null"`
 	Version        int64      `gorm:"column:version;not null"`
+
+	ExecutionPlanVersion int16      `gorm:"column:execution_plan_version;not null"`
+	TargetAddress        string     `gorm:"column:target_address;not null"`
+	TargetValue          float64    `gorm:"column:target_value;not null"`
+	AttemptCount         int        `gorm:"column:attempt_count;not null"`
+	LeaseToken           *string    `gorm:"column:lease_token"`
+	LeaseExpiresAt       *time.Time `gorm:"column:lease_expires_at"`
+	NextAttemptAt        *time.Time `gorm:"column:next_attempt_at"`
+	LastError            string     `gorm:"column:last_error;not null"`
 }
 
 func (CommandExecutionModel) TableName() string { return "command_executions" }
+
+type CommandOutboxEventModel struct {
+	ID            string     `gorm:"column:id;primaryKey;type:uuid"`
+	CommandID     string     `gorm:"column:command_id;not null"`
+	TenantID      string     `gorm:"column:tenant_id;not null"`
+	EventType     string     `gorm:"column:event_type;not null"`
+	Payload       []byte     `gorm:"column:payload;type:jsonb;not null"`
+	OccurredAt    time.Time  `gorm:"column:occurred_at;not null"`
+	Status        string     `gorm:"column:status;not null"`
+	Attempts      int        `gorm:"column:attempts;not null"`
+	NextAttemptAt time.Time  `gorm:"column:next_attempt_at;not null"`
+	LastError     string     `gorm:"column:last_error;not null"`
+	ClaimedAt     *time.Time `gorm:"column:claimed_at"`
+	CreatedAt     time.Time  `gorm:"column:created_at;autoCreateTime"`
+	PublishedAt   *time.Time `gorm:"column:published_at"`
+	DroppedAt     *time.Time `gorm:"column:dropped_at"`
+}
+
+func (CommandOutboxEventModel) TableName() string { return "command_event_outbox" }

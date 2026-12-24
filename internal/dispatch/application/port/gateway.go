@@ -21,9 +21,10 @@ const (
 	// through GetCommandStatus.
 	GatewayAccepted GatewayAcceptanceStatus = iota
 
-	// GatewayRejected means Gateway explicitly refused the command before
-	// accepting it (missing/disabled mapping, invalid parameters, conflicting
-	// command id, etc.). Rejections are definitive and terminal.
+	// GatewayRejected means this synchronous call was refused before accepting
+	// the command. Dispatch must still confirm the negative decision with
+	// AbandonUnacceptedCommand because an older in-flight call may accept the
+	// same commandID afterwards.
 	GatewayRejected
 )
 
@@ -39,8 +40,9 @@ type GatewayCommandState int
 
 const (
 	// GatewayCommandNotFound means gateway has no record for this
-	// (tenant, command_id). It is a definitive "never accepted" answer, distinct
-	// from a query failure (which is returned as an error).
+	// (tenant, command_id) at this query. It is not a promise that no older
+	// in-flight request can accept later; use AbandonUnacceptedCommand before
+	// making the negative decision terminal.
 	GatewayCommandNotFound GatewayCommandState = iota
 	GatewayCommandAccepted
 	GatewayCommandExecuting
@@ -62,10 +64,10 @@ type GatewayCommandStatus struct {
 // GatewayPort is the application-layer port for dispatching a ControlCommand
 // to the Gateway service and querying its persisted execution state.
 type GatewayPort interface {
-	// ExecuteCommand records a command with gateway. Success means accepted;
-	// only GatewayRejected is a definitive refusal. Any returned error is an
-	// unknown outcome (transport, timeout, internal, breaker, ...), never a
-	// business failure.
+	// ExecuteCommand records a command with gateway. Success means accepted.
+	// GatewayRejected rejects this call, but dispatch must still fence the
+	// command ID with AbandonUnacceptedCommand before failing it. Any returned
+	// error is an unknown outcome, never a business failure.
 	ExecuteCommand(ctx context.Context, cmd *model.ControlCommand) (*GatewayExecuteResult, error)
 
 	// GetCommandStatus reads the gateway-owned state for a command. A gRPC
@@ -73,4 +75,10 @@ type GatewayPort interface {
 	// other failures (including transport errors) are returned as errors so the
 	// caller never mistakes "query failed" for "never accepted".
 	GetCommandStatus(ctx context.Context, tenantID, commandID string) (*GatewayCommandStatus, error)
+
+	// AbandonUnacceptedCommand asks gateway to atomically record a negative
+	// tombstone if no execution exists, or return the existing canonical record.
+	// Only the returned terminal failed state (or an actual terminal execution)
+	// lets dispatch fail the command. A transport error is not a negative proof.
+	AbandonUnacceptedCommand(ctx context.Context, tenantID, commandID string) (*GatewayCommandStatus, error)
 }

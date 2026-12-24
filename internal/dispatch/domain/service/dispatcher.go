@@ -164,8 +164,10 @@ func (d *Dispatcher) OnCommandWait(
 // increments RetryCount. The Application layer then driveTask()s it again with
 // the same commandID.
 //
-// If no retries remain: marks the command Failed with gateway_not_accepted and
-// applies the FailFast circuit breaker, exactly like an explicit failure.
+// If no retries remain it returns an empty outcome. A NOT_FOUND query cannot
+// prove that an older ExecuteCommand call will never accept the command ID;
+// the application must ask gateway for an atomic abandon tombstone before it
+// may mark the command failed.
 //
 // A command that is not Dispatching (already accepted/terminal or a new attempt)
 // yields an empty outcome: the Application's attempt guard/reload makes this an
@@ -174,30 +176,20 @@ func (d *Dispatcher) OnCommandNotAccepted(
 	task *model.DispatchTask,
 	commandID, reason string,
 ) (*CommandResultOutcome, error) {
-	action, cmd := task.FindCommand(commandID)
+	_, cmd := task.FindCommand(commandID)
 	if cmd == nil {
 		return nil, fmt.Errorf("%w: %s in task %s", domain.ErrCommandNotFound, commandID, task.ID)
 	}
 	if cmd.Status != model.CommandStatusDispatching {
 		return &CommandResultOutcome{}, nil
 	}
-	if cmd.CanRetry() {
-		if err := cmd.PrepareRetry(); err != nil {
-			return nil, err
-		}
-		return &CommandResultOutcome{ChangedCommands: []*model.ControlCommand{cmd}}, nil
+	if !cmd.CanRetry() {
+		return &CommandResultOutcome{}, nil
 	}
-	failResult := model.NewFailureResult(
-		"gateway_not_accepted",
-		fmt.Sprintf("command %s was not accepted by gateway after %d attempt(s): %s", cmd.ID, cmd.RetryCount+1, reason),
-	)
-	if err := cmd.MarkFailed(failResult); err != nil {
+	if err := cmd.PrepareRetry(); err != nil {
 		return nil, err
 	}
-	outcome := &CommandResultOutcome{
-		ChangedCommands: []*model.ControlCommand{cmd},
-	}
-	return d.applyCircuitBreaker(task, action, outcome)
+	return &CommandResultOutcome{ChangedCommands: []*model.ControlCommand{cmd}}, nil
 }
 
 // Cancel processes an externally requested cancellation of the task (e.g. the

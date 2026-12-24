@@ -17,6 +17,12 @@ service GatewayService {
   // ExecuteCommand previously accepted. Dispatch uses it to reconcile timeouts
   // or missing terminal events without blindly re-sending the command.
   rpc GetCommandStatus(GetCommandStatusRequest) returns (GetCommandStatusResponse);
+
+  // AbandonUnacceptedCommand atomically records that a command ID can never
+  // become accepted. If no execution record exists it inserts a terminal
+  // tombstone, so an older in-flight ExecuteCommand can no longer claim the ID.
+  // If a record already exists it is returned unchanged.
+  rpc AbandonUnacceptedCommand(GetCommandStatusRequest) returns (GetCommandStatusResponse);
 }
 
 message ExecuteCommandRequest {

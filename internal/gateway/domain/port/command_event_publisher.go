@@ -2,23 +2,32 @@ package port
 
 import (
 	"context"
-	"time"
+	"errors"
+
+	"github.com/mushroomyuan/vpp-backend/gateway/domain/model"
 )
 
-// CommandCompletedEvent is the domain-facing payload published when a control
-// command reaches a terminal outcome at the gateway/EMS boundary.
-// Dispatch consumes it via vpp.command.events to advance the task state machine.
-type CommandCompletedEvent struct {
-	TenantID     string
-	CommandID    string
-	CUCode       string
-	Success      bool
-	ErrorCode    string
-	ErrorMessage string
-	AckAt        *time.Time
+var ErrCommandPublisherDisabled = errors.New("command event publisher: no event bus configured")
+
+type CommandPublishPermanentError struct{ Err error }
+
+func (e *CommandPublishPermanentError) Error() string { return e.Err.Error() }
+func (e *CommandPublishPermanentError) Unwrap() error { return e.Err }
+
+func NewCommandPublishPermanentError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &CommandPublishPermanentError{Err: err}
 }
 
-// CommandEventPublisher publishes command execution outcomes for Dispatch.
+func IsPermanentCommandPublishError(err error) bool {
+	var target *CommandPublishPermanentError
+	return errors.As(err, &target)
+}
+
 type CommandEventPublisher interface {
-	PublishCommandCompleted(ctx context.Context, event CommandCompletedEvent) error
+	Enabled() bool
+	PublishBatch(ctx context.Context, events []model.CommandOutboxEvent) ([]error, error)
+	Close() error
 }

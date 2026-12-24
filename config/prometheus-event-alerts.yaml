@@ -11,7 +11,7 @@ groups:
   - name: vpp-event-consistency
     rules:
       - alert: ResourceOutboxBacklogGrowing
-        expr: app_outbox_pending_rows > 0 and app_outbox_oldest_pending_age_seconds > 300
+        expr: app_outbox_pending_rows{service="resource"} > 0 and app_outbox_oldest_pending_age_seconds{service="resource"} > 300
         for: 5m
         labels:
           severity: warning
@@ -24,7 +24,7 @@ groups:
             topic vpp.resource.events. See docs/EVENT_CONSISTENCY_RUNBOOK.md.
 
       - alert: ResourceOutboxDroppingEvents
-        expr: increase(app_outbox_dropped_total[15m]) > 0
+        expr: increase(app_outbox_dropped_total{service="resource"}[15m]) > 0
         for: 1m
         labels:
           severity: warning
@@ -35,6 +35,82 @@ groups:
             payload or above the producer size limit) and was marked 'dropped'.
             Inspect resource_event_outbox WHERE status='dropped' for last_error.
             Downstream must be reconciled manually for those subjects.
+
+      - alert: GatewayCommandOutboxBacklogGrowing
+        expr: app_outbox_pending_rows{service="gateway"} > 0 and app_outbox_oldest_pending_age_seconds{service="gateway"} > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway command outbox backlog"
+          description: >-
+            The oldest undelivered command terminal event is more than 5m old.
+            Command terminal records remain durable. Check Kafka, the relay logs,
+            command_event_outbox.last_error, and vpp.command.events. Dispatch status
+            queries remain the reconciliation fallback.
+
+      - alert: GatewayCommandOutboxDroppingEvents
+        expr: increase(app_outbox_dropped_total{service="gateway"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway command outbox dropped events"
+          description: >-
+            A terminal command event is permanently invalid or oversized and was
+            marked dropped. Inspect command_event_outbox.last_error and reconcile
+            affected dispatch tasks through GetCommandStatus.
+
+      - alert: GatewayCommandExecutionRetrying
+        expr: increase(gateway_command_execution_retry_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway command executions are repeatedly retried"
+          description: >-
+            The command worker released at least one unknown EMS outcome for
+            retry. Check gateway_command_execution_attempt_total{result="unknown"},
+            the adapter idempotency contract, EMS availability, and command_executions
+            rows whose next_attempt_at is due. See docs/EVENT_CONSISTENCY_RUNBOOK.md.
+
+      - alert: DispatchCommandExecutionOverdue
+        expr: increase(dispatch_command_execution_overdue_total[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dispatch commands waiting beyond the execution limit"
+          description: >-
+            Accepted commands remain executing beyond the configured wait limit.
+            Inspect gateway command_executions, EMS delivery, and the command outbox.
+            The scanner does not automatically resend these commands.
+
+      - alert: DispatchCommandReconcileInconsistent
+        expr: increase(dispatch_command_reconcile_total{result="inconsistent"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dispatch reconciliation found inconsistent command state"
+          description: >-
+            Dispatch considered a command accepted but gateway returned NOT_FOUND.
+            Check the dispatch attempt fence, gateway persistence, and any in-flight
+            ExecuteCommand request before changing command state manually.
+
+      - alert: DispatchCommandAbandonFailing
+        expr: increase(dispatch_command_abandon_total{result="error"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dispatch cannot obtain a gateway negative-confirmation fence"
+          description: >-
+            AbandonUnacceptedCommand failed or returned an unexpected state.
+            Affected dispatch commands intentionally remain dispatching/unknown;
+            do not fail tasks manually until gateway confirms the command ID is
+            not accepted. Check gateway availability, authz for the new RPC, and
+            dispatch_command_abandon_total. See docs/EVENT_CONSISTENCY_RUNBOOK.md.
 
       - alert: MappingReconcileStalled
         expr: time() - app_mapping_reconcile_last_success_timestamp_seconds > 900

@@ -10,6 +10,8 @@ type stubEMS struct {
 	last string
 }
 
+func (s *stubEMS) IdempotentSubmit(string) bool { return true }
+
 func (s *stubEMS) SendCommand(_ context.Context, _, externalSystem, _, _ string, _ float64) error {
 	s.n++
 	s.last = externalSystem

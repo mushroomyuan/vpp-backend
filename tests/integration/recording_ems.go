@@ -20,8 +20,9 @@ type recordedCommand struct {
 type recordingEMS struct {
 	next port.EMSClient
 
-	mu   sync.Mutex
-	sent []recordedCommand
+	mu           sync.Mutex
+	sent         []recordedCommand
+	failExternal map[string]error
 }
 
 func (r *recordingEMS) SendCommand(
@@ -37,11 +38,38 @@ func (r *recordingEMS) SendCommand(
 		Address:        command,
 		Value:          value,
 	})
+	err := r.failExternal[externalID]
 	r.mu.Unlock()
+	if err != nil {
+		return &port.EMSRejectedError{Code: "ems_send_failed", Message: err.Error()}
+	}
 	if r.next == nil {
 		return nil
 	}
 	return r.next.SendCommand(ctx, commandID, externalSystem, externalID, command, value)
+}
+
+func (r *recordingEMS) IdempotentSubmit(string) bool { return true }
+
+func (r *recordingEMS) setFailure(externalID string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.failExternal == nil {
+		r.failExternal = map[string]error{}
+	}
+	r.failExternal[externalID] = err
+}
+
+func (r *recordingEMS) countByID(commandID string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	for _, command := range r.sent {
+		if command.CommandID == commandID {
+			count++
+		}
+	}
+	return count
 }
 
 func (r *recordingEMS) byID(commandID string) (recordedCommand, bool) {

@@ -51,7 +51,7 @@ func (s attemptSnapshot) matches(cmd *model.ControlCommand) bool {
 		return false
 	}
 	if s.sentAtSet {
-		return cmd.SentAt != nil && cmd.SentAt.Equal(s.sentAt)
+		return cmd.SentAt != nil && cmd.SentAt.UnixMicro() == s.sentAt.UnixMicro()
 	}
 	return cmd.SentAt == nil
 }
@@ -102,6 +102,12 @@ func (h *dispatchHelper) countRetry() {
 func (h *dispatchHelper) countExecutionOverdue() {
 	if h.metrics != nil {
 		h.metrics.ExecutionOverdue()
+	}
+}
+
+func (h *dispatchHelper) countAbandon(result string) {
+	if h.metrics != nil {
+		h.metrics.Abandon(result)
 	}
 }
 
@@ -262,18 +268,75 @@ func (h *dispatchHelper) driveTask(ctx context.Context, taskID string) error {
 		}
 		snap := newAttemptSnapshot(cmd)
 		result, callErr := h.gateway.ExecuteCommand(ctx, cmd)
-		if err := h.applyExecuteResponse(ctx, cmd.ID, snap, result, callErr); err != nil {
+		if err := h.applyExecuteResponse(ctx, cmd.TenantID, cmd.ID, snap, result, callErr); err != nil {
 			return err
 		}
 	}
 	return fmt.Errorf("dispatch task %s: drive loop exceeded %d iterations", taskID, maxDriveIterations)
 }
 
+// requestAbandon asks gateway to atomically certify that commandID was never
+// accepted, then applies the canonical state returned by that operation. A
+// NOT_FOUND response from the abandon RPC itself is unexpected and stays
+// unknown. Any transport error leaves the command unknown; it is never proof
+// of non-acceptance.
+func (h *dispatchHelper) requestAbandon(ctx context.Context, tenantID, commandID string) error {
+	status, err := h.gateway.AbandonUnacceptedCommand(ctx, tenantID, commandID)
+	if err != nil {
+		h.countAbandon("error")
+		return fmt.Errorf("abandon unaccepted command %s: %w", commandID, err)
+	}
+	if status == nil {
+		h.countAbandon("error")
+		return fmt.Errorf("abandon unaccepted command %s: empty status", commandID)
+	}
+	if status.State == appport.GatewayCommandNotFound {
+		h.countAbandon("error")
+		return fmt.Errorf("abandon unaccepted command %s: gateway returned not found", commandID)
+	}
+	_, err = h.mutateByCommand(ctx, commandID, func(task *model.DispatchTask, cmd *model.ControlCommand) (*service.CommandResultOutcome, error) {
+		if task.Status != model.TaskStatusRunning || cmd.IsTerminal() {
+			return nil, nil
+		}
+		switch status.State {
+		case appport.GatewayCommandSucceeded, appport.GatewayCommandFailed:
+			return h.dispatcher.OnCommandResult(task, commandID, commandResultFromStatus(status))
+		case appport.GatewayCommandAccepted, appport.GatewayCommandExecuting:
+			if cmd.Status != model.CommandStatusDispatching {
+				return nil, nil
+			}
+			now := time.Now()
+			return h.dispatcher.OnCommandAccepted(task, commandID, now, now)
+		default:
+			return nil, fmt.Errorf("abandon unaccepted command %s: unsupported status %d", commandID, status.State)
+		}
+	})
+	if err != nil {
+		h.countAbandon("error")
+		return err
+	}
+	switch status.State {
+	case appport.GatewayCommandFailed:
+		if status.ErrorCode == "gateway_not_accepted" {
+			h.countAbandon("tombstone")
+		} else {
+			h.countAbandon("terminal")
+		}
+	case appport.GatewayCommandSucceeded:
+		h.countAbandon("terminal")
+	case appport.GatewayCommandAccepted, appport.GatewayCommandExecuting:
+		h.countAbandon("active")
+	}
+	return nil
+}
+
 // applyExecuteResponse maps the synchronous ExecuteCommand result to a domain
-// mutation. Only GatewayRejected is definitive. Any error is an UNKNOWN outcome:
-// it never fails the task; the attempt is scheduled for status reconciliation.
+// mutation. GatewayRejected is still only a rejection of this call: dispatch
+// must get an atomic gateway tombstone before failing the command. Any error is
+// an UNKNOWN outcome and is scheduled for status reconciliation.
 func (h *dispatchHelper) applyExecuteResponse(
 	ctx context.Context,
+	tenantID string,
 	commandID string,
 	snap attemptSnapshot,
 	result *appport.GatewayExecuteResult,
@@ -303,18 +366,14 @@ func (h *dispatchHelper) applyExecuteResponse(
 
 	case appport.GatewayRejected:
 		h.countAttempt("rejected")
-		msg := result.Message
-		if msg == "" {
-			msg = "gateway rejected command"
+		// A rejection of this synchronous call is not proof that an older
+		// in-flight ExecuteCommand will never claim the same commandID. Keep the
+		// command Dispatching and ask gateway for an atomic negative tombstone.
+		_ = h.scheduleUnknownAttempt(ctx, commandID, snap)
+		if err := h.requestAbandon(ctx, tenantID, commandID); err != nil {
+			return err
 		}
-		_, err := h.mutateByCommand(ctx, commandID, func(task *model.DispatchTask, cmd *model.ControlCommand) (*service.CommandResultOutcome, error) {
-			if task.Status != model.TaskStatusRunning || cmd.IsTerminal() || !snap.matches(cmd) {
-				return nil, nil
-			}
-			return h.dispatcher.OnCommandResult(task, commandID,
-				model.NewFailureResult("gateway_rejected", msg))
-		})
-		return err
+		return nil
 
 	default:
 		h.countAttempt("unknown")

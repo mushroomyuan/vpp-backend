@@ -55,7 +55,6 @@ type executeCommandHandler struct {
 	mappingRepo port.MappingRepository
 	bindings    PointBindings
 	emsClient   port.EMSClient
-	publisher   port.CommandEventPublisher
 	executions  port.CommandExecutionRepository
 	metrics     decorator.MetricsClient
 }
@@ -64,7 +63,6 @@ func NewExecuteCommandHandler(
 	mappingRepo port.MappingRepository,
 	bindings PointBindings,
 	emsClient port.EMSClient,
-	publisher port.CommandEventPublisher,
 	executions port.CommandExecutionRepository,
 	metricsClient decorator.MetricsClient,
 ) ExecuteCommandHandler {
@@ -77,9 +75,6 @@ func NewExecuteCommandHandler(
 	if emsClient == nil {
 		panic("NewExecuteCommandHandler: emsClient is required")
 	}
-	if publisher == nil {
-		panic("NewExecuteCommandHandler: publisher is required")
-	}
 	if executions == nil {
 		panic("NewExecuteCommandHandler: executions is required")
 	}
@@ -88,7 +83,6 @@ func NewExecuteCommandHandler(
 			mappingRepo: mappingRepo,
 			bindings:    bindings,
 			emsClient:   emsClient,
-			publisher:   publisher,
 			executions:  executions,
 			metrics:     metricsClient,
 		},
@@ -120,7 +114,7 @@ func (h executeCommandHandler) Handle(ctx context.Context, cmd ExecuteCommand) (
 	existing, err := h.executions.Get(ctx, cmd.TenantID, cmd.CommandID)
 	switch {
 	case err == nil:
-		return h.handleDuplicate(ctx, cmd, existing, requestHash)
+		return h.handleDuplicate(cmd, existing, requestHash)
 	case errors.Is(err, domain.ErrCommandNotFound):
 		// Not accepted yet; continue with validation and claiming.
 	default:
@@ -160,6 +154,10 @@ func (h executeCommandHandler) Handle(ctx context.Context, cmd ExecuteCommand) (
 		return nil, err
 	}
 
+	if !h.emsClient.IdempotentSubmit(mapping.ExternalSystem) {
+		return nil, fmt.Errorf("%w: external system %q does not support idempotent submission", domain.ErrEMSNotIdempotent, mapping.ExternalSystem)
+	}
+
 	acceptedAt := time.Now()
 	execution, err := model.NewCommandExecution(
 		cmd.CommandID, cmd.TenantID, cmd.CUCode, cmd.PointKey, requestHash,
@@ -168,6 +166,10 @@ func (h executeCommandHandler) Handle(ctx context.Context, cmd ExecuteCommand) (
 	if err != nil {
 		return nil, err
 	}
+	execution.ExecutionPlanVersion = 1
+	execution.TargetAddress = setpoint.ExternalAddress
+	execution.TargetValue = setpoint.Raw
+	execution.NextAttemptAt = &acceptedAt
 	inserted, err := h.executions.Claim(ctx, execution)
 	if err != nil {
 		return nil, fmt.Errorf("claim command execution: %w", err)
@@ -183,68 +185,21 @@ func (h executeCommandHandler) Handle(ctx context.Context, cmd ExecuteCommand) (
 			}
 			return nil, fmt.Errorf("load existing command execution: %w", getErr)
 		}
-		return h.handleDuplicate(ctx, cmd, existing, requestHash)
+		return h.handleDuplicate(cmd, existing, requestHash)
 	}
 
-	if err := execution.MarkExecuting(time.Now()); err != nil {
-		return nil, err
-	}
-	applied, err := h.executions.UpdateState(ctx, execution, model.CommandExecutionAccepted)
-	if err != nil {
-		return nil, fmt.Errorf("mark command executing: %w", err)
-	}
-	if !applied {
-		return nil, fmt.Errorf("mark command executing: command %s changed concurrently", cmd.CommandID)
-	}
-
-	if err := h.emsClient.SendCommand(
-		ctx, cmd.CommandID, mapping.ExternalSystem, mapping.ExternalID, setpoint.ExternalAddress, setpoint.Raw,
-	); err != nil {
-		h.recordEMSFailure(ctx, execution, err)
-		return nil, fmt.Errorf("send command to ems: %w", err)
-	}
-	h.countDownlink("sent")
-
-	// v1 ems_log is synchronous: capture the ack time, persist the terminal
-	// record, then publish CommandCompleted so Dispatch can advance via Kafka.
-	// Duplicate calls on a succeeded record re-publish this event.
-	ackAt := time.Now()
-	if err := execution.MarkSucceeded(ackAt); err != nil {
-		return nil, err
-	}
-	applied, err = h.executions.UpdateState(ctx, execution, model.CommandExecutionExecuting)
-	if err != nil {
-		logging.Errorf(ctx, logrus.Fields{
-			"component":  "ExecuteCommand",
-			"command_id": execution.CommandID,
-			"tenant_id":  execution.TenantID,
-			"error":      err.Error(),
-		}, "persist command success failed")
-		return nil, fmt.Errorf("persist command success: %w", err)
-	}
-	if !applied {
-		logging.Errorf(ctx, logrus.Fields{
-			"component":  "ExecuteCommand",
-			"command_id": execution.CommandID,
-			"tenant_id":  execution.TenantID,
-		}, "persist command success: state changed concurrently")
-		return nil, fmt.Errorf("persist command success: command %s changed concurrently", cmd.CommandID)
-	}
-
-	h.publishCompleted(ctx, execution)
-
+	// Accepted means the intent (including the immutable translated target) is
+	// durable. The gateway execution worker owns the EMS call and terminal
+	// result, so a canceled request or a crash cannot strand an accepted command.
 	return &ExecuteCommandResult{
 		ExternalSystem: mapping.ExternalSystem,
 		ExternalID:     mapping.ExternalID,
 	}, nil
 }
 
-// handleDuplicate answers a repeated ExecuteCommand without touching the EMS.
-// A succeeded record re-publishes its stored terminal event so an older
-// dispatch that retried after a lost event can still converge; after stage 2
-// dispatch will query the record instead of relying on that replay.
+// handleDuplicate answers a repeated ExecuteCommand without touching EMS or
+// publishing directly; the outbox relay owns terminal event delivery.
 func (h executeCommandHandler) handleDuplicate(
-	ctx context.Context,
 	cmd ExecuteCommand,
 	existing *model.CommandExecution,
 	requestHash string,
@@ -256,7 +211,6 @@ func (h executeCommandHandler) handleDuplicate(
 	case model.CommandExecutionAccepted, model.CommandExecutionExecuting:
 		return duplicateResult(existing), nil
 	case model.CommandExecutionSucceeded:
-		h.publishCompleted(ctx, existing)
 		return duplicateResult(existing), nil
 	case model.CommandExecutionFailed:
 		message := existing.ErrorMessage
@@ -276,66 +230,6 @@ func duplicateResult(execution *model.CommandExecution) *ExecuteCommandResult {
 	return &ExecuteCommandResult{
 		ExternalSystem: execution.ExternalSystem,
 		ExternalID:     execution.ExternalID,
-	}
-}
-
-// recordEMSFailure persists the failed terminal state. A failure to persist is
-// logged and does not replace the original EMS error returned to the caller;
-// the record may remain executing and is recovered in a later phase.
-func (h executeCommandHandler) recordEMSFailure(
-	ctx context.Context,
-	execution *model.CommandExecution,
-	sendErr error,
-) {
-	if err := execution.MarkFailed("ems_send_failed", sendErr.Error(), time.Now()); err != nil {
-		logging.Errorf(ctx, logrus.Fields{
-			"component":  "ExecuteCommand",
-			"command_id": execution.CommandID,
-			"tenant_id":  execution.TenantID,
-			"error":      err.Error(),
-		}, "mark command failed failed")
-		return
-	}
-	applied, err := h.executions.UpdateState(ctx, execution, model.CommandExecutionExecuting)
-	if err != nil {
-		logging.Errorf(ctx, logrus.Fields{
-			"component":  "ExecuteCommand",
-			"command_id": execution.CommandID,
-			"tenant_id":  execution.TenantID,
-			"error":      err.Error(),
-		}, "persist command failure failed")
-		return
-	}
-	if !applied {
-		logging.Errorf(ctx, logrus.Fields{
-			"component":  "ExecuteCommand",
-			"command_id": execution.CommandID,
-			"tenant_id":  execution.TenantID,
-		}, "persist command failure: state changed concurrently")
-	}
-}
-
-func (h executeCommandHandler) publishCompleted(ctx context.Context, execution *model.CommandExecution) {
-	ackAt := execution.AckAt
-	if ackAt == nil {
-		ackAt = execution.FinishedAt
-	}
-	if err := h.publisher.PublishCommandCompleted(ctx, port.CommandCompletedEvent{
-		TenantID:  execution.TenantID,
-		CommandID: execution.CommandID,
-		CUCode:    execution.CUCode,
-		Success:   true,
-		AckAt:     ackAt,
-	}); err != nil {
-		// Best-effort in stage 1: the terminal record is durable, and a later
-		// duplicate ExecuteCommand can re-publish this event. Stage 3 moves
-		// terminal publication to an outbox with a synchronous broker ack.
-		logging.Errorf(ctx, logrus.Fields{
-			"component":  "ExecuteCommand",
-			"command_id": execution.CommandID,
-			"tenant_id":  execution.TenantID,
-			"error":      err.Error(),
-		}, "publish CommandCompleted failed")
 	}
 }
 

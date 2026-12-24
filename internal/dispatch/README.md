@@ -121,13 +121,13 @@ pending ──BeginDispatch（先落库）──▶ dispatching ──已受理�
                                              │
                                              ├─ 明确业务拒绝 → failed（gateway_rejected，FailFast）
                                              ├─ 查询 NOT_FOUND 且还有预算 → pending（RetryCount+1，同 commandID 重试）
-                                             └─ 查询 NOT_FOUND 且预算耗尽 → failed（gateway_not_accepted，FailFast）
+                                             └─ 查询 NOT_FOUND 且预算耗尽 → gateway AbandonUnacceptedCommand 原子确认后才 failed
 sending ── 查询 NOT_FOUND → 保持 sending（不一致，告警，不重试不失败）
 任意非终态 ── Gateway 终态事件/查询终态 ──▶ succeeded | failed（终态粘滞，迟到/重复 no-op）
 ```
 
 - `ExecuteCommand` 成功只代表 gateway 已记录并受理；**任何**返回错误（超时/传输/内部/认证/熔断等）都是“结果未知”，保持 `dispatching` 并在下一轮扫描查询，不使任务失败。
-- 只有以下 gRPC 业务码算明确拒绝：`NotFound`、`FailedPrecondition`、`InvalidArgument`、`AlreadyExists`；其余全部按未知处理。
+- 以下 gRPC 业务码会触发“本调用被拒绝”的确认流程：`NotFound`、`FailedPrecondition`、`InvalidArgument`、`AlreadyExists`。它们不能直接让命令终态失败：旧的在途请求仍可能受理，必须先调用 `AbandonUnacceptedCommand`，由 gateway 原子返回 tombstone 或 active 状态；其余错误按未知处理。
 - `RetryCount` 只统计“查询确认 `NOT_FOUND`（未受理）后的重试”；`Timeout` 是单次尝试的受理等待预算；已受理命令超过 `execution-wait-limit` 只记日志/指标，不失败不重发。
 - `deadline_at` 是扫描器下一次对账时间：`BeginDispatch` 时为 `now+Timeout`；未受理的未知结果会立即置 `now`；受理后 `sending` 的检查间隔为 `timeout-scan-interval`。
 - 扫描查询的非终态结果（`ACCEPTED`/`EXECUTING`/`NOT_FOUND`）带 attempt 守卫：只有当前仍是同一 `(状态, retry_count, sent_at)` 才应用；终态查询/事件对 `commandID` 权威，不受 attempt 限制。
@@ -144,7 +144,7 @@ SubmitTask
         ├─ 仅取一个可下发命令：BeginDispatch → Apply（先落 dispatching）
         └─ gateway.ExecuteCommand
               ├─ Accepted       → OnCommandAccepted → sending（下一轮对账兜底）
-              ├─ GatewayRejected → OnCommandResult(gateway_rejected) → failed + FailFast
+              ├─ GatewayRejected → 先 AbandonUnacceptedCommand；tombstone/failed 才能 FailFast，active 则按 canonical state 继续
               └─ 其它错误/未知   → ScheduleReconcile(now)，保持 dispatching（不失败、不重试）
 
 Gateway ──Kafka command.completed──▶ Dispatch CommandResultConsumer → HandleCommandResult
@@ -158,7 +158,7 @@ TimeoutScanner（默认每 10s；timeout-scan-interval）
   └─ FindDueForReconciliation(now) → 对每个命令 GetCommandStatus：
         ├─ SUCCEEDED/FAILED           → OnCommandResult → Apply → driveTask
         ├─ ACCEPTED/EXECUTING         → dispatching 确认受理转 sending；sending 仅延长下次检查
-        ├─ NOT_FOUND + dispatching    → 有预算：PrepareRetry（同 commandID 重发）；耗尽：failed(gateway_not_accepted)+FailFast
+        ├─ NOT_FOUND + dispatching    → 有预算：PrepareRetry（同 commandID 重发）；耗尽：先 AbandonUnacceptedCommand，tombstone 才能 failed
         ├─ NOT_FOUND + sending        → 不一致：告警/指标，保持 sending，不重试
         └─ 查询失败（超时/不可用等）   → 保持原状态，不加 RetryCount，下轮再查
 ```

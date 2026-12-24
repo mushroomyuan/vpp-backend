@@ -24,6 +24,8 @@ type Config struct {
 	BindingCacheMaxAge time.Duration
 	// MappingReconcile converges DeviceMapping state with the resource catalog.
 	MappingReconcile MappingReconcileConfig
+	CommandOutbox    CommandOutboxConfig
+	CommandExecution CommandExecutionConfig
 
 	// Authn wires service-side JWT verification + east-west service tokens;
 	// resolved from the shared options shape by authn.Resolve.
@@ -40,6 +42,20 @@ type MappingReconcileConfig struct {
 	DryRun    bool
 }
 
+type CommandOutboxConfig struct {
+	PollInterval time.Duration
+	BatchSize    int
+}
+
+type CommandExecutionConfig struct {
+	PollInterval   time.Duration
+	BatchSize      int
+	Lease          time.Duration
+	AttemptTimeout time.Duration
+	RetryMin       time.Duration
+	RetryMax       time.Duration
+}
+
 // KafkaConfig holds connection parameters for the resource event consumer
 // and the command-completed event producer.
 // Brokers empty → consumer/publisher do not start (no-op).
@@ -52,7 +68,8 @@ type KafkaConfig struct {
 	AllowAutoTopicCreation bool
 	// RetryBackoff is the wait before the consumer retries the same message or
 	// a failed fetch.
-	RetryBackoff time.Duration
+	RetryBackoff    time.Duration
+	MaxMessageBytes int
 }
 
 func CreateFromOptions(opts *options.Options) *Config {
@@ -79,6 +96,7 @@ func CreateFromOptions(opts *options.Options) *Config {
 			CommandTopic:           opts.Kafka.CommandTopic,
 			AllowAutoTopicCreation: opts.Kafka.AllowAutoTopicCreation,
 			RetryBackoff:           opts.Kafka.RetryBackoff,
+			MaxMessageBytes:        opts.Kafka.MaxMessageBytes,
 		},
 		BindingCacheTTL:    opts.BindingCache.TTL,
 		BindingCacheMaxAge: opts.BindingCache.MaxAge,
@@ -86,6 +104,18 @@ func CreateFromOptions(opts *options.Options) *Config {
 			Interval:  opts.MappingReconcile.Interval,
 			BatchSize: opts.MappingReconcile.BatchSize,
 			DryRun:    opts.MappingReconcile.DryRun,
+		},
+		CommandOutbox: CommandOutboxConfig{
+			PollInterval: opts.Gateway.OutboxPollInterval,
+			BatchSize:    opts.Gateway.OutboxBatchSize,
+		},
+		CommandExecution: CommandExecutionConfig{
+			PollInterval:   opts.Gateway.CommandExecution.PollInterval,
+			BatchSize:      opts.Gateway.CommandExecution.BatchSize,
+			Lease:          opts.Gateway.CommandExecution.Lease,
+			AttemptTimeout: opts.Gateway.CommandExecution.AttemptTimeout,
+			RetryMin:       opts.Gateway.CommandExecution.RetryMin,
+			RetryMax:       opts.Gateway.CommandExecution.RetryMax,
 		},
 		Authn: authnResolved,
 		Authz: authz.Resolve(a.Authz, authz.ResolveParams{

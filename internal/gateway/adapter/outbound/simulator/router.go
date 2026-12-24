@@ -36,3 +36,12 @@ func (r *Router) SendCommand(
 	}
 	return r.Default.SendCommand(ctx, commandID, externalSystem, externalID, command, value)
 }
+
+// IdempotentSubmit delegates the capability check to the adapter that owns the
+// externalSystem, mirroring SendCommand's routing rule.
+func (r *Router) IdempotentSubmit(externalSystem string) bool {
+	if r.Simulator != nil && strings.EqualFold(strings.TrimSpace(externalSystem), ExternalSystem) {
+		return r.Simulator.IdempotentSubmit(externalSystem)
+	}
+	return r.Default.IdempotentSubmit(externalSystem)
+}

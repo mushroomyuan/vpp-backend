@@ -94,8 +94,8 @@ dispatch gRPC ExecuteCommand
        │
        ▼
 [1] 按 (tenant_id, command_id) 查 command_executions
-       │  已存在：accepted/executing 返回受理；succeeded 重发终态事件；
-       │           failed 返回失败；不再次调用 EMS
+       │  已存在：accepted/executing/succeeded 返回当前记录；
+       │           failed 返回失败；不再次调用 EMS 或直接发布事件
        ▼
 [2] 反查 device_mappings（tenant + cu_code）
        │
@@ -105,17 +105,23 @@ dispatch gRPC ExecuteCommand
        │  缓存回退、revision 不一致、不可写、越界、不可逆 → 拒绝，不下发
        ▼
 [4] Claim 写入 command_executions（command_id 主键幂等）
-       │  accepted → executing
+       │  accepted；同时持久化不可变执行计划 target_address/target_value
        ▼
-[5] EMSClient.SendCommand(external_system, external_id, external_address, raw)
-       │  ExternalSystem=simulator → adapter/outbound/simulator
-       │  其它 → ems_log（仅打日志）
-       │  成功 → succeeded；失败 → failed（错误写入记录）
+[5] 返回 accepted（不再在请求 context 内调用 EMS）
        ▼
-[6] 成功：保存终态后发布 command.completed；返回 { ExternalID, ExternalSystem }
+[6] CommandExecutor 领取到期记录（accepted 或租约过期的 executing），
+    写 attempt/lease_token 后调用 EMSClient.SendCommand：
+       成功 → succeeded
+       明确拒绝（EMSRejectedError）→ failed
+       未知错误 → 保持 executing，释放租约并按指数退避重试
+       │  终态与 command_event_outbox 同事务提交，写回时校验 lease_token
+       ▼
+[7] outbox relay 同步 ack 后发布 command.completed
 ```
 
-> 同步响应只表示 gateway 已受理；同一 `command_id` 的重复请求不会再次下发。命令状态可由 `GetCommandStatus` 查询，最终结果仍以 `command.completed` 事件为准。当前 `ems_log` / `simulator` 是同步适配器，`executing` 状态只覆盖 gateway 调用 EMS 的窗口；真实异步 EMS 回调在后续阶段接入。
+> 同步响应只表示 gateway 已受理；同一 `command_id` 的重复请求不会再次下发。EMS 调用由后台 worker 在独立 context 中执行，请求取消/进程重启不会使已受理记录失去推进者。自动重试要求适配器声明 `IdempotentSubmit`（同一 commandID 重复提交不产生第二次外部效果）；不支持的适配器在落库前被拒绝。当前同步适配器返回成功即终态，真实异步 EMS 回调仍在阶段 4 接入。
+
+dispatch 只有在 gateway 的 `AbandonUnacceptedCommand` 原子写入“未受理 tombstone”后，才能把一次未确认的 `ExecuteCommand` 判为失败。单次 `NOT_FOUND` 或同步拒绝只是线索，旧的在途请求仍可能随后 Claim；tombstone 与 Claim 由同一主键串行化。
 
 ---
 
@@ -123,7 +129,7 @@ dispatch gRPC ExecuteCommand
 
 ### Postgres — 设备映射表
 
-Schema 定义见 `migrations/gateway/`（`000001` 设备映射、`000002` mapping resource version、`000003` 命令执行记录），由 compose init 脚本自动建库建表。
+Schema 定义见 `migrations/gateway/`（`000001` 设备映射、`000002` mapping resource version、`000003` 命令执行记录、`000004` 命令终态 outbox），由 compose init 脚本自动建库建表。
 
 ```sql
 device_mappings (
@@ -166,7 +172,13 @@ command_executions (
 )
 ```
 
-`command_id` 主键就是幂等认领：只有插入成功的调用才会调用 EMS。状态推进使用 `WHERE command_id = ? AND status = ?` 条件更新，防止并发覆盖。命令校验失败（参数/映射/绑定）不写记录；已受理但未成功下发或进程崩溃后的续传策略在后续阶段实现。
+`command_id` 主键就是幂等认领。`CommandExecutor` 只为 `execution_plan_version=1` 的记录调用 EMS：accepted 行、executing 且租约过期的行都可被重新领取；每次领取更换 `lease_token`，终态/重试释放都必须匹配 token，旧 worker 不能覆盖新租约。迁移前（plan_version=0）的 accepted/executing 行不自动领取，需人工对账。`last_error` 保留最近一次未知错误，`next_attempt_at` 控制退避。
+
+### Postgres — 命令终态 outbox
+
+迁移 `000004_command_event_outbox` 新增 `command_event_outbox`，`000005_command_execution_recovery` 为 `command_executions` 增加执行计划、租约和重试字段。`executing → succeeded/failed` 与唯一一条 `command.completed` outbox 行在同一事务提交；成功和失败都发布终态事件。relay 默认每 1s 认领 100 条，使用同步 writer、`acks=all` 和指数退避；只有 broker 确认后才标记 `published`。崩溃遗留的 `publishing` 超过 2 分钟会重新认领，因此投递语义是 at-least-once。
+
+outbox 持久化 `event_id`、`occurred_at` 和原始 JSON payload，重试不改变事件身份或内容。broker 未配置时不认领；非法或超大消息进入 `dropped`，不会伪装成已发布。配置为 `gateway.outbox-poll-interval`、`gateway.outbox-batch-size` 和 `kafka.max-message-bytes`。
 
 ### 派生状态对账（MappingReconciler）
 
@@ -573,7 +585,24 @@ curl http://127.0.0.1:9104/metrics | grep app_
 | `app_kafka_consumer_lag` | 上次 fetch 的 lag 水位（非 group committed lag） | `KafkaConsumerLagHigh` |
 | `app_kafka_consumer_last_processed_timestamp_seconds` | 最近一次提交 offset 的时间 | `KafkaConsumerStalled` |
 
-另见 resource 侧 `app_outbox_*`（积压 / 丢弃），告警规则在 `config/prometheus-event-alerts.yaml`。
+命令 outbox（`service="gateway"`）：
+
+| 指标 | 含义 | 告警 |
+|---|---|---|
+| `app_outbox_claimed_total` / `app_outbox_published_total` | 已认领 / broker 确认并落 published 的行数 | — |
+| `app_outbox_publish_failed_total` / `app_outbox_dropped_total` | 瞬时失败重试 / 永久丢弃行数 | `GatewayCommandOutboxDroppingEvents` |
+| `app_outbox_pending_rows` | `pending + publishing` 的未投递行数 | `GatewayCommandOutboxBacklogGrowing` |
+| `app_outbox_oldest_pending_age_seconds` | 最老未投递行年龄 | `GatewayCommandOutboxBacklogGrowing` |
+
+命令执行 worker：
+
+| 指标 | 含义 | 告警 |
+|---|---|---|
+| `gateway_command_execution_claimed_total` | 被 worker 认领的执行次数（含租约回收重领） | — |
+| `gateway_command_execution_attempt_total{result}` | 外部调用结果：succeeded / rejected / unknown | — |
+| `gateway_command_execution_retry_total` | 未知结果释放租约并安排重试的次数 | `GatewayCommandExecutionRetrying` |
+
+Resource 同名指标使用 `service="resource"`，告警规则在 `config/prometheus-event-alerts.yaml`。
 
 ---
 
@@ -587,6 +616,7 @@ curl http://127.0.0.1:9104/metrics | grep app_
 - [x] HTTP 入站适配器（Gin，纯 REST，无 grpc-gateway）
 - [x] gRPC 入站适配器（`GatewayService.ExecuteCommand` / `GetCommandStatus`）
 - [x] 命令执行记录与幂等受理（`command_executions`，按 `command_id` 认领）
+- [x] 成功/失败终态与 outbox 同事务落库，relay 同步确认、故障补发与崩溃回收
 - [x] Postgres 映射仓储（GORM + 迁移脚本）
 - [x] Telemetry gRPC 出站客户端（`IngestTelemetry`）
 - [x] EMS log-only 出站客户端（v1 占位）

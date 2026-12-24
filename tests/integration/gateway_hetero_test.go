@@ -128,17 +128,22 @@ func TestGateway_TwoVendorsCanonicalBinding(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var renamed recordedCommand
+	var renamedCmd gatewaycommand.ExecuteCommand
 	requireEventuallyf(t, func() bool {
-		cmd := gatewaycommand.ExecuteCommand{
+		candidate := gatewaycommand.ExecuteCommand{
 			CommandID: idgen.Must(), TenantID: tenantID, CUCode: vendorA.cuID,
 			PointKey: string(contracts.MetricElectricalActivePowerSetpoint), Value: -10,
 			BindingRevision: 2,
 		}
-		if _, execErr := e.Gateway.Commands.ExecuteCommand.Handle(ctx, cmd); execErr != nil {
+		if _, cacheErr := e.Gateway.Commands.ExecuteCommand.Handle(ctx, candidate); cacheErr != nil {
 			return false
 		}
-		got, found := e.SentCommands.byID(cmd.CommandID)
+		renamedCmd = candidate
+		return true
+	}, "gateway binding cache never caught up to revision 2")
+	var renamed recordedCommand
+	requireEventuallyf(t, func() bool {
+		got, found := e.SentCommands.byID(renamedCmd.CommandID)
 		if !found || got.Address != "CMD_REG_40011" {
 			return false
 		}
@@ -189,8 +194,20 @@ func TestGateway_TwoVendorsCanonicalBinding(t *testing.T) {
 	require.Zero(t, metricValue(afterRename, "SOC_PM_V2"))
 	require.Zero(t, metricValue(afterRename, "SOC_PERMILLE"))
 
-	time.Sleep(200 * time.Millisecond)
-	second := runHeteroPlan(t, ctx, e, updated.ID)
+	var second *plan.Plan
+	requireEventuallyf(t, func() bool {
+		result, cycleErr := e.Cycle.Handle(ctx, time.Now().UTC())
+		if cycleErr != nil {
+			return false
+		}
+		for _, saved := range result.Plans {
+			if saved.PolicyID == updated.ID {
+				second = saved
+				return true
+			}
+		}
+		return false
+	}, "policy never produced its second plan after cooldown")
 	assertCanonicalCharge(t, second, vendorA.cuID)
 	require.NotEqual(t, first.ID, second.ID)
 }
@@ -324,8 +341,12 @@ func executeCanonical(t *testing.T, ctx context.Context, e *env, tenantID, cuID 
 	}
 	_, err := e.Gateway.Commands.ExecuteCommand.Handle(ctx, cmd)
 	require.NoError(t, err)
-	sent, ok := e.SentCommands.byID(cmd.CommandID)
-	require.True(t, ok)
+	var sent recordedCommand
+	var ok bool
+	require.Eventually(t, func() bool {
+		sent, ok = e.SentCommands.byID(cmd.CommandID)
+		return ok
+	}, 5*time.Second, 20*time.Millisecond, "worker never delivered command")
 	return sent
 }
 

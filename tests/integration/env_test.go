@@ -23,11 +23,13 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,7 +60,10 @@ import (
 	gatewayresourcegrpc "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/resource_grpc"
 	gatewaytelemetrygrpc "github.com/mushroomyuan/vpp-backend/gateway/adapter/outbound/telemetry_grpc"
 	gatewayapp "github.com/mushroomyuan/vpp-backend/gateway/application"
+	gatewayworker "github.com/mushroomyuan/vpp-backend/gateway/application/worker"
 	gatewaybinding "github.com/mushroomyuan/vpp-backend/gateway/domain/binding"
+	gatewaymodel "github.com/mushroomyuan/vpp-backend/gateway/domain/model"
+	gatewayport "github.com/mushroomyuan/vpp-backend/gateway/domain/port"
 	gatewayinfrapg "github.com/mushroomyuan/vpp-backend/gateway/infrastructure/persistent/postgres"
 
 	resourcekafkaout "github.com/mushroomyuan/vpp-backend/resource/adapter/outbound/kafka"
@@ -92,6 +97,39 @@ func (noopMetrics) CountN(string, string, string, float64) {}
 func (noopMetrics) Observe(string, string, time.Duration)  {}
 func (noopMetrics) TrackInFlight(string, string) func()    { return func() {} }
 
+type pausableCommandPublisher struct {
+	next     gatewayport.CommandEventPublisher
+	mu       sync.Mutex
+	paused   bool
+	disabled bool
+}
+
+func (p *pausableCommandPublisher) Enabled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.next.Enabled() && !p.disabled
+}
+func (p *pausableCommandPublisher) Close() error { return p.next.Close() }
+func (p *pausableCommandPublisher) PublishBatch(ctx context.Context, events []gatewaymodel.CommandOutboxEvent) ([]error, error) {
+	p.mu.Lock()
+	paused := p.paused
+	p.mu.Unlock()
+	if paused {
+		return nil, errors.New("command publisher paused by integration test")
+	}
+	return p.next.PublishBatch(ctx, events)
+}
+func (p *pausableCommandPublisher) setPaused(paused bool) {
+	p.mu.Lock()
+	p.paused = paused
+	p.mu.Unlock()
+}
+func (p *pausableCommandPublisher) setDisabled(disabled bool) {
+	p.mu.Lock()
+	p.disabled = disabled
+	p.mu.Unlock()
+}
+
 // env wires real dispatch + gateway + resource(publisher-only) + telemetry
 // application layers on top of ephemeral Postgres/TimescaleDB/Redis/Kafka
 // containers, mirroring the composition roots in each service's server.go as
@@ -122,6 +160,9 @@ type env struct {
 	// SentCommands is the device adapter Gateway used. Tests read the address
 	// and raw value that left the platform after inverse conversion.
 	SentCommands *recordingEMS
+
+	GatewayDB     *gatewayinfrapg.Postgres
+	CommandEvents *pausableCommandPublisher
 }
 
 var sharedEnv *env
@@ -166,6 +207,8 @@ func buildEnv() (*env, func(), error) {
 		"../../migrations/gateway/000001_init.up.sql",
 		"../../migrations/gateway/000002_mapping_resource_version.up.sql",
 		"../../migrations/gateway/000003_command_executions.up.sql",
+		"../../migrations/gateway/000004_command_event_outbox.up.sql",
+		"../../migrations/gateway/000005_command_execution_recovery.up.sql",
 	)
 	if err != nil {
 		return fail(fmt.Errorf("start gateway postgres: %w", err))
@@ -284,21 +327,52 @@ func buildEnv() (*env, func(), error) {
 	gwPG := gatewayinfrapg.NewPostgres(platformpostgres.Config{DSN: gatewayDSN})
 	mappingRepo := gatewaypg.NewMappingRepositoryPostgres(gatewayinfrapg.NewMappingRepository(gwPG))
 	commandExecutions := gatewaypg.NewCommandExecutionRepositoryPostgres(gatewayinfrapg.NewCommandExecutionRepository(gwPG))
-	commandEvents := gatewaykafkaout.NewCommandEventPublisher(gatewaykafkaout.CommandEventPublisherConfig{
+	commandEventKafka := gatewaykafkaout.NewCommandEventPublisher(gatewaykafkaout.CommandEventPublisherConfig{
 		Brokers: brokers,
 		Topic:   commandTopic,
 	})
-	closers = append(closers, func() { _ = commandEvents.Close() })
-
+	closers = append(closers, func() { _ = commandEventKafka.Close() })
+	commandEvents := &pausableCommandPublisher{next: commandEventKafka}
 	sentCommands := &recordingEMS{next: gatewayemslog.NewEMSLogClient()}
+	commandOutboxRepo := gatewaypg.NewCommandOutboxRepositoryPostgres(gatewayinfrapg.NewCommandOutboxRepository(gwPG))
+	commandOutboxRelay := gatewayworker.NewCommandOutboxRelay(commandOutboxRepo, commandEvents, gatewayworker.CommandOutboxRelayConfig{
+		PollInterval: 20 * time.Millisecond,
+		BatchSize:    100,
+	}, nil)
+	relayCtx, cancelRelay := context.WithCancel(context.Background())
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		commandOutboxRelay.Start(relayCtx)
+	}()
+	commandExecutor := gatewayworker.NewCommandExecutor(commandExecutions, sentCommands, gatewayworker.CommandExecutorConfig{
+		PollInterval:   20 * time.Millisecond,
+		BatchSize:      100,
+		Lease:          time.Second,
+		AttemptTimeout: 200 * time.Millisecond,
+		RetryMin:       50 * time.Millisecond,
+		RetryMax:       time.Second,
+	}, nil)
+	executorDone := make(chan struct{})
+	go func() {
+		defer close(executorDone)
+		commandExecutor.Start(relayCtx)
+	}()
+	closers = append(closers, func() {
+		cancelRelay()
+		<-relayDone
+		<-executorDone
+	})
+
 	gatewayApplication := gatewayapp.NewApplication(gatewayapp.Dependencies{
-		MappingRepo:       mappingRepo,
-		CommandExecutions: commandExecutions,
-		Bindings:          bindingCache,
-		TelemetryClient:   telemetryClient,
-		EMSClient:         sentCommands,
-		CommandEvents:     commandEvents,
-		Metrics:           noopMetrics{},
+		MappingRepo:        mappingRepo,
+		CommandExecutions:  commandExecutions,
+		Bindings:           bindingCache,
+		TelemetryClient:    telemetryClient,
+		EMSClient:          sentCommands,
+		CommandOutboxRelay: commandOutboxRelay,
+		CommandExecutor:    commandExecutor,
+		Metrics:            noopMetrics{},
 	})
 
 	// --- Gateway's lifecycle consumer, driving DisableMappingByCUCode from resource's events ---
@@ -402,6 +476,8 @@ func buildEnv() (*env, func(), error) {
 		Cycle:          chain.Cycle,
 		Execution:      chain.Execution,
 		SentCommands:   sentCommands,
+		GatewayDB:      gwPG,
+		CommandEvents:  commandEvents,
 	}, teardown, nil
 }
 

@@ -25,4 +25,9 @@ var (
 	// ErrCommandConflict means the command ID was already used with a different
 	// tenant or request. The existing execution must not be repeated.
 	ErrCommandConflict = errors.New("command id already used with a different request")
+
+	// ErrEMSNotIdempotent means the target adapter cannot guarantee repeated
+	// submissions with one commandID are safe. Such commands must not enter the
+	// automatic retry path.
+	ErrEMSNotIdempotent = errors.New("external system does not support idempotent command submission")
 )

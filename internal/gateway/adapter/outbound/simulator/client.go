@@ -98,14 +98,18 @@ func (c *Client) SendCommand(
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("simulator: command rejected status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		msg := strings.TrimSpace(string(respBody))
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
+			return &port.EMSRejectedError{Code: fmt.Sprintf("simulator_http_%d", resp.StatusCode), Message: msg}
+		}
+		return fmt.Errorf("simulator: command submission failed status=%d body=%s", resp.StatusCode, msg)
 	}
 
 	var parsed commandResponse
 	if len(respBody) > 0 {
 		_ = json.Unmarshal(respBody, &parsed)
 		if !parsed.Accepted && parsed.Message != "" {
-			return fmt.Errorf("simulator: command not accepted: %s", parsed.Message)
+			return &port.EMSRejectedError{Code: "simulator_rejected", Message: parsed.Message}
 		}
 	}
 
@@ -119,3 +123,8 @@ func (c *Client) SendCommand(
 	}, "simulator: command delivered")
 	return nil
 }
+
+// IdempotentSubmit reports that the simulator deduplicates by commandID. The
+// handler keeps a process-local result ledger; production adapters must provide
+// a durable vendor-side equivalent.
+func (c *Client) IdempotentSubmit(string) bool { return true }

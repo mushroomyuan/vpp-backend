@@ -7,6 +7,7 @@ import "github.com/prometheus/client_golang/prometheus"
 var (
 	dispatchAttemptResults = []string{"accepted", "rejected", "unknown"}
 	reconcileResults       = []string{"succeeded", "failed", "accepted", "executing", "not_found", "inconsistent", "query_error"}
+	abandonResults         = []string{"tombstone", "active", "terminal", "error"}
 )
 
 // Metrics implements application/port.DispatchMetrics. All methods are
@@ -16,6 +17,7 @@ type Metrics struct {
 	reconciles       *prometheus.CounterVec
 	retries          prometheus.Counter
 	executionOverdue prometheus.Counter
+	abandons         *prometheus.CounterVec
 	collectors       []prometheus.Collector
 }
 
@@ -37,15 +39,22 @@ func New() *Metrics {
 			Name: "dispatch_command_execution_overdue_total",
 			Help: "Accepted commands whose first reconciliation observed them waiting longer than execution-wait-limit. Observability only: never auto-fails or re-dispatches.",
 		}),
+		abandons: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "dispatch_command_abandon_total",
+			Help: "Gateway negative-confirmation outcomes before dispatch may fail a command: tombstone, active, terminal, or error.",
+		}, []string{"result"}),
 	}
 	m.collectors = []prometheus.Collector{
-		m.dispatchAttempts, m.reconciles, m.retries, m.executionOverdue,
+		m.dispatchAttempts, m.reconciles, m.retries, m.executionOverdue, m.abandons,
 	}
 	for _, r := range dispatchAttemptResults {
 		_ = m.dispatchAttempts.WithLabelValues(r)
 	}
 	for _, r := range reconcileResults {
 		_ = m.reconciles.WithLabelValues(r)
+	}
+	for _, r := range abandonResults {
+		_ = m.abandons.WithLabelValues(r)
 	}
 	return m
 }
@@ -98,4 +107,11 @@ func (g collectorGroup) Collect(ch chan<- prometheus.Metric) {
 	for _, c := range g {
 		c.Collect(ch)
 	}
+}
+
+func (m *Metrics) Abandon(result string) {
+	if m == nil {
+		return
+	}
+	m.abandons.WithLabelValues(result).Inc()
 }

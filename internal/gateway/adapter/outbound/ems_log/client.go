@@ -20,6 +20,8 @@ type EMSLogClient struct{}
 
 var _ port.EMSClient = (*EMSLogClient)(nil)
 
+func (c *EMSLogClient) IdempotentSubmit(string) bool { return true }
+
 func NewEMSLogClient() *EMSLogClient {
 	return &EMSLogClient{}
 }
