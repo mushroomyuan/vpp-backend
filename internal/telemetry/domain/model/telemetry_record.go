@@ -1,8 +1,10 @@
 package model
 
 import (
-	"errors"
+	"fmt"
 	"time"
+
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 )
 
 // TelemetryRecord is the primary ingestion unit: one batch of metric readings
@@ -30,16 +32,16 @@ func NewTelemetryRecord(tenantID, cuCode string, ts time.Time, metrics []Metric)
 
 func (t *TelemetryRecord) Validate() error {
 	if t.TenantID == "" {
-		return errors.New("domain: missing tenant_id")
+		return fmt.Errorf("domain: %w: missing tenant_id", domain.ErrInvalidArgument)
 	}
 	if t.CUCode == "" {
-		return errors.New("domain: missing cu_code")
+		return fmt.Errorf("domain: %w: missing cu_code", domain.ErrInvalidArgument)
 	}
 	if t.Timestamp.IsZero() {
-		return errors.New("domain: timestamp cannot be zero")
+		return fmt.Errorf("domain: %w: timestamp cannot be zero", domain.ErrInvalidArgument)
 	}
 	if len(t.Metrics) == 0 {
-		return errors.New("domain: telemetry record must contain at least one metric")
+		return fmt.Errorf("domain: %w: telemetry record must contain at least one metric", domain.ErrInvalidArgument)
 	}
 	for _, m := range t.Metrics {
 		if err := m.Validate(); err != nil {

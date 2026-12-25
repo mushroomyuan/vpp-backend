@@ -1,28 +1,25 @@
 # vpp-telemetry
 
-VPP 平台的**时序遥测服务**。接收控制单元（CU）上报的实时量测，持久化到时序库，维护每台 CU 的实时快照，并发布 canonical SOE（离散变位、质量、陈旧、恢复）。
+VPP 平台的**时序遥测服务**。接收已归一到内部身份（`TenantID + CUCode`）的量测数据，持久化到时序库，维护每台 CU 的实时快照，并向 Kafka 发布 canonical SOE（离散变位、质量异常、陈旧与恢复）。
 
-- **写入入口**：gRPC `IngestTelemetry`（常规唯一写入方是 `vpp-gateway`）
-- **读取入口**：gRPC `QueryTelemetry` / `GetSnapshot` / `GetSnapshots` / `GetFleetSnapshot` / `QueryAggregation`
-- **出站**：Kafka `vpp.soe.events`（schema v2）
-- **不做**：资产树、外部设备 ID 映射、控制下发（分别属于 Resource / Gateway / Dispatch）
+本服务只认 `(TenantID, CUCode)`，不查 Resource 目录、不做外部设备 ID 映射（由 Gateway 完成后再调用）。**当前测点值的权威源是本服务的快照**，Decision 的实时状态判断与 Forecast 的历史聚合均依赖本服务。
 
 ---
 
 ## 目录
 
 - [服务职责](#服务职责)
+- [核心模型与契约](#核心模型与契约)
 - [架构设计](#架构设计)
-- [写入流程与失败语义](#写入流程与失败语义)
+- [与其它服务的关系](#与其它服务的关系)
+- [写入链路与失败语义](#写入链路与失败语义)
+- [快照与 SOE 状态机](#快照与-soe-状态机)
+- [查询链路](#查询链路)
 - [数据存储](#数据存储)
 - [API 接口](#api-接口)
-- [鉴权与限流](#鉴权与限流)
 - [目录结构](#目录结构)
 - [依赖组件](#依赖组件)
-- [启动方式](#启动方式)
-- [功能测试](#功能测试)
-- [当前开发进度](#当前开发进度)
-- [已知限制](#已知限制)
+- [已知限制与设计取舍](#已知限制与设计取舍)
 
 ---
 
@@ -30,168 +27,270 @@ VPP 平台的**时序遥测服务**。接收控制单元（CU）上报的实时�
 
 | 职责 | 说明 |
 |---|---|
-| **写入路径** | 校验并写入 TimescaleDB 超表；更新 Redis 实时快照；按状态迁移发布 SOE 到 Kafka |
-| **原始查询** | 按租户 / CU / 指标 / 时间范围查询历史原始记录（窗口 ≤ 30 天） |
-| **实时快照** | 单 CU、显式 CU 列表批量、租户全量三种读法（来自 Redis） |
-| **聚合查询** | 对历史数据做参数化降采样（AVG/MAX/MIN/SUM/COUNT/LAST），步长由调用方指定（窗口 ≤ 30 天） |
-| **SOE** | 发布 `discrete_change` / `quality_bad` / `quality_uncertain` / `stale` / `recovery` 五类状态事实 |
+| **遥测写入** | 校验 canonical 指标并将 `GOOD` 样本写入 TimescaleDB 超表；更新 Redis 实时快照；按状态迁移向 Kafka 发布 SOE |
+| **原始查询** | 按租户 / CU / 可选指标 / 时间范围查询历史原始记录（窗口 ≤ 30 天） |
+| **实时快照** | 提供单 CU、显式 CU 列表批量、租户全量三种实时状态读取（数据源为 Redis） |
+| **聚合查询** | 对历史数据做参数化降采样（`AVG` / `MAX` / `MIN` / `SUM` / `COUNT` / `LAST`），步长由调用方指定（窗口 ≤ 30 天） |
+| **SOE 发布** | 向 `vpp.soe.events` 发布 `discrete_change` / `quality_bad` / `quality_uncertain` / `stale` / `recovery` 五类状态迁移事实 |
+
+---
+
+## 核心模型与契约
+
+- **Canonical 指标约束**：所有写入与查询入口通过 `contracts.RequireNumericMetricID` 校验——只接受已在 `api/contracts` 注册且 `ValueKind == float64` 的标准指标 ID，拒绝厂商原始点名；`bool` / `int` / `enum` 指标尚未进入本服务。
+- **质量语义（IEC 60870-5 / OPC-UA）**：样本质量分为 `GOOD` / `BAD` / `UNCERTAIN`。`BAD` 与 `UNCERTAIN` 样本不写入 TimescaleDB 历史表，但会覆盖 Redis 快照对应指标并触发 SOE，避免旧的 `GOOD` 值掩盖当前故障。
+- **两类 Stale 区分**：
+  - **CU 级心跳陈旧（`Snapshot.Stale`）**：基于 `Snapshot.UpdatedAt`，默认阈值 5 分钟（可通过查询参数 `StaleAgeSeconds` 覆盖）。
+  - **单指标样本陈旧（SOE `stale`）**：基于 `MetricState.ObservedAt`，由 `metric-stale-age` 控制（默认 90s），采用懒检测。
 
 ---
 
 ## 架构设计
 
-服务采用**六边形架构 + CQRS**，只有 gRPC 一个入站协议；内部按 `domain ← application ← adapter ← infrastructure` 分层。
+服务采用**六边形架构 + CQRS**，对外提供 **gRPC + HTTP 双协议**（HTTP 由进程内 grpc-gateway 代理，仅暴露读接口，屏蔽写入路径）。内部严格遵循 `domain ← application ← adapter` 依赖方向。
 
-```
-调用方（gateway / decision / forecast / 管理端）
-      │ gRPC :5003
-      ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Inbound Adapter  adapter/inbound/grpc/                       │
-│   · telemetrypb.TelemetryService 实现                        │
-│   · proto ↔ command/query 转换、错误码映射                    │
-│   · 可选 Path C PEP（仅读 RPC）+ Ingest 机器通道 bypass       │
-└────────────────────────────┬────────────────────────────────┘
-                             │ Command / Query
-┌────────────────────────────▼────────────────────────────────┐
-│ Application  application/                                    │
-│   Command：IngestTelemetry                                    │
-│   Query：QueryTelemetry / GetSnapshot / GetSnapshots          │
-│          GetFleetSnapshot / QueryAggregation                  │
-│   策略：30 天窗口、批量上限、可选逐 RPC 限流                  │
-└──────┬───────────────────────────────────────────────────────┘
-       │ port
-┌──────▼───────────────────────────────────────────────────────┐
-│ Domain  domain/                                               │
-│   model：TelemetryRecord · Metric · Snapshot · SOEEvent      │
-│   service：Snapshot.Apply（质量迁移 / 陈旧 / 离散变位）        │
-│   port：TelemetryRepository · SnapshotRepository              │
-│         AggregationRepository · EventPublisher                │
-└──────┬───────────────────────────────────────────────────────┘
-       │ implements
-┌──────▼───────────────────────────────────────────────────────┐
-│ Outbound Adapters  adapter/outbound/                          │
-│   timescaledb/ → TelemetryRepository + AggregationRepository  │
-│   redis/       → SnapshotRepository                          │
-│   kafka/       → EventPublisher                              │
-│   influxdb/    → 同一 port 的遗留实现，未装配（dead code）     │
-└───────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph Callers["调用方"]
+        GW["vpp-gateway<br/>（唯一常规写入方）"]
+        DEC["vpp-decision<br/>（批量快照）"]
+        FC["vpp-forecast<br/>（历史聚合）"]
+        USER["管理端 / 用户<br/>（北向 HTTP 读）"]
+    end
+
+    subgraph Svc["vpp-telemetry"]
+        GRPC["gRPC :5003<br/>ServiceAuth 拦截器<br/>（服务 token + 方法白名单）"]
+        HTTP["HTTP :8090（grpc-gateway）<br/>ginauth（用户 JWT + 租户绑定 + Casbin）<br/>仅读接口，屏蔽 :ingest"]
+
+        subgraph App["Application（CQRS + decorator）"]
+            CMD["Command: IngestTelemetry<br/>（可选令牌桶限流）"]
+            QRY["Queries: QueryTelemetry · GetSnapshot<br/>GetSnapshots · GetFleetSnapshot<br/>QueryAggregation（部分可选限流）"]
+        end
+
+        subgraph Dom["Domain"]
+            MODEL["TelemetryRecord · Metric<br/>Snapshot · SOEEvent · AggregationQuery"]
+            APPLY["Snapshot.Apply<br/>质量迁移 · 陈旧检测 · 离散变位"]
+        end
+
+        subgraph Out["Outbound Adapters"]
+            TS["timescaledb<br/>TelemetryStore + AggregationStore"]
+            RD["redis<br/>SnapshotStore"]
+            KF["kafka<br/>EventPublisher（async, acks=all）"]
+        end
+    end
+
+    TSDB[("TimescaleDB<br/>库 telemetry")]
+    REDIS[("Redis db=1<br/>CU 快照 v2")]
+    KAFKA[("Kafka<br/>vpp.soe.events")]
+    ALARM["vpp-alarm"]
+
+    GW -->|"gRPC IngestTelemetry"| GRPC
+    DEC -->|"gRPC GetSnapshots"| GRPC
+    FC -->|"gRPC QueryAggregation"| GRPC
+    USER -->|"HTTP GET /api/tenants/..."| HTTP
+    HTTP -->|进程内调用| GRPC
+
+    GRPC --> CMD
+    GRPC --> QRY
+    CMD --> MODEL
+    QRY --> MODEL
+    MODEL --> APPLY
+
+    CMD -->|SaveBatch| TS
+    CMD -->|Find / Save| RD
+    CMD -->|PublishSOE| KF
+    QRY -->|Query / Agg| TS
+    QRY -->|Find / FindByCUs / FindAll| RD
+
+    TS --> TSDB
+    RD --> REDIS
+    KF --> KAFKA
+    KAFKA -.->|消费 SOE| ALARM
 ```
 
-更细的内部全景、写入时序、SOE 状态机与查询路径见 [`telemetry_architecture.md`](./telemetry_architecture.md)。
+### 鉴权、限流与横切
+
+- **东西向（gRPC `:5003`）**：通过 `grpcauth.ServiceAuthUnaryServerInterceptor` 校验服务 token 并按方法白名单放行（默认配置：`IngestTelemetry` ← `vpp-gateway-svc`、`GetSnapshots` ← `vpp-decision-svc`、`QueryAggregation` ← `vpp-forecast-svc`）。gRPC Reflection 仅用于本地调试，不经 APISIX 暴露。
+- **南北向（HTTP `:8090`）**：通过 `ginauth` 校验用户 JWT、校验路径 `TenantID` 与身份租户一致，并由本地 Casbin PDP 鉴权（权限目录：`telemetry:telemetry`、`telemetry:snapshots`、`telemetry:aggregation` 均仅注册 `read`）。`IngestTelemetry` 对应的 `:ingest` 路由在 HTTP 网关层直接返回 `404`。
+- **限流与装饰器**：所有 Command / Query 统一经 `platform/decorator` 包装 logging / metrics / tracing；逐 RPC 令牌桶限流默认关闭，支持对 `ingest`、`query-aggregation`、`get-fleet-snapshot` 单独开启（`GetSnapshots` 属于 Decision 热路径，不设限流）。
 
 ---
 
-## 写入流程与失败语义
+## 与其它服务的关系
 
-一次 `IngestTelemetry` = **一台 CU + 一个时间戳 + N 个指标**。服务端没有多 CU 批量写 RPC，gateway 按 CU 循环调用。
-
-```
-[1] 构建并验证 TelemetryRecord
-      · tenant_id / cu_code / timestamp / metrics 非空
-      · 每个 metric 必须是已注册的 canonical ID 且 ValueKind=float64
-[2] SaveBatch → TimescaleDB（硬门槛；只写 GOOD 样本；ON CONFLICT DO NOTHING）
-[3] Find Snapshot ← Redis（读失败按空快照继续）
-[4] Snapshot.Apply → 更新每指标状态 + 生成 SOE 列表
-[5] Save Snapshot → Redis（写失败只记日志，不回滚）
-[6] PublishSOE → Kafka（best-effort，异步）
+```mermaid
+flowchart LR
+    Sim["vpp-simulator"] -->|遥测| GW["vpp-gateway"]
+    EMS["EMS / 外部系统"] -->|遥测| GW
+    GW -->|"gRPC IngestTelemetry"| Tel["vpp-telemetry"]
+    Dec["vpp-decision"] -->|"gRPC GetSnapshots"| Tel
+    Fc["vpp-forecast"] -->|"gRPC QueryAggregation"| Tel
+    Admin["管理端"] -->|"HTTP 读接口"| Tel
+    Tel -.->|"Kafka vpp.soe.events"| Alarm["vpp-alarm"]
 ```
 
-| 步骤 | 失败时 | 结果 |
+| 服务 | 关系 |
+|---|---|
+| **Gateway** | 唯一常规写入方；完成外部地址 → `CUCode`、原始值 → canonical 值转换后调用 `IngestTelemetry` |
+| **Resource** | 不直连；双方通过 `CUCode`（= Resource CU UUID）与 canonical `metric_id` 对齐身份 |
+| **Decision** | 按显式 CU 列表与指标列表调用 `GetSnapshots`，自行依据每指标的 `Quality` 与 `ObservedAt` 判断可用性 |
+| **Forecast** | 按时间窗调用 `QueryAggregation` 获取降采样历史序列 |
+| **Alarm** | 消费 `vpp.soe.events`（schema v2），按 SOE `kind` 分别开单、合单与恢复 |
+| **Dispatch / Simulator** | 不直接调用本服务；控制效果通过遥测数据闭环体现 |
+
+---
+
+## 写入链路与失败语义
+
+一次 `IngestTelemetry` 对应**一台 CU + 一个时间戳 + N 个指标**（服务端无多 CU 批量写 RPC，由 Gateway 按 CU 循环调用）。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant GW as vpp-gateway
+    participant API as gRPC IngestTelemetry
+    participant APP as IngestTelemetryHandler
+    participant TS as TimescaleDB
+    participant RD as Redis
+    participant KF as Kafka
+
+    GW->>API: TenantID, CUCode, Timestamp, Metrics[]
+    API->>APP: 归一化缺省枚举/时间戳，构造 Command
+    APP->>APP: 领域校验 + canonical float64 指标校验
+    APP->>TS: SaveBatch（仅 GOOD 样本，ON CONFLICT DO NOTHING）
+    alt TimescaleDB 失败
+        TS-->>APP: error
+        APP-->>GW: 整次请求失败（可安全重试）
+    else TimescaleDB 成功
+        APP->>RD: Find(tenant, cu)
+        alt Redis 读失败或 key 不存在
+            RD-->>APP: 空快照基线（读失败记 Error 日志 + 指标）
+        end
+        APP->>APP: Snapshot.Apply → 更新状态 + 生成 SOE 列表
+        APP->>RD: Save(SET 整文档，TTL=0)
+        Note over APP,RD: 写失败仅记 Error 日志 + 指标，不回滚
+        APP->>KF: PublishSOE（异步 writer，best-effort）
+        Note over APP,KF: 错误忽略，无 outbox 补偿
+        APP-->>GW: SOECount
+    end
+```
+
+### 失败语义（刻意不对称）
+
+| 落点 | 失败行为 | 设计理由 |
 |---|---|---|
-| TimescaleDB 写入 | 整次请求失败 | 调用方可重试；`ON CONFLICT` 保证重试幂等 |
-| Redis 读 | 用空基线继续 | 可能漏掉一轮 SOE 判定，下一次上报恢复一致 |
-| Redis 写 | Error 日志后继续 | 历史与 SOE 照常，快照滞后到下一次成功上报 |
-| Kafka 发布 | 忽略错误 | SOE 可能丢失，没有补偿/outbox |
+| **TimescaleDB `SaveBatch`** | **硬门槛**：整次请求失败，调用方可重试 | 历史数据不能静默丢失；`ON CONFLICT DO NOTHING` 保证重试幂等 |
+| **Redis `Find`** | 记 Error 日志与失败指标，按空快照继续 | 数据已落库，若返回错误触发重试会对旧基线重复判定 SOE |
+| **Redis `Save`** | 记 Error 日志与失败指标，继续发布 SOE 并返回成功 | 避免重试导致重复发布同一批 SOE；快照滞后至下一次成功上报 |
+| **Kafka `PublishSOE`** | 异步发送，不回滚前序写入；同步错误记录 Error 日志与失败指标 | 不让 Kafka 延迟阻塞写入热路径；异步错误经 writer ErrorLogger 输出，无 outbox 补偿 |
 
-> 枚举缺省值会被归一化：`Type` 缺省 → `ANALOG`，`Quality` 缺省 → `GOOD`。时间戳缺省时取服务端 `now`。
+> **缺省值归一化**：`converter.go` 将缺省 `Type` 归一化为 `ANALOG`，缺省 `Quality` 归一化为 `GOOD`，缺省 `Timestamp` 取服务端当前时间。
+
+---
+
+## 快照与 SOE 状态机
+
+`Snapshot` 是每 CU 一份的当前值文档，按 `metric_id` 独立保存 `Value / ObservedAt / Quality`。
+
+```mermaid
+flowchart LR
+    START["首次样本<br/>（无上一笔）"] --> G["GOOD"]
+    G -->|"DISCRETE 且值变化<br/>且间隔 ≤ staleAge"| DC["discrete_change"]
+    G -->|"质量变为 BAD"| BAD["BAD / quality_bad"]
+    G -->|"质量变为 UNCERTAIN"| UNC["UNCERTAIN / quality_uncertain"]
+    BAD -->|"重复 BAD"| NO["不发事件"]
+    UNC -->|"重复 UNCERTAIN"| NO
+    BAD -->|"回到 GOOD"| REC["recovery"]
+    UNC -->|"回到 GOOD"| REC
+    G -->|"下一笔间隔 > staleAge<br/>（懒检测）"| ST["stale<br/>（描述上一笔观测）"]
+    ST -->|"本次 GOOD"| REC
+    ST -->|"本次 BAD"| BAD
+    ST -->|"本次 UNCERTAIN"| UNC
+```
+
+### 状态迁移规则（`domain/model/snapshot.go`）
+
+- **乱序与重复保护**：若某指标到达的样本时间戳不晚于其已有 `ObservedAt`，跳过该指标的快照覆盖与 SOE 判定（历史仍正常落库）；`Snapshot.UpdatedAt` 仅单调递增。
+- **全量覆盖**：任意更新的样本（含 `BAD` / `UNCERTAIN`）均直接覆盖该指标的上一状态，不保留旧 `GOOD` 值。
+- **懒检测陈旧**：无后台定时扫描。仅当该指标收到下一笔样本且与上一笔 `ObservedAt` 间隔超过 `metric-stale-age`（默认 90s）时，针对**上一笔观测**发出 `stale` 事件。
+- **跨陈旧间隔后的恢复**：跨过 `staleAge` 后本次为 `GOOD` → 发 `recovery`，**不再**发 `discrete_change`；本次为 `BAD` / `UNCERTAIN` → 发对应质量事件。
+- **去重与边界**：重复 `BAD` 或重复 `UNCERTAIN` 不重复发事件；`staleAge <= 0` 关闭间隔检测；上一笔 `ObservedAt` 为零值时不判陈旧；`Snapshot.UpdatedAt` 始终推进至本次记录时间戳。
+
+### SOE 事件类型
+
+契约定义在 `internal/platform/event/telemetry/`，wire 格式为扁平 JSON（非 `event.Envelope`），固定 `schema_version="v2"`，分区键 `tenant_id:cu_code` 保证同 CU 有序：
+
+| `kind` | 触发条件 | 关键字段说明 |
+|---|---|---|
+| `discrete_change` | `DISCRETE` 指标；前后均 `GOOD`；值变化；间隔 ≤ `staleAge` | 携带 `value` 与 `previous_value` |
+| `quality_bad` | 进入 `BAD`（重复 `BAD` 不发） | `quality="BAD"`，`value` 为当前值 |
+| `quality_uncertain` | 进入 `UNCERTAIN`（重复 `UNCERTAIN` 不发） | `quality="UNCERTAIN"`，`value` 为当前值 |
+| `stale` | 与上一笔间隔 > `staleAge`（懒检测） | `observed_at` / `quality` / `value` 描述**上一笔**观测，`previous_value` 为空 |
+| `recovery` | 从 `BAD` / `UNCERTAIN` 回到 `GOOD`，或跨 `staleAge` 后收到 `GOOD` | `quality="GOOD"`，`previous_value` 为上一笔值 |
+
+---
+
+## 查询链路
+
+```mermaid
+flowchart LR
+    QT["QueryTelemetry"] -->|"≤ 30 天；按 (ts, cu) 重组记录"| TS[("TimescaleDB<br/>telemetry_records")]
+    QA["QueryAggregation"] -->|"≤ 30 天；time_bucket(step)"| TS
+    GS["GetSnapshot"] -->|"GET 单 key"| RD[("Redis db=1")]
+    GSS["GetSnapshots"] -->|"MGET（CU ≤ 1000, metric ≤ 32）"| RD
+    GFS["GetFleetSnapshot"] -->|"SCAN + 批量 MGET"| RD
+```
+
+| 查询用例 | 数据源 | 约束与行为说明 |
+|---|---|---|
+| `QueryTelemetry` | TimescaleDB | 窗口 ≤ 30 天；`MetricID` 可省略（返回该 CU 全部指标）；`[StartTime, EndTime)` 左闭右开；单次上限 100,000 窄表行；窄表行按 `(ts, cu_code)` 重组 |
+| `QueryAggregation` | TimescaleDB | 窗口 ≤ 30 天；`StepSeconds`（≥ 1s）与 `Functions` 必填；单次上限 10,000 个 bucket；直接对 `telemetry_records` 执行 `time_bucket`，无连续聚合刷新延迟 |
+| `GetSnapshot` | Redis | 单 CU 当前快照；无记录返回 `NOT_FOUND`；`Stale` 默认按 5 分钟计算 |
+| `GetSnapshots` | Redis | 显式 CU（≤ 1000）与指标（≤ 32）批量查询；缺失 CU 省略，返回顺序与请求一致，仅含请求且存在的指标 |
+| `GetFleetSnapshot` | Redis | 租户下全量 CU 快照；内部 `SCAN` 后按批 `MGET`，无分页 |
 
 ---
 
 ## 数据存储
 
-### TimescaleDB — 时序超表（库 `telemetry`）
+### TimescaleDB（库 `telemetry`）
 
-```sql
--- 窄表：一行一个指标样本
-telemetry_records (
-    ts          TIMESTAMPTZ      NOT NULL,
-    tenant_id   TEXT             NOT NULL,
-    cu_code     TEXT             NOT NULL,
-    metric_id   TEXT             NOT NULL,  -- canonical ID
-    metric_type TEXT             NOT NULL,  -- ANALOG / DISCRETE
-    value       DOUBLE PRECISION NOT NULL,
-    PRIMARY KEY (ts, tenant_id, cu_code, metric_id)
-)
--- hypertable，chunk_time_interval = 1 day
--- 索引：(tenant_id, cu_code, ts DESC)
-```
+由 `timescaledb.ApplySchema()` 在服务启动时幂等建表（若检测到遗留 `metric_name` 列则直接 `DROP` 重建）：
 
-- **只写 GOOD 样本**：`BAD` / `UNCERTAIN` 会被写入层过滤；它们只体现在快照和 SOE 里，历史查询看不到。
-- Schema 在启动时由 `ApplySchema()` 幂等创建；如果检测到旧 `metric_name` 列，会 **DROP 表/视图重建**（无迁移、无回填）。
-- 另有 `telemetry_15m` 连续聚合（15 分钟、每 5 分钟刷新），但**当前查询路径没有使用它**；聚合查询直接对原始表做 `time_bucket`。
-- **没有 retention policy**，历史数据不会自动清理。
-
-### Redis — 实时快照（db=1）
-
-```
-KEY:   tenant:{tenantID}:cu:{cuCode}:snapshot:v2
-VALUE: Snapshot JSON（Metrics 是 map[metric_id]{Value, ObservedAt, Quality}）
-TTL:   0（永不过期）
-```
-
-- `v2` 后缀用于与旧的 `map[string]float64` 负载切割；旧 key 不双读、不回填。
-- 每次成功 Ingest 后覆盖整个文档；读取支持 `GET` / `MGET` / `SCAN`。
-- 快照不会从 TimescaleDB 重建：Redis 丢 key 后，`GetSnapshot` 会 `NOT_FOUND`，直到该 CU 下一次上报。
-
-### Kafka — SOE
-
-| 项 | 值 |
+| 对象 | 结构与说明 |
 |---|---|
-| topic | `vpp.soe.events` |
-| payload | 扁平 JSON，`schema_version=v2`，canonical `metric_id` |
-| key | `tenant_id:cu_code`（同 CU 有序） |
-| 降级 | `kafka.brokers` 为空 → 只打日志并丢弃，进程仍可启动 |
+| `telemetry_records` | 窄表超表（`chunk_time_interval = 1 day`），列：`ts` / `tenant_id` / `cu_code` / `metric_id` / `metric_type` / `value`，主键 `(ts, tenant_id, cu_code, metric_id)`，索引 `idx_telemetry_cu (tenant_id, cu_code, ts DESC)`。仅写入 `GOOD` 样本；默认配置 90 天 `add_retention_policy`（可配置 `timescaledb.retention-days`，设 `0` 关闭） |
 
-五种 kind 的触发条件见 [`OVERVIEW.md`](./OVERVIEW.md) 或 [`telemetry_architecture.md`](./telemetry_architecture.md)。
+### Redis（快照，db=1）
+
+| 项 | 说明 |
+|---|---|
+| Key | `tenant:{tenantID}:cu:{cuCode}:snapshot:v2`（`v2` 与历史 `map[string]float64` 负载隔离，无双读） |
+| Value | `model.Snapshot` 序列化 JSON |
+| TTL | `0`（永不过期）；Redis 数据丢失后不会从 TimescaleDB 回填，待下次上报恢复 |
+
+### Kafka（SOE 出站）
+
+| 项 | 说明 |
+|---|---|
+| Topic | `vpp.soe.events`（常量定义在 `internal/platform/event/telemetry/topic.go`） |
+| Producer | 共享 `platform/kafka.NewWriter`：`Async=true`、`RequiredAcks=RequireAll`、`Balancer=Hash`（key 为 `tenant_id:cu_code`）、`AllowAutoTopicCreation` 默认 `false` |
+| 降级 | `kafka.brokers` 为空时在 `dev/local/test/ci` 降级为 no-op（仅 Debug 日志并丢弃事件）；非开发/测试环境启动校验直接失败 |
 
 ---
 
 ## API 接口
 
-gRPC `:5003`，proto 在 `api/telemetry/proto/`。
+服务同时暴露 gRPC（`:5003`）与 HTTP（`:8090`），proto 定义见 `api/telemetry/proto/`。
 
-| RPC | 类型 | 数据源 | 说明 |
+| RPC | HTTP 路由（`:8090`） | 类型 | 说明 |
 |---|---|---|---|
-| `IngestTelemetry` | Write | TimescaleDB + Redis + Kafka | 一台 CU 一个采样周期的全部指标 |
-| `QueryTelemetry` | Read | TimescaleDB | 原始历史记录；窗口 ≤ 30 天；`MetricID` 可省略 |
-| `GetSnapshot` | Read | Redis | 单 CU 当前状态；无快照返回 `NOT_FOUND` |
-| `GetSnapshots` | Read | Redis | 显式 CU 列表（≤ 1000）+ metric 列表（≤ 32）；缺失 CU 省略 |
-| `GetFleetSnapshot` | Read | Redis | 租户下全部 CU；`SCAN` + 逐个 `GET` |
-| `QueryAggregation` | Read | TimescaleDB | 参数化 `time_bucket`；窗口 ≤ 30 天 |
-
-proto 同时声明了 HTTP 路由（grpc-gateway 注解），但**服务没有注册 HTTP 入口**，这些注解目前不生效：
-
-| HTTP 路由（未启用） | 对应 RPC |
-|---|---|
-| `POST /api/tenants/{TenantID}/cus/{CUCode}/telemetry:ingest` | IngestTelemetry |
-| `GET /api/tenants/{TenantID}/cus/{CUCode}/telemetry` | QueryTelemetry |
-| `GET /api/tenants/{TenantID}/cus/{CUCode}/snapshot` | GetSnapshot |
-| `GET /api/tenants/{TenantID}/snapshots:batch` | GetSnapshots |
-| `GET /api/tenants/{TenantID}/snapshots` | GetFleetSnapshot |
-| `GET /api/tenants/{TenantID}/cus/{CUCode}/aggregation` | QueryAggregation |
-
----
-
-## 鉴权与限流
-
-- gRPC 入站只做服务 token 校验（`auth.service.*` / `auth.service.allowlist`）；用户读走 HTTP，由 `auth.mode` 控制 JWT 验签 + 本地 Casbin。`IngestTelemetry` 走机机通道。
-- 默认 `false`：本地直连 `:5003` 不做鉴权（仅供调试）。经 APISIX 时走 `:9081` 的 Path C OIDC。
-- Casbin catalog：
-  - `QueryTelemetry` → `telemetry:telemetry` / `read`
-  - `GetSnapshot` / `GetSnapshots` / `GetFleetSnapshot` → `telemetry:snapshots` / `read`
-  - `QueryAggregation` → `telemetry:aggregation` / `read`
-- 限流是逐 RPC 令牌桶，默认全关；目前只支持 `ingest`、`query-aggregation`、`get-fleet-snapshot` 三个入口（`GetSnapshots` 不在限流范围）。
+| `IngestTelemetry` | *仅 gRPC（HTTP 屏蔽返回 404）* | Write | 单 CU 单时间戳批量指标上报，返回生成的 `SOECount` |
+| `QueryTelemetry` | `GET /api/tenants/{TenantID}/cus/{CUCode}/telemetry` | Read | 查询原始历史记录（`MetricID` 可选，窗口 ≤ 30 天） |
+| `GetSnapshot` | `GET /api/tenants/{TenantID}/cus/{CUCode}/snapshot` | Read | 查询单 CU 实时快照（无快照返回 `NOT_FOUND`） |
+| `GetSnapshots` | `GET /api/tenants/{TenantID}/snapshots:batch` | Read | 按显式 CU 列表 + 指标列表批量查询实时快照 |
+| `GetFleetSnapshot` | `GET /api/tenants/{TenantID}/snapshots` | Read | 查询租户下全量 CU 实时快照 |
+| `QueryAggregation` | `GET /api/tenants/{TenantID}/cus/{CUCode}/aggregation` | Read | 按指定步长与聚合函数查询降采样历史数据（窗口 ≤ 30 天） |
 
 ---
 
@@ -199,50 +298,34 @@ proto 同时声明了 HTTP 路由（grpc-gateway 注解），但**服务没有�
 
 ```
 internal/telemetry/
-├── cmd/main.go                     # 进程入口
-├── app.go                          # cobra + viper 配置加载
-├── run.go                          # tracing / discovery / 启动
-├── server.go                       # 组装根：依赖接线 + errgroup 生命周期
-├── config/config.go                # 应用级配置
-├── options/options.go              # YAML → Options
-├── application/
-│   ├── app.go                      # Application：1 Command + 5 Queries
-│   ├── command/ingest_telemetry.go
-│   ├── query/
-│   │   ├── query_telemetry.go
-│   │   ├── get_snapshot.go
-│   │   ├── get_snapshots.go
-│   │   ├── get_fleet_snapshot.go
-│   │   ├── query_aggregation.go
-│   │   └── views.go                # SnapshotView / MetricStateView
-│   └── types/errors.go             # ErrQueryRangeExceeded
+├── cmd/main.go                         # 可执行入口（thin main）
+├── app.go                              # cobra + viper 配置加载
+├── run.go                              # 日志、tracing、Consul（可选）初始化与启动
+├── server.go                           # 依赖装配（DB/Redis/Kafka/Auth/gRPC/HTTP）与 errgroup 生命周期
+├── config/config.go                    # Options → Config（应用级配置与限流器构建）
+├── options/options.go                  # YAML/Env Options 定义与校验
+├── data/
+│   └── telemetry-authz-snapshot.json   # 本地 Casbin 策略快照（降级兜底）
 ├── domain/
-│   ├── errors.go
-│   ├── model/
-│   │   ├── telemetry_record.go
-│   │   ├── metric.go
-│   │   ├── snapshot.go             # Apply：质量 / 陈旧 / 离散变位
-│   │   ├── soe_event.go
-│   │   ├── aggregation.go
-│   │   └── query_condition.go
-│   └── port/
-│       ├── telemetry_repository.go
-│       ├── snapshot_repository.go
-│       ├── aggregation_repository.go
-│       └── event_publisher.go
+│   ├── errors.go                       # 领域哨兵错误（ErrSnapshotNotFound / ErrRecordNotFound）
+│   ├── model/                          # TelemetryRecord · Metric · Snapshot · SOEEvent ·
+│   │                                   #  AggregationQuery · QueryCondition
+│   └── port/                           # TelemetryRepository · SnapshotRepository ·
+│                                       #  AggregationRepository · EventPublisher
+├── application/
+│   ├── app.go                          # Application 组装（1 Command + 5 Queries + 限流/装饰器）
+│   ├── types/errors.go                 # 应用层错误（ErrQueryRangeExceeded）
+│   ├── command/                        # IngestTelemetry 用例
+│   └── query/                          # QueryTelemetry · GetSnapshot · GetSnapshots ·
+│                                       #  GetFleetSnapshot · QueryAggregation · SnapshotView
 └── adapter/
-    ├── inbound/grpc/
-    │   ├── server.go
-    │   ├── handlers.go
-    │   ├── converter.go
-    │   ├── catalog.go              # Casbin catalog
-    │   ├── authz_catalog.go
-    │   └── auth_bypass.go          # Ingest 机器通道
+    ├── inbound/
+    │   ├── grpc/                       # TelemetryService gRPC 实现、proto 转换与错误映射
+    │   └── http/                       # grpc-gateway 挂载（屏蔽 :ingest）、ginauth 中间件、Casbin catalog
     └── outbound/
-        ├── timescaledb/            # 原始写入/查询 + 聚合 + DDL（激活）
-        ├── redis/                  # 快照存取（激活）
-        ├── kafka/                  # SOE 发布（激活）
-        └── influxdb/               # 遗留实现，未装配
+        ├── timescaledb/                # pgxpool、启动 DDL、原始读写与 time_bucket 聚合
+        ├── redis/                      # SnapshotStore（GET / MGET / SCAN，v2 key）
+        └── kafka/                      # SOE schema v2 异步发布器
 ```
 
 ---
@@ -251,252 +334,23 @@ internal/telemetry/
 
 | 组件 | 用途 | 默认地址 |
 |---|---|---|
-| TimescaleDB（`timescale/timescaledb:latest-pg16`） | 时序原始记录 + 连续聚合 | `127.0.0.1:5432`，库 `telemetry` |
-| Redis 7 | CU 实时快照（db=1） | `127.0.0.1:6379` |
-| Kafka | SOE 事件发布 | `127.0.0.1:9092`，topic `vpp.soe.events` |
-| Casdoor（可选） | `auth.mode != off` 时的 JWT / Casbin 策略源 | `127.0.0.1:8000` |
-| Jaeger OTLP | Tracing（可选） | `127.0.0.1:4318` |
-| Prometheus | `/metrics` | `:9103` |
+| TimescaleDB（PostgreSQL 16 + TimescaleDB） | 原始时序超表与聚合查询 | `127.0.0.1:5432`，库 `telemetry` |
+| Redis | CU 实时快照存储（`db=1`） | `127.0.0.1:6379` |
+| Kafka | 发布 `vpp.soe.events` | `kafka.brokers`（空 = 降级丢弃） |
+| Casdoor | 用户 JWT JWKS、服务 token JWKS 与 Casbin 策略同步（`auth.mode=enforce` 时启用） | `telemetry.auth.idp` / `telemetry.auth.authz.casdoor.url` |
+| Jaeger / OTEL | 分布式 tracing（可选） | `tracing.endpoint` |
+| Prometheus | 指标暴露 `/metrics` | `:9103` |
+
+> tracing 未配置时可降级启动；Kafka 未配置 `brokers` 时仅允许在 `dev/local/test/ci` 降级启动（非开发/测试环境直接拒绝启动）；TimescaleDB 与 Redis 为强依赖，连接失败直接中止启动。
 
 ---
 
-## 启动方式
+## 已知限制与设计取舍
 
-### 1. 基础设施
-
-```bash
-make infra-up     # Postgres/TimescaleDB + Redis + Kafka + Jaeger + Prometheus + Loki/Grafana
-```
-
-`migrations/initdb/30-telemetry-db.sh` 会创建 `telemetry` 库并启用 TimescaleDB 扩展；表结构由服务启动时 `ApplySchema()` 创建。
-
-### 2. 配置文件
-
-完整配置见 [`config/telemetry.yaml`](../../config/telemetry.yaml)，关键字段：
-
-```yaml
-telemetry:
-  service-name: telemetry
-  grpc-addr: 127.0.0.1:5003
-  metrics-addr: 127.0.0.1:9103
-  consul-addr: ""              # 空 = 不注册 Consul，走 K8s Service DNS
-  metric-stale-age: 90s        # 单指标“陈旧”间隔
-  auth:
-    mode: enforce # 认证 + 鉴权全开；本地直连调试可设 off
-    authz:
-      casdoor:
-        url: http://127.0.0.1:8000
-        # …见配置文件
-  rate-limit:                  # 逐 RPC 令牌桶，默认全关
-    ingest:        { enabled: false, rps: 200, burst: 400 }
-    query-aggregation: { enabled: false, rps: 50, burst: 100 }
-    get-fleet-snapshot: { enabled: false, rps: 50, burst: 100 }
-
-timescaledb:
-  host: 127.0.0.1
-  port: 5432
-  dbname: telemetry
-  user: postgres
-  password: postgres123
-
-redis:
-  addr: 127.0.0.1:6379
-  db: 1
-
-kafka:
-  brokers: [127.0.0.1:9092]
-  topic: vpp.soe.events
-```
-
-### 3. 启动服务
-
-```bash
-make run-telemetry
-# 或
-cd internal/telemetry
-go run ./cmd/main.go -c ../../config/telemetry.yaml
-```
-
-启动日志特征：
-
-```
-metrics server listening on 127.0.0.1:9103
-timescaledb pool connected to 127.0.0.1:5432/telemetry
-timescaledb schema verified
-redis client connected to 127.0.0.1:6379 (db=1)
-kafka: SOE publisher connected to [127.0.0.1:9092], topic=vpp.soe.events
-gRPC server listening on 127.0.0.1:5003
-```
-
----
-
-## 功能测试
-
-使用 [`grpcurl`](https://github.com/fullstorydev/grpcurl)：
-
-```bash
-go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest
-grpcurl -plaintext 127.0.0.1:5003 list telemetrypb.TelemetryService
-```
-
-> 当前契约注册表只接受 4 个 canonical 指标：`electrical.active_power.v1`、`electrical.reactive_power.v1`、`electrical.active_power_setpoint.v1`、`energy_storage.state_of_charge.v1`。旧的 `power_kw` / `voltage_v` 之类会被判 `InvalidArgument`。
-
-### 1. IngestTelemetry — 写入 GOOD 样本
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID":  "tenant-001",
-  "CUCode":    "cu-001",
-  "Timestamp": "2026-11-24T08:00:00Z",
-  "Metrics": [
-    {"MetricID": "electrical.active_power.v1",            "Value": 125.5},
-    {"MetricID": "energy_storage.state_of_charge.v1",     "Value": 62.5}
-  ]
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/IngestTelemetry
-```
-
-预期：`{"SOECount": 0}`（首次写入没有“上一笔”，不发事件）。
-
-### 2. 验证 SOE — 质量故障与恢复
-
-把有功改为 BAD：
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID":  "tenant-001",
-  "CUCode":    "cu-001",
-  "Timestamp": "2026-11-24T08:00:30Z",
-  "Metrics": [
-    {"MetricID": "electrical.active_power.v1", "Value": 125.5, "Quality": "QUALITY_STATUS_BAD"},
-    {"MetricID": "energy_storage.state_of_charge.v1", "Value": 62.5}
-  ]
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/IngestTelemetry
-```
-
-预期：`{"SOECount": 1}`（`quality_bad`）。注意 BAD 样本**不会**写进 TimescaleDB。
-
-再把有功改回 GOOD：
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID":  "tenant-001",
-  "CUCode":    "cu-001",
-  "Timestamp": "2026-11-24T08:01:00Z",
-  "Metrics": [
-    {"MetricID": "electrical.active_power.v1", "Value": 125.0}
-  ]
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/IngestTelemetry
-```
-
-预期：`{"SOECount": 1}`（`recovery`）。
-
-> `discrete_change` 需要把一个指标按 `METRIC_TYPE_DISCRETE` 上报，并且前后两笔都是 GOOD、值发生变化。当前契约注册表里的 4 个指标都是连续量；生产上应先补一个离散量 metric 契约再验证。
-
-### 3. QueryTelemetry — 原始历史
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID":   "tenant-001",
-  "CUCode":     "cu-001",
-  "MetricID":   "electrical.active_power.v1",
-  "StartTime":  "2026-11-24T00:00:00Z",
-  "EndTime":    "2026-11-24T23:59:59Z"
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/QueryTelemetry
-```
-
-`MetricID` 可省略（返回该 CU 所有指标）；`EndTime` 是开区间（`ts < end`）；窗口超过 30 天返回 `InvalidArgument`。
-
-### 4. GetSnapshot — 单 CU 当前状态
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID": "tenant-001",
-  "CUCode":   "cu-001"
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/GetSnapshot
-```
-
-响应里的 `Metrics` 是数组，每个元素含 `MetricID / DoubleValue / ObservedAt / Quality`；`Stale` 是 CU 级心跳（默认 5 分钟），单指标新鲜度看各自的 `ObservedAt`。
-
-### 5. GetSnapshots — 显式批量
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID": "tenant-001",
-  "CUCodes":  ["cu-001", "cu-002"],
-  "MetricIDs": ["electrical.active_power.v1"],
-  "StaleAgeSeconds": 300
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/GetSnapshots
-```
-
-不存在的 CU 会被省略；返回顺序跟随请求 CU 顺序。
-
-### 6. GetFleetSnapshot — 租户全量
-
-```bash
-grpcurl -plaintext -d '{"TenantID": "tenant-001"}' \
-  127.0.0.1:5003 telemetrypb.TelemetryService/GetFleetSnapshot
-```
-
-### 7. QueryAggregation — 降采样
-
-```bash
-grpcurl -plaintext -d '{
-  "TenantID":    "tenant-001",
-  "CUCode":      "cu-001",
-  "MetricID":    "electrical.active_power.v1",
-  "StartTime":   "2026-11-24T00:00:00Z",
-  "EndTime":     "2026-11-24T23:59:59Z",
-  "StepSeconds": 900,
-  "Functions":   ["AGG_FUNCTION_AVG", "AGG_FUNCTION_MAX", "AGG_FUNCTION_LAST"]
-}' 127.0.0.1:5003 telemetrypb.TelemetryService/QueryAggregation
-```
-
-聚合直接扫原始表（`time_bucket`），**没有** 5 分钟连续聚合刷新延迟；30 天内步长过小会产生大量 bucket，注意调用方自己的结果量。
-
-### 8. Prometheus
-
-```bash
-curl -s http://127.0.0.1:9103/metrics | grep app_
-```
-
----
-
-## 当前开发进度
-
-### ✅ 已完成
-
-- [x] 领域模型：`TelemetryRecord`、`Metric`、`Snapshot`/`MetricState`、`SOEEvent`、`AggregationQuery`、`QueryCondition`
-- [x] 6 个 gRPC RPC：Ingest + 5 个查询
-- [x] TimescaleDB 适配器：启动自动建表/超表/索引、原始写入与查询、参数化 `time_bucket` 聚合
-- [x] Redis 快照适配器：v2 key、JSON 文档、`GET` / `MGET` / `SCAN`
-- [x] Kafka SOE 发布：schema v2、五类 kind、按 CU 哈希分区、异步 producer、无 broker 降级
-- [x] canonical metric 校验与质量语义（GOOD 入库、快照保留 BAD/UNCERTAIN）
-- [x] 读 RPC 的 Path C PEP + Casbin catalog；Ingest 机器通道 bypass
-- [x] 逐 RPC 令牌桶限流（默认关闭，按需开启）
-- [x] CQRS 装饰器（logging / metrics / tracing）与单元测试
-
-### 🚧 未做 / 待补
-
-- [ ] **Retention**：TimescaleDB `add_retention_policy`（当前历史无限增长）
-- [ ] **HTTP 网关**：proto 注解已有，未挂 grpc-gateway
-- [ ] **多 CU 批量写 RPC**：当前由 gateway 循环调用
-- [ ] **快照重建**：Redis 丢失后无法从 TimescaleDB 回填
-- [ ] **非 float64 指标**：bool / int / enum 尚未进入 ingest 与快照
-- [ ] **单 CU 并发安全**：快照读改写没有 CAS / 事务，多副本或并发上报会丢更新
-- [ ] **SOE 可靠投递**：无 outbox / 重试，Kafka 故障会丢事件
-- [ ] **telemetry 跨服务集成测试**：`tests/integration` 目前覆盖 dispatch/gateway，不覆盖本服务
-
----
-
-## 已知限制
-
-| 限制 | 说明 |
+| 项 | 说明 |
 |---|---|
-| 快照读改写非原子 | 同一 CU 并发上报会互相覆盖；当前 `replicas: 1`，但代码没有按 CU 分区或 CAS |
-| 无 retention | 超表不自动清理，长期运行需要手工加策略 |
-| SOE best-effort | 异步发送、错误忽略；Kafka 不可用时事件永久丢失 |
-| 快照不可重建 | Redis 丢数据后 `GetSnapshot` 返回 `NOT_FOUND`，直到下一次上报 |
-| 历史只含 GOOD | BAD / UNCERTAIN 不落 TimescaleDB，历史查询无法回溯质量故障期间的值 |
-| 聚合无结果上限 | 30 天窗口内步长可很小，bucket 数量由调用方控制，服务端不设上限 |
-| 无 HTTP 北向 | 只能 gRPC；proto 的 HTTP 注解未启用 |
-| 遗留 InfluxDB 适配器 | `adapter/outbound/influxdb` 仍保留完整实现与依赖，但没有任何 wiring 引用它 |
+| **多副本快照并发** | 单实例内已通过按 CU 分片锁串行化「读 → Apply → 写」，但跨副本尚无 Redis Lua / CAS 协调 |
+| **SOE 无补偿** | 异步 best-effort 发布，无 outbox 与失败重试；Kafka 不可用时事件丢失 |
+| **快照不可重建** | Redis 丢失后不从 TimescaleDB 回填，`GetSnapshot` 返回 `NOT_FOUND` 直到下一次上报 |
+| **历史仅含 `GOOD`** | `BAD` / `UNCERTAIN` 不写入 `telemetry_records`，历史查询无法回溯质量故障期间的数值 |
+| **仅支持 `float64` 指标** | `bool` / `int` / `enum` 尚未接入写入与快照 |

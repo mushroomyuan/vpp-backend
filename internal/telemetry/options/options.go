@@ -28,7 +28,7 @@ type TelemetryOptions struct {
 	ServiceName string `mapstructure:"service-name"`
 	ConsulAddr  string `mapstructure:"consul-addr"`
 
-	// Auth configures gRPC identity middleware (x-userinfo / Casdoor) for read RPCs.
+	// Auth configures HTTP user-JWT verification and gRPC service-token allowlists.
 	Auth AuthOptions `mapstructure:"auth"`
 
 	// RateLimit configures per-RPC token-bucket rate limiting (see
@@ -96,6 +96,10 @@ type TimescaleDBOptions struct {
 
 	MaxConns int32 `mapstructure:"max-conns"`
 	MinConns int32 `mapstructure:"min-conns"`
+
+	// RetentionDays configures TimescaleDB add_retention_policy on telemetry_records.
+	// 0 disables automatic chunk retention.
+	RetentionDays int `mapstructure:"retention-days"`
 }
 
 type RedisOptions struct {
@@ -124,20 +128,21 @@ func NewOptions() *Options {
 	return &Options{
 		Telemetry: TelemetryOptions{
 			Auth:           AuthOptions{Mode: authn.ModeEnforce},
-			GRPCAddr:       ":9092",
+			GRPCAddr:       ":5003",
 			HTTPAddr:       ":8090",
-			MetricsAddr:    ":9093",
+			MetricsAddr:    ":9103",
 			ServiceName:    "vpp-telemetry",
 			MetricStaleAge: "90s",
 		},
 		TimescaleDB: TimescaleDBOptions{
-			Host:     "127.0.0.1",
-			Port:     5432,
-			User:     "postgres",
-			DBName:   "telemetry",
-			SSLMode:  "disable",
-			MaxConns: 20,
-			MinConns: 2,
+			Host:          "127.0.0.1",
+			Port:          5432,
+			User:          "postgres",
+			DBName:        "telemetry",
+			SSLMode:       "disable",
+			MaxConns:      20,
+			MinConns:      2,
+			RetentionDays: 90,
 		},
 		Redis: RedisOptions{
 			Addr:                "127.0.0.1:6379",
@@ -186,6 +191,9 @@ func (o *Options) Validate() []error {
 			errs = append(errs, fmt.Errorf("timescaledb.dbname must not be empty (or set timescaledb.dsn)"))
 		}
 	}
+	if o.TimescaleDB.RetentionDays < 0 {
+		errs = append(errs, fmt.Errorf("timescaledb.retention-days must not be negative (got %d)", o.TimescaleDB.RetentionDays))
+	}
 	if err := authn.ValidateMode(o.Telemetry.Auth.Mode, os.Getenv("APP_ENV")); err != nil {
 		errs = append(errs, err)
 	}
@@ -197,6 +205,9 @@ func (o *Options) Validate() []error {
 	}
 	if err := o.Telemetry.Auth.Authz.ValidatePolicy(); err != nil {
 		errs = append(errs, err)
+	}
+	if len(o.Kafka.Brokers) == 0 && !authn.IsInsecureEnv(os.Getenv("APP_ENV")) {
+		errs = append(errs, fmt.Errorf("kafka.brokers must not be empty outside dev|local|test|ci (APP_ENV=%q)", os.Getenv("APP_ENV")))
 	}
 	return errs
 }

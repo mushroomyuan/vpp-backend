@@ -44,13 +44,12 @@ func NewQueryTelemetryHandler(
 }
 
 func (h queryTelemetryHandler) Handle(ctx context.Context, q QueryTelemetry) ([]*model.TelemetryRecord, error) {
-	if q.EndTime.Sub(q.StartTime) > maxQueryRange {
-		return nil, fmt.Errorf("%w (requested: %v)", types.ErrQueryRangeExceeded, q.EndTime.Sub(q.StartTime))
-	}
-
 	cond := model.NewQueryCondition(q.TenantID, q.CUCode, q.MetricID, q.StartTime, q.EndTime)
 	if err := cond.Validate(); err != nil {
 		return nil, err
+	}
+	if q.EndTime.Sub(q.StartTime) > maxQueryRange {
+		return nil, fmt.Errorf("%w (requested: %v)", types.ErrQueryRangeExceeded, q.EndTime.Sub(q.StartTime))
 	}
 	return h.telemetryRepo.Query(ctx, cond)
 }

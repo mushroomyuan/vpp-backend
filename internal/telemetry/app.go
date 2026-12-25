@@ -78,15 +78,16 @@ func runApp(opts *options.Options) error {
 
 func tsConfigFromOptions(o options.TimescaleDBOptions) timescaledb.Config {
 	return timescaledb.Config{
-		Host:     o.Host,
-		Port:     o.Port,
-		User:     o.User,
-		Password: o.Password,
-		DBName:   o.DBName,
-		SSLMode:  o.SSLMode,
-		DSN:      o.DSN,
-		MaxConns: o.MaxConns,
-		MinConns: o.MinConns,
+		Host:          o.Host,
+		Port:          o.Port,
+		User:          o.User,
+		Password:      o.Password,
+		DBName:        o.DBName,
+		SSLMode:       o.SSLMode,
+		DSN:           o.DSN,
+		MaxConns:      o.MaxConns,
+		MinConns:      o.MinConns,
+		RetentionDays: o.RetentionDays,
 	}
 }
 

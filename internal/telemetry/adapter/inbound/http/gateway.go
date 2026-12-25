@@ -20,7 +20,7 @@ func Mount(ctx context.Context, r *gin.Engine, svc telemetrypb.TelemetryServiceS
 		return err
 	}
 	r.NoRoute(func(c *gin.Context) {
-		if strings.Contains(c.Request.URL.Path, ":ingest") {
+		if strings.HasSuffix(c.Request.URL.Path, ":ingest") {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}

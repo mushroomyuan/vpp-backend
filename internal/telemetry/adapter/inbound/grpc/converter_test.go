@@ -20,17 +20,24 @@ func TestToGRPCError(t *testing.T) {
 	if toGRPCError(nil) != nil {
 		t.Fatal("nil")
 	}
+	_, recordErr := model.NewTelemetryRecord("", "cu", time.Now(), nil)
+	aggErr := (model.AggregationQuery{
+		TenantID: "t", CUCode: "cu", MetricID: "electrical.active_power.v1",
+		StartTime: time.Unix(10, 0), EndTime: time.Unix(5, 0),
+		Step: time.Minute, Functions: []model.AggFunction{model.AggAvg},
+	}).Validate()
+
 	cases := []struct {
 		err  error
 		code codes.Code
 	}{
 		{domain.ErrSnapshotNotFound, codes.NotFound},
 		{domain.ErrRecordNotFound, codes.NotFound},
+		{domain.ErrInvalidArgument, codes.InvalidArgument},
+		{recordErr, codes.InvalidArgument},
+		{aggErr, codes.InvalidArgument},
 		{types.ErrQueryRangeExceeded, codes.InvalidArgument},
 		{decorator.ErrRateLimited, codes.ResourceExhausted},
-		{errors.New("domain_err: bad"), codes.InvalidArgument},
-		{errors.New("invalid quality"), codes.InvalidArgument},
-		{errors.New("metric name is required"), codes.InvalidArgument},
 		{errors.New("boom"), codes.Internal},
 	}
 	for _, tc := range cases {
@@ -61,8 +68,8 @@ func TestEnumConverters(t *testing.T) {
 	if aggFunctionProtoToDomain(telemetrypb.AggFunction_AGG_FUNCTION_LAST) != model.AggLast {
 		t.Fatal("last")
 	}
-	if aggFunctionProtoToDomain(telemetrypb.AggFunction_AGG_FUNCTION_UNSPECIFIED) != model.AggAvg {
-		t.Fatal("default avg")
+	if aggFunctionProtoToDomain(telemetrypb.AggFunction_AGG_FUNCTION_UNSPECIFIED) != "" {
+		t.Fatal("unspecified agg function must not default to AVG")
 	}
 }
 

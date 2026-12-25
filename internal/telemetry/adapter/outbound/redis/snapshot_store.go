@@ -18,7 +18,7 @@ import (
 //
 // Each CU snapshot is stored as a single JSON string under the key:
 //
-//	tenant:{tenantID}:cu:{cuCode}:snapshot
+//	tenant:{tenantID}:cu:{cuCode}:snapshot:v2
 //
 // TTL is optional; set ttl = 0 for no expiry (recommended for snapshots that
 // should survive service restarts, as opposed to ephemeral hot-path caches).
@@ -63,9 +63,8 @@ func (s *SnapshotStore) Find(ctx context.Context, tenantID, cuCode string) (*mod
 }
 
 // FindAll returns the latest snapshots for every CU belonging to tenantID.
-// Internally uses SCAN to avoid blocking the Redis event loop (unlike KEYS *).
-// Individual GET calls after SCAN are safe; if a key expires between SCAN
-// and GET, the entry is silently skipped.
+// Internally uses SCAN to avoid blocking the Redis event loop (unlike KEYS *)
+// and fetches each scanned batch with a single MGET to avoid N+1 round trips.
 func (s *SnapshotStore) FindAll(ctx context.Context, tenantID string) ([]*model.Snapshot, error) {
 	const scanBatch = 100
 
@@ -77,19 +76,12 @@ func (s *SnapshotStore) FindAll(ctx context.Context, tenantID string) ([]*model.
 		if err != nil {
 			return nil, fmt.Errorf("redis scan snapshots: %w", err)
 		}
-		for _, key := range keys {
-			val, err := s.client.Get(ctx, key).Result()
-			if errors.Is(err, goredis.Nil) {
-				continue // expired between SCAN and GET
-			}
+		if len(keys) > 0 {
+			batch, err := s.mgetSnapshots(ctx, keys)
 			if err != nil {
-				return nil, fmt.Errorf("redis get snapshot %s: %w", key, err)
+				return nil, err
 			}
-			snap, err := unmarshalSnapshot(val)
-			if err != nil {
-				return nil, fmt.Errorf("unmarshal snapshot %s: %w", key, err)
-			}
-			snapshots = append(snapshots, snap)
+			snapshots = append(snapshots, batch...)
 		}
 		if nextCursor == 0 {
 			break
@@ -109,6 +101,10 @@ func (s *SnapshotStore) FindByCUs(ctx context.Context, tenantID string, cuCodes 
 	for i, cuCode := range cuCodes {
 		keys[i] = snapshotKey(tenantID, cuCode)
 	}
+	return s.mgetSnapshots(ctx, keys)
+}
+
+func (s *SnapshotStore) mgetSnapshots(ctx context.Context, keys []string) ([]*model.Snapshot, error) {
 	vals, err := s.client.MGet(ctx, keys...).Result()
 	if err != nil {
 		return nil, fmt.Errorf("redis mget snapshots: %w", err)

@@ -1,9 +1,12 @@
 package model
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 )
 
 const (
@@ -124,6 +127,12 @@ func TestQueryCondition_Validate(t *testing.T) {
 	if err := NewQueryCondition("t", "cu", "", start, end).Validate(); err != nil {
 		t.Fatal("empty metric filter is allowed")
 	}
+	if err := NewQueryCondition("t", "cu", metricPower, time.Time{}, time.Time{}).Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("zero time range must fail with ErrInvalidArgument, got %v", err)
+	}
+	if err := NewQueryCondition("t", "cu", metricPower, time.Time{}, end).Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("zero start time must fail with ErrInvalidArgument, got %v", err)
+	}
 }
 
 func TestAggregationQuery_Validate(t *testing.T) {
@@ -138,13 +147,23 @@ func TestAggregationQuery_Validate(t *testing.T) {
 	}
 	bad := ok
 	bad.Step = 0
-	if err := bad.Validate(); err == nil {
-		t.Fatal("step")
+	if err := bad.Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("step 0: %v", err)
+	}
+	bad = ok
+	bad.Step = 500 * time.Millisecond
+	if err := bad.Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("sub-second step: %v", err)
 	}
 	bad = ok
 	bad.Functions = nil
-	if err := bad.Validate(); err == nil {
-		t.Fatal("functions")
+	if err := bad.Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("functions nil: %v", err)
+	}
+	bad = ok
+	bad.Functions = []AggFunction{""}
+	if err := bad.Validate(); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("unsupported function: %v", err)
 	}
 }
 
@@ -299,6 +318,52 @@ func TestSnapshot_ZeroStaleAgeKeepsDiscreteChange(t *testing.T) {
 	ev := s.Apply(mustRecord(t, "t", "cu", ts.Add(time.Hour), []Metric{NewMetric(metricQ, 1, Discrete)}), 0)
 	if len(ev) != 1 || ev[0].Kind != SOEKindDiscreteChange {
 		t.Fatalf("events = %+v", kinds(ev))
+	}
+}
+
+func TestSnapshot_OutOfOrderAndDuplicateIgnored(t *testing.T) {
+	t.Parallel()
+	ts := time.Unix(1700000000, 0).UTC()
+	s := NewSnapshot("t", "cu")
+
+	// Newer sample arrives first.
+	t2 := ts.Add(10 * time.Second)
+	ev := s.Apply(mustRecord(t, "t", "cu", t2, []Metric{
+		NewMetric(metricPower, 50, Analog),
+		NewMetric(metricQ, 1, Discrete),
+	}), DefaultMetricStaleAge)
+	if len(ev) != 0 {
+		t.Fatalf("initial events = %+v", ev)
+	}
+
+	// Late-arriving older sample must not roll back value, UpdatedAt, or emit SOE.
+	t1 := ts.Add(5 * time.Second)
+	ev = s.Apply(mustRecord(t, "t", "cu", t1, []Metric{
+		NewMetricWithQuality(metricPower, 10, Analog, QualityBad),
+		NewMetric(metricQ, 0, Discrete),
+	}), DefaultMetricStaleAge)
+	if len(ev) != 0 {
+		t.Fatalf("out-of-order sample must not emit SOE, got %+v", kinds(ev))
+	}
+	if st, _ := s.Get(metricPower); st.Value != 50 || st.Quality != QualityGood || !st.ObservedAt.Equal(t2) {
+		t.Fatalf("power rolled back: %+v", st)
+	}
+	if st, _ := s.Get(metricQ); st.Value != 1 || !st.ObservedAt.Equal(t2) {
+		t.Fatalf("discrete rolled back: %+v", st)
+	}
+	if !s.UpdatedAt.Equal(t2) {
+		t.Fatalf("UpdatedAt rolled back to %v, want %v", s.UpdatedAt, t2)
+	}
+
+	// Same-timestamp duplicate must also be ignored.
+	ev = s.Apply(mustRecord(t, "t", "cu", t2, []Metric{
+		NewMetric(metricQ, 0, Discrete),
+	}), DefaultMetricStaleAge)
+	if len(ev) != 0 {
+		t.Fatalf("duplicate timestamp must not emit SOE, got %+v", kinds(ev))
+	}
+	if st, _ := s.Get(metricQ); st.Value != 1 {
+		t.Fatalf("duplicate overwrote state: %+v", st)
 	}
 }
 

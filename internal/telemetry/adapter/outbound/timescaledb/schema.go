@@ -7,25 +7,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ApplySchema creates the telemetry hypertable and the 15-minute continuous
-// aggregate if they do not yet exist. Safe to call on every service startup
-// (all statements are idempotent via IF NOT EXISTS / if_not_exists => TRUE).
-//
-// DDL overview:
-//
-//	telemetry_records  — narrow-table hypertable (one row per metric sample)
-//	telemetry_15m      — continuous aggregate; bucket = 15 minutes
-//
-// The continuous aggregate covers AVG / MAX / MIN / SUM / COUNT / LAST for
-// every (tenant_id, cu_code, metric_id) group and is refreshed automatically
-// by TimescaleDB's background worker within a 5-minute schedule.
+// ApplySchema creates the telemetry hypertable and index if they do not yet
+// exist, drops the retired unused telemetry_15m continuous aggregate if
+// present, and configures an optional chunk retention policy. Safe to call on
+// every service startup (all statements are idempotent).
 //
 // A pre-existing table that still uses metric_name is dropped and recreated.
 // There is no production history to preserve and no dual-write.
-func ApplySchema(ctx context.Context, pool *pgxpool.Pool) error {
+func ApplySchema(ctx context.Context, pool *pgxpool.Pool, retentionDays int) error {
 	if err := dropLegacyMetricNameSchema(ctx, pool); err != nil {
 		return err
 	}
+	// Clean up retired unused continuous aggregate from earlier revisions.
+	_, _ = pool.Exec(ctx, `SELECT remove_continuous_aggregate_policy('telemetry_15m', if_exists => TRUE)`)
+	_, _ = pool.Exec(ctx, `DROP MATERIALIZED VIEW IF EXISTS telemetry_15m CASCADE`)
+
 	statements := []struct {
 		name string
 		sql  string
@@ -59,38 +55,20 @@ func ApplySchema(ctx context.Context, pool *pgxpool.Pool) error {
 			`CREATE INDEX IF NOT EXISTS idx_telemetry_cu
 				ON telemetry_records (tenant_id, cu_code, ts DESC)`,
 		},
-		{
-			"create continuous aggregate telemetry_15m",
-			// last(value, ts) is a TimescaleDB built-in aggregate that returns
-			// the value corresponding to the maximum ts in the group.
-			`CREATE MATERIALIZED VIEW IF NOT EXISTS telemetry_15m
-			WITH (timescaledb.continuous) AS
-			SELECT
-				time_bucket('15 minutes', ts)  AS bucket,
-				tenant_id,
-				cu_code,
-				metric_id,
-				AVG(value)           AS avg,
-				MAX(value)           AS max,
-				MIN(value)           AS min,
-				SUM(value)           AS sum,
-				COUNT(value)::bigint AS count,
-				last(value, ts)      AS last
-			FROM telemetry_records
-			GROUP BY 1, 2, 3, 4
-			WITH NO DATA`,
-		},
-		{
-			"add continuous aggregate refresh policy",
-			// Keeps telemetry_15m up-to-date: refresh everything older than
-			// 1 minute up to 1 day in the past, every 5 minutes.
-			`SELECT add_continuous_aggregate_policy('telemetry_15m',
-				start_offset  => INTERVAL '1 day',
-				end_offset    => INTERVAL '1 minute',
-				schedule_interval => INTERVAL '5 minutes',
+	}
+
+	if retentionDays > 0 {
+		statements = append(statements, struct {
+			name string
+			sql  string
+		}{
+			"add retention policy",
+			fmt.Sprintf(`SELECT add_retention_policy(
+				'telemetry_records',
+				drop_after => INTERVAL '%d days',
 				if_not_exists => TRUE
-			)`,
-		},
+			)`, retentionDays),
+		})
 	}
 
 	for _, s := range statements {

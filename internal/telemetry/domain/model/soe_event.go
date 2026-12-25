@@ -1,8 +1,10 @@
 package model
 
 import (
-	"errors"
+	"fmt"
 	"time"
+
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 )
 
 // SOE kinds published on vpp.soe.events. Strings match platform/event/telemetry.
@@ -48,26 +50,26 @@ func NewSOEEvent(tenantID, cuCode, metricID, kind string, quality QualityStatus,
 
 func (e *SOEEvent) Validate() error {
 	if e.TenantID == "" {
-		return errors.New("domain: soe event missing tenant_id")
+		return fmt.Errorf("domain: %w: soe event missing tenant_id", domain.ErrInvalidArgument)
 	}
 	if e.CUCode == "" {
-		return errors.New("domain: soe event missing cu_code")
+		return fmt.Errorf("domain: %w: soe event missing cu_code", domain.ErrInvalidArgument)
 	}
 	if err := RequireNumericMetricID(e.MetricID); err != nil {
-		return errors.New("domain: soe event missing metric_id")
+		return fmt.Errorf("domain: %w: soe event missing metric_id", domain.ErrInvalidArgument)
 	}
 	switch e.Kind {
 	case SOEKindDiscreteChange, SOEKindQualityBad, SOEKindQualityUncertain, SOEKindStale, SOEKindRecovery:
 	default:
-		return errors.New("domain: soe event invalid kind")
+		return fmt.Errorf("domain: %w: soe event invalid kind", domain.ErrInvalidArgument)
 	}
 	switch e.Quality {
 	case QualityGood, QualityBad, QualityUncertain:
 	default:
-		return errors.New("domain: soe event invalid quality")
+		return fmt.Errorf("domain: %w: soe event invalid quality", domain.ErrInvalidArgument)
 	}
 	if e.ObservedAt.IsZero() {
-		return errors.New("domain: soe event observed_at cannot be zero")
+		return fmt.Errorf("domain: %w: soe event observed_at cannot be zero", domain.ErrInvalidArgument)
 	}
 	return nil
 }

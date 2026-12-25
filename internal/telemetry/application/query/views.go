@@ -1,11 +1,34 @@
 package query
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/model"
 )
+
+// validateKeySegment ensures tenantID / cuCode is non-empty and free of Redis
+// key separators or glob wildcards that could alter SCAN patterns.
+func validateKeySegment(val, field string) error {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return fmt.Errorf("%w: %s is required", domain.ErrInvalidArgument, field)
+	}
+	if trimmed != val || strings.ContainsAny(val, ":*?[]\\ \t\r\n") {
+		return fmt.Errorf("%w: %s contains disallowed characters", domain.ErrInvalidArgument, field)
+	}
+	return nil
+}
+
+func validateStaleAge(age time.Duration) error {
+	if age < 0 {
+		return fmt.Errorf("%w: stale_age must be non-negative", domain.ErrInvalidArgument)
+	}
+	return nil
+}
 
 // defaultStaleAge is the deployment default for snapshot staleness checks.
 // Snapshot reads use this when no StaleAge is provided.

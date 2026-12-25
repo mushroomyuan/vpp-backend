@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,4 +235,96 @@ func TestIngestTelemetry(t *testing.T) {
 			t.Fatalf("err=%v SOECount=%d", err, res.SOECount)
 		}
 	})
+}
+
+type concurrentSnapshotRepo struct {
+	mu   sync.Mutex
+	snap *model.Snapshot
+}
+
+func (r *concurrentSnapshotRepo) Find(context.Context, string, string) (*model.Snapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.snap == nil {
+		return nil, domain.ErrSnapshotNotFound
+	}
+	return cloneSnapshot(r.snap), nil
+}
+
+func (r *concurrentSnapshotRepo) Save(_ context.Context, snapshot *model.Snapshot) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snap = cloneSnapshot(snapshot)
+	return nil
+}
+
+func (r *concurrentSnapshotRepo) FindAll(context.Context, string) ([]*model.Snapshot, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (r *concurrentSnapshotRepo) FindByCUs(context.Context, string, []string) ([]*model.Snapshot, error) {
+	return nil, errors.New("not implemented")
+}
+
+type noopTelemetryRepo struct{}
+
+func (noopTelemetryRepo) SaveBatch(context.Context, []*model.TelemetryRecord) error { return nil }
+func (noopTelemetryRepo) Query(context.Context, model.QueryCondition) ([]*model.TelemetryRecord, error) {
+	return nil, nil
+}
+
+type noopPublisher struct{}
+
+func (noopPublisher) PublishSOE(context.Context, *model.SOEEvent) error { return nil }
+
+func TestIngestTelemetry_ConcurrentSameCUSerialized(t *testing.T) {
+	t.Parallel()
+	snapRepo := &concurrentSnapshotRepo{}
+	h := ingestTelemetryHandler{
+		telemetryRepo: noopTelemetryRepo{},
+		snapshotRepo:  snapRepo,
+		publisher:     noopPublisher{},
+		cuLocks:       newStripedMutex(64),
+	}
+
+	ts := time.Unix(1700000000, 0).UTC()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 50; i++ {
+			_, err := h.Handle(context.Background(), IngestTelemetry{
+				TenantID: "t", CUCode: "cu-1", Timestamp: ts.Add(time.Duration(i) * time.Second),
+				Metrics: []MetricInput{{MetricID: metricPower, Value: float64(i), Type: model.Analog, Quality: model.QualityGood}},
+			})
+			if err != nil {
+				t.Errorf("power ingest: %v", err)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 50; i++ {
+			_, err := h.Handle(context.Background(), IngestTelemetry{
+				TenantID: "t", CUCode: "cu-1", Timestamp: ts.Add(time.Duration(i) * time.Second),
+				Metrics: []MetricInput{{MetricID: metricQ, Value: float64(i), Type: model.Analog, Quality: model.QualityGood}},
+			})
+			if err != nil {
+				t.Errorf("reactive ingest: %v", err)
+			}
+		}
+	}()
+	wg.Wait()
+
+	snapRepo.mu.Lock()
+	defer snapRepo.mu.Unlock()
+	if snapRepo.snap == nil {
+		t.Fatal("snapshot nil")
+	}
+	if got := snapRepo.snap.Metrics[metricPower].Value; got != 50 {
+		t.Fatalf("power lost update: got %v want 50", got)
+	}
+	if got := snapRepo.snap.Metrics[metricQ].Value; got != 50 {
+		t.Fatalf("reactive power lost update: got %v want 50", got)
+	}
 }

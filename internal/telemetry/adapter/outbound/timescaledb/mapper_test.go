@@ -66,17 +66,3 @@ func TestBuildAggSQL(t *testing.T) {
 		t.Fatal("missing time_bucket")
 	}
 }
-
-func TestAggSelectClause(t *testing.T) {
-	t.Parallel()
-	cols, dests, point := aggSelectClause("cu", "p", time.Unix(1, 0), time.Unix(2, 0), map[model.AggFunction]bool{
-		model.AggMin:   true,
-		model.AggCount: true,
-	})
-	if cols != "min, count" {
-		t.Fatalf("cols = %q", cols)
-	}
-	if len(dests) != 2 || point.CUCode != "cu" || point.MetricID != "p" {
-		t.Fatalf("dests=%d point=%+v", len(dests), point)
-	}
-}

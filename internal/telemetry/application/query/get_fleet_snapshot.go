@@ -39,6 +39,13 @@ func NewGetFleetSnapshotHandler(
 }
 
 func (h getFleetSnapshotHandler) Handle(ctx context.Context, q GetFleetSnapshot) ([]*SnapshotView, error) {
+	if err := validateKeySegment(q.TenantID, "tenant_id"); err != nil {
+		return nil, err
+	}
+	if err := validateStaleAge(q.StaleAge); err != nil {
+		return nil, err
+	}
+
 	snapshots, err := h.snapshotRepo.FindAll(ctx, q.TenantID)
 	if err != nil {
 		return nil, err

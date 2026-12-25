@@ -56,6 +56,8 @@ func (s *TelemetryStore) SaveBatch(ctx context.Context, records []*model.Telemet
 	return nil
 }
 
+// querySQL bounds raw history queries to 100,000 narrow-table rows to prevent
+// unbounded memory growth on high-frequency CUs.
 const querySQL = `
 SELECT ts, tenant_id, cu_code, metric_id, metric_type, value
 FROM   telemetry_records
@@ -64,7 +66,8 @@ WHERE  tenant_id = $1
   AND  ts >= $3
   AND  ts <  $4
 %s
-ORDER BY ts ASC, metric_id ASC`
+ORDER BY ts ASC, metric_id ASC
+LIMIT 100000`
 
 // Query returns raw TelemetryRecords matching the condition.
 // Rows are grouped by (timestamp × cu_code) to reconstruct the original
@@ -187,18 +190,18 @@ func (s *AggregationStore) Query(
 }
 
 // pgIntervalString converts a time.Duration to a PostgreSQL interval literal
-// that can be cast via $1::interval inside a Flux query.
+// that can be cast via $1::interval in TimescaleDB time_bucket().
 // e.g. 15*time.Minute → "15 minutes", 1*time.Hour → "1 hours"
 func pgIntervalString(d time.Duration) string {
 	switch {
 	case d >= 24*time.Hour && d%(24*time.Hour) == 0:
-		return fmt.Sprintf("%d days", int(d.Hours()/24))
+		return fmt.Sprintf("%d days", int64(d/(24*time.Hour)))
 	case d >= time.Hour && d%time.Hour == 0:
-		return fmt.Sprintf("%d hours", int(d.Hours()))
+		return fmt.Sprintf("%d hours", int64(d/time.Hour))
 	case d >= time.Minute && d%time.Minute == 0:
-		return fmt.Sprintf("%d minutes", int(d.Minutes()))
+		return fmt.Sprintf("%d minutes", int64(d/time.Minute))
 	default:
-		return fmt.Sprintf("%d seconds", int(d.Seconds()))
+		return fmt.Sprintf("%d seconds", int64(d/time.Second))
 	}
 }
 

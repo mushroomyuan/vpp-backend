@@ -68,42 +68,49 @@ func createServer(
 		logrus.Warn("auth.mode=off: authentication and authorization are disabled (dev/test only)")
 	}
 
+	s := &telemetryServer{cfg: appCfg}
+	ok := false
+	defer func() {
+		if !ok {
+			s.closeResources()
+		}
+	}()
+
 	metricsCtx, metricsCancel := context.WithCancel(context.Background())
+	s.metricsCancel = metricsCancel
 	metricsClient, err := metrics.New(metricsCtx, metrics.Config{
 		Addr:            appCfg.MetricsAddr,
 		EnableGoMetrics: true,
 	})
 	if err != nil {
-		metricsCancel()
 		return nil, fmt.Errorf("start metrics server: %w", err)
 	}
+	s.metricsClient = metricsClient
 	logrus.Infof("metrics server listening on %s", appCfg.MetricsAddr)
 
 	tsPool, err := timescaledb.NewPool(context.Background(), tsCfg)
 	if err != nil {
-		metricsCancel()
 		return nil, fmt.Errorf("init timescaledb pool: %w", err)
 	}
+	s.tsPool = tsPool
 	logrus.Infof("timescaledb pool connected to %s:%d/%s", tsCfg.Host, tsCfg.Port, tsCfg.DBName)
 
-	if err := timescaledb.ApplySchema(context.Background(), tsPool); err != nil {
-		tsPool.Close()
-		metricsCancel()
+	if err := timescaledb.ApplySchema(context.Background(), tsPool, tsCfg.RetentionDays); err != nil {
 		return nil, fmt.Errorf("apply timescaledb schema: %w", err)
 	}
 	logrus.Info("timescaledb schema verified")
 
 	redisClient, err := platformredis.New(redisCfg)
 	if err != nil {
-		metricsCancel()
-		tsPool.Close()
 		return nil, fmt.Errorf("init redis client: %w", err)
 	}
+	s.redisClient = redisClient
 	logrus.Infof("redis client connected to %s (db=%d)", redisCfg.Addr, redisCfg.DB)
 
 	telemetryStore, aggregationStore := timescaledb.NewStores(tsPool)
 	snapshotStore := redisadapter.NewSnapshotStore(redisClient.Client(), 0)
 	eventPublisher := kafka.NewEventPublisher(kafkaCfg)
+	s.kafkaPublisher = eventPublisher
 
 	app := application.NewApplication(application.Dependencies{
 		TelemetryRepo:           telemetryStore,
@@ -117,22 +124,16 @@ func createServer(
 		MetricStaleAge:          appCfg.MetricStaleAge,
 	})
 
-	var (
-		permissionChecker authz.PermissionChecker
-		authzWiring       *authz.Wiring
-	)
+	var permissionChecker authz.PermissionChecker
 	if appCfg.Authz.Enabled {
 		wired, err := authz.Wire(appCfg.Authz,
 			httpgw.AuthzCatalog(appCfg.Authz.PolicyOwner, appCfg.Authz.ModelID),
 			appCfg.ServiceName, metricsClient)
 		if err != nil {
-			metricsCancel()
-			_ = redisClient.Close()
-			tsPool.Close()
 			return nil, fmt.Errorf("wire authz: %w", err)
 		}
 		permissionChecker = wired.Checker
-		authzWiring = wired
+		s.authzWiring = wired
 	}
 
 	telemetrySvc := grpcpkg.NewServer(app)
@@ -140,9 +141,6 @@ func createServer(
 	// ── authentication (east-west service tokens + northbound user JWT) ──────
 	authnMetrics := authn.NewMetrics(appCfg.ServiceName)
 	if err := metricsClient.RegisterCollector(authnMetrics.Collector()); err != nil {
-		metricsCancel()
-		_ = redisClient.Close()
-		tsPool.Close()
 		return nil, fmt.Errorf("register authn metrics: %w", err)
 	}
 
@@ -157,9 +155,6 @@ func createServer(
 			ClockSkew:   appCfg.Authn.ClockSkew,
 		}, authnMetrics)
 		if err != nil {
-			metricsCancel()
-			_ = redisClient.Close()
-			tsPool.Close()
 			return nil, fmt.Errorf("init user jwt verifier: %w", err)
 		}
 		if len(appCfg.Authn.ServiceAudiences) > 0 {
@@ -172,9 +167,6 @@ func createServer(
 				ClockSkew:        appCfg.Authn.ClockSkew,
 			}, authnMetrics)
 			if err != nil {
-				metricsCancel()
-				_ = redisClient.Close()
-				tsPool.Close()
 				return nil, fmt.Errorf("init service jwt verifier: %w", err)
 			}
 		}
@@ -206,26 +198,22 @@ func createServer(
 	}, permissionChecker))
 
 	gwCtx, gwCancel := context.WithCancel(context.Background())
+	s.gatewayCancel = gwCancel
 	if err := httpgw.Mount(gwCtx, ginEngine, telemetrySvc); err != nil {
-		gwCancel()
-		metricsCancel()
-		_ = redisClient.Close()
-		tsPool.Close()
 		return nil, fmt.Errorf("mount grpc-gateway: %w", err)
 	}
 
-	return &telemetryServer{
-		grpcSrv:        grpcSrv,
-		httpSrv:        &http.Server{Addr: appCfg.HTTPAddr, Handler: ginEngine},
-		gatewayCancel:  gwCancel,
-		cfg:            appCfg,
-		metricsClient:  metricsClient,
-		metricsCancel:  metricsCancel,
-		redisClient:    redisClient,
-		tsPool:         tsPool,
-		kafkaPublisher: eventPublisher,
-		authzWiring:    authzWiring,
-	}, nil
+	s.grpcSrv = grpcSrv
+	s.httpSrv = &http.Server{
+		Addr:              appCfg.HTTPAddr,
+		Handler:           ginEngine,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	ok = true
+	return s, nil
 }
 
 func (s *telemetryServer) PrepareRun() *preparedServer {
@@ -240,6 +228,7 @@ func (s *preparedServer) Run() error {
 
 	lis, err := net.Listen("tcp", s.cfg.GRPCAddr)
 	if err != nil {
+		s.closeResources()
 		return fmt.Errorf("listen gRPC on %s: %w", s.cfg.GRPCAddr, err)
 	}
 	eg.Go(func() error {
@@ -299,18 +288,7 @@ func (s *preparedServer) Run() error {
 		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
 			logrus.WithError(err).Error("HTTP graceful shutdown error")
 		}
-		if s.gatewayCancel != nil {
-			s.gatewayCancel()
-		}
-
-		if err := s.redisClient.Close(); err != nil {
-			logrus.WithError(err).Warn("redis close error")
-		}
-		if err := s.kafkaPublisher.Close(); err != nil {
-			logrus.WithError(err).Warn("kafka publisher close error")
-		}
-		s.tsPool.Close()
-		s.metricsCancel()
+		s.closeResources()
 	}()
 
 	if err := eg.Wait(); err != nil {
@@ -322,4 +300,26 @@ func (s *preparedServer) Run() error {
 	<-shutdownDone
 	logrus.Info("server exited cleanly")
 	return nil
+}
+
+func (s *telemetryServer) closeResources() {
+	if s.gatewayCancel != nil {
+		s.gatewayCancel()
+	}
+	if s.redisClient != nil {
+		if err := s.redisClient.Close(); err != nil {
+			logrus.WithError(err).Warn("redis close error")
+		}
+	}
+	if s.kafkaPublisher != nil {
+		if err := s.kafkaPublisher.Close(); err != nil {
+			logrus.WithError(err).Warn("kafka publisher close error")
+		}
+	}
+	if s.tsPool != nil {
+		s.tsPool.Close()
+	}
+	if s.metricsCancel != nil {
+		s.metricsCancel()
+	}
 }

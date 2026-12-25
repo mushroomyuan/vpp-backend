@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	telemetrypb "github.com/mushroomyuan/vpp-backend/api/telemetry/proto/gen"
@@ -27,19 +26,13 @@ func toGRPCError(err error) error {
 	case errors.Is(err, domain.ErrSnapshotNotFound),
 		errors.Is(err, domain.ErrRecordNotFound):
 		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, types.ErrQueryRangeExceeded):
+	case errors.Is(err, domain.ErrInvalidArgument),
+		errors.Is(err, types.ErrQueryRangeExceeded):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, decorator.ErrRateLimited):
 		return status.Error(codes.ResourceExhausted, err.Error())
 	default:
-		msg := err.Error()
-		lower := strings.ToLower(msg)
-		if strings.Contains(lower, "required") ||
-			strings.Contains(lower, "invalid") ||
-			strings.Contains(lower, "domain_err") {
-			return status.Error(codes.InvalidArgument, msg)
-		}
-		return status.Error(codes.Internal, msg)
+		return status.Error(codes.Internal, err.Error())
 	}
 }
 
@@ -108,7 +101,7 @@ func aggFunctionProtoToDomain(f telemetrypb.AggFunction) model.AggFunction {
 	case telemetrypb.AggFunction_AGG_FUNCTION_LAST:
 		return model.AggLast
 	default:
-		return model.AggAvg
+		return ""
 	}
 }
 

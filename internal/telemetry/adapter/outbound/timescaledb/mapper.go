@@ -98,55 +98,6 @@ func rawRowsToRecords(rows []rawRow) []*model.TelemetryRecord {
 
 // ── read path (aggregation) ───────────────────────────────────────────────────
 
-// aggSelectClause dynamically builds the SELECT and scan-destination lists for
-// an aggregation query. Only the columns corresponding to requested functions
-// are included so that unused aggregates don't add unnecessary computation.
-//
-// Returns:
-//   - selectCols: comma-separated SQL column expressions for SELECT
-//   - scanDests:  pointer receivers to scan into, in the same order
-//   - point:      the AggregatedPoint that will be populated after scanning
-func aggSelectClause(
-	cuCode, metricID string,
-	bucket, stop time.Time,
-	requested map[model.AggFunction]bool,
-) (selectCols string, scanDests []interface{}, point *model.AggregatedPoint) {
-	point = &model.AggregatedPoint{
-		CUCode:    cuCode,
-		MetricID:  metricID,
-		StartTime: bucket,
-		EndTime:   stop,
-	}
-
-	var cols []string
-	if requested[model.AggAvg] {
-		cols = append(cols, "avg")
-		scanDests = append(scanDests, &point.Avg)
-	}
-	if requested[model.AggMax] {
-		cols = append(cols, "max")
-		scanDests = append(scanDests, &point.Max)
-	}
-	if requested[model.AggMin] {
-		cols = append(cols, "min")
-		scanDests = append(scanDests, &point.Min)
-	}
-	if requested[model.AggSum] {
-		cols = append(cols, "sum")
-		scanDests = append(scanDests, &point.Sum)
-	}
-	if requested[model.AggCount] {
-		cols = append(cols, "count")
-		scanDests = append(scanDests, &point.Count)
-	}
-	if requested[model.AggLast] {
-		cols = append(cols, "last")
-		scanDests = append(scanDests, &point.Last)
-	}
-	selectCols = strings.Join(cols, ", ")
-	return
-}
-
 // buildAggSQL builds the aggregation SELECT statement.
 // It uses time_bucket($1::interval, ts) so the step is fully parameterized;
 // all filter values are positional parameters preventing SQL injection.

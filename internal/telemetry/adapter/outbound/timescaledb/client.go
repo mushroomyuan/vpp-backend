@@ -32,6 +32,10 @@ type Config struct {
 
 	// DSN overrides all structured fields above when non-empty.
 	DSN string
+
+	// RetentionDays configures add_retention_policy on telemetry_records.
+	// 0 disables automatic chunk retention.
+	RetentionDays int
 }
 
 // NewPool creates a *pgxpool.Pool from cfg.

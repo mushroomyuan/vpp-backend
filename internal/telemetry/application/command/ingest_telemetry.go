@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -14,6 +16,32 @@ import (
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/model"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/port"
 )
+
+const defaultCULockStripes = 256
+
+// stripedMutex serializes snapshot Read-Modify-Write operations per CU within
+// a single service instance, preventing concurrent ingests for the same CU
+// from clobbering each other's metric updates or emitting duplicate SOEs.
+type stripedMutex struct {
+	stripes []sync.Mutex
+}
+
+func newStripedMutex(n int) *stripedMutex {
+	if n <= 0 {
+		n = defaultCULockStripes
+	}
+	return &stripedMutex{stripes: make([]sync.Mutex, n)}
+}
+
+func (m *stripedMutex) lock(tenantID, cuCode string) func() {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(tenantID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(cuCode))
+	mu := &m.stripes[int(h.Sum32())%len(m.stripes)]
+	mu.Lock()
+	return mu.Unlock
+}
 
 // MetricInput is the application-layer DTO for a single metric reading.
 // Using domain value types (MetricType, QualityStatus) is intentional:
@@ -47,6 +75,14 @@ type ingestTelemetryHandler struct {
 	publisher     port.EventPublisher
 	metrics       decorator.MetricsClient
 	staleAge      time.Duration
+	cuLocks       *stripedMutex
+}
+
+func (h ingestTelemetryHandler) lockCU(tenantID, cuCode string) func() {
+	if h.cuLocks == nil {
+		return func() {}
+	}
+	return h.cuLocks.lock(tenantID, cuCode)
 }
 
 func NewIngestTelemetryHandler(
@@ -76,6 +112,7 @@ func NewIngestTelemetryHandler(
 			publisher:     publisher,
 			metrics:       metricsClient,
 			staleAge:      staleAge,
+			cuLocks:       newStripedMutex(defaultCULockStripes),
 		},
 		metricsClient,
 		opts...,
@@ -100,15 +137,10 @@ func (h ingestTelemetryHandler) Handle(ctx context.Context, cmd IngestTelemetry)
 		return nil, fmt.Errorf("save telemetry record: %w", err)
 	}
 
-	// Step 3: load (or create) the snapshot for this CU.
-	//
-	// Redis failure is treated as "snapshot not found": we fall back to an
-	// empty baseline and continue. SOE detection may miss one transition in
-	// this cycle, but the next successful ingest will restore consistency.
-	// Returning an error here would cause the caller to retry; since the
-	// record is already in TimescaleDB (ON CONFLICT DO NOTHING), the retry
-	// would be a no-op for the DB but would re-run SOE detection against a
-	// stale baseline, potentially generating duplicate events.
+	// Step 3–4: serialize snapshot Find → Apply → Save per CU within this
+	// instance so concurrent ingests for the same CU do not lose updates or
+	// evaluate SOE transitions against a stale baseline.
+	unlock := h.lockCU(cmd.TenantID, cmd.CUCode)
 	snapshot, err := h.snapshotRepo.Find(ctx, cmd.TenantID, cmd.CUCode)
 	if err != nil {
 		if !errors.Is(err, domain.ErrSnapshotNotFound) {
@@ -124,8 +156,6 @@ func (h ingestTelemetryHandler) Handle(ctx context.Context, cmd IngestTelemetry)
 	}
 	soeEvents := snapshot.Apply(record, h.staleAge)
 
-	// Step 4: persist the updated snapshot.
-	//
 	// Redis write failure does NOT abort the handler. The original record is
 	// already durable in TimescaleDB. Returning an error would cause the
 	// caller to retry, which would produce a duplicate SOE publish (the
@@ -141,12 +171,24 @@ func (h ingestTelemetryHandler) Handle(ctx context.Context, cmd IngestTelemetry)
 		}, "snapshot write failed — snapshot stale until next successful ingest")
 		h.countMetric("snapshot", "write", "failure")
 	}
+	unlock()
 
 	// Step 5: publish SOE events (best-effort).
 	// A publish failure must not roll back the already-persisted record or
-	// snapshot; downstream consumers are eventually consistent.
+	// snapshot; downstream consumers are eventually consistent. Synchronous
+	// errors (marshal/context) are still logged and counted for observability.
 	for _, event := range soeEvents {
-		_ = h.publisher.PublishSOE(ctx, event)
+		if err := h.publisher.PublishSOE(ctx, event); err != nil {
+			logging.Errorf(ctx, logrus.Fields{
+				"component": "IngestTelemetry",
+				"tenant_id": event.TenantID,
+				"cu_code":   event.CUCode,
+				"metric_id": event.MetricID,
+				"kind":      event.Kind,
+				"error":     err.Error(),
+			}, "SOE publish failed")
+			h.countMetric("soe", "publish", "failure")
+		}
 	}
 
 	return &IngestTelemetryResult{SOECount: len(soeEvents)}, nil

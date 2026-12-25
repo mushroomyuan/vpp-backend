@@ -27,18 +27,21 @@ type Snapshot struct {
 // NewSnapshot initialises an empty Snapshot for the given CU.
 func NewSnapshot(tenantID, cuCode string) *Snapshot {
 	return &Snapshot{
-		TenantID:  tenantID,
-		CUCode:    cuCode,
-		Metrics:   make(map[string]MetricState),
-		UpdatedAt: time.Now(),
+		TenantID: tenantID,
+		CUCode:   cuCode,
+		Metrics:  make(map[string]MetricState),
 	}
 }
 
 // Apply merges a TelemetryRecord into the snapshot and returns SOE events.
 //
 // Domain rules:
-//   - Every sample, including bad and uncertain quality, replaces the previous
-//     state for that metric. The previous good value is not retained.
+//   - Out-of-order or duplicate samples whose timestamp is not strictly after
+//     the metric's previous ObservedAt are ignored for snapshot state and SOE
+//     generation, so late-arriving data cannot roll back newer state or emit
+//     spurious reverse transitions.
+//   - Every newer sample, including bad and uncertain quality, replaces the
+//     previous state for that metric. The previous good value is not retained.
 //   - A Discrete metric emits discrete_change only when both samples are
 //     QualityGood, the value changed, and the gap is within staleAge.
 //   - Entering BAD or UNCERTAIN emits that quality kind. Returning to GOOD,
@@ -47,8 +50,8 @@ func NewSnapshot(tenantID, cuCode string) *Snapshot {
 //     is emitted as stale. It is not a healthy discrete change.
 //   - staleAge <= 0 disables gap detection. A zero previous ObservedAt is not
 //     treated as stale, because its age is unknown.
-//   - UpdatedAt advances to the record timestamp even when the batch has no
-//     good samples, so CU-level staleness still tracks the latest ingest.
+//   - UpdatedAt advances monotonically to the newest record timestamp even when
+//     the batch has no good samples, so CU-level staleness tracks latest ingest.
 func (s *Snapshot) Apply(record *TelemetryRecord, staleAge time.Duration) []*SOEEvent {
 	if s.Metrics == nil {
 		s.Metrics = make(map[string]MetricState)
@@ -56,6 +59,9 @@ func (s *Snapshot) Apply(record *TelemetryRecord, staleAge time.Duration) []*SOE
 	var events []*SOEEvent
 	for _, m := range record.Metrics {
 		prev, exists := s.Metrics[m.MetricID]
+		if exists && !prev.ObservedAt.IsZero() && !record.Timestamp.After(prev.ObservedAt) {
+			continue
+		}
 		gapStale := exists && sampleWentStale(prev, record.Timestamp, staleAge)
 		if gapStale {
 			events = append(events, NewSOEEvent(
@@ -71,7 +77,9 @@ func (s *Snapshot) Apply(record *TelemetryRecord, staleAge time.Duration) []*SOE
 			Quality:    m.Quality,
 		}
 	}
-	s.UpdatedAt = record.Timestamp
+	if s.UpdatedAt.IsZero() || record.Timestamp.After(s.UpdatedAt) {
+		s.UpdatedAt = record.Timestamp
+	}
 	return events
 }
 

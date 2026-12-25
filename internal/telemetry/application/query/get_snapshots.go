@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/platform/decorator"
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/model"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/port"
 )
@@ -48,9 +49,20 @@ func NewGetSnapshotsHandler(
 }
 
 func (h getSnapshotsHandler) Handle(ctx context.Context, q GetSnapshots) ([]*SnapshotView, error) {
+	if err := validateKeySegment(q.TenantID, "tenant_id"); err != nil {
+		return nil, err
+	}
+	if err := validateStaleAge(q.StaleAge); err != nil {
+		return nil, err
+	}
 	cuCodes, err := normalizeIDs(q.CUCodes, maxSnapshotCUs, "cu_code")
 	if err != nil {
 		return nil, err
+	}
+	for _, cu := range cuCodes {
+		if err := validateKeySegment(cu, "cu_code"); err != nil {
+			return nil, err
+		}
 	}
 	metricIDs, err := normalizeIDs(q.MetricIDs, maxSnapshotMetrics, "metric_id")
 	if err != nil {
@@ -60,9 +72,6 @@ func (h getSnapshotsHandler) Handle(ctx context.Context, q GetSnapshots) ([]*Sna
 		if err := model.RequireNumericMetricID(id); err != nil {
 			return nil, err
 		}
-	}
-	if strings.TrimSpace(q.TenantID) == "" {
-		return nil, fmt.Errorf("invalid snapshot query: tenant_id is required")
 	}
 
 	snapshots, err := h.snapshotRepo.FindByCUs(ctx, q.TenantID, cuCodes)
@@ -91,14 +100,14 @@ func (h getSnapshotsHandler) Handle(ctx context.Context, q GetSnapshots) ([]*Sna
 
 func normalizeIDs(ids []string, limit int, field string) ([]string, error) {
 	if len(ids) == 0 {
-		return nil, fmt.Errorf("invalid snapshot query: %s is required", field)
+		return nil, fmt.Errorf("%w: invalid snapshot query: %s is required", domain.ErrInvalidArgument, field)
 	}
 	out := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
-			return nil, fmt.Errorf("invalid snapshot query: %s is empty", field)
+			return nil, fmt.Errorf("%w: invalid snapshot query: %s is empty", domain.ErrInvalidArgument, field)
 		}
 		if _, ok := seen[id]; ok {
 			continue
@@ -107,7 +116,7 @@ func normalizeIDs(ids []string, limit int, field string) ([]string, error) {
 		out = append(out, id)
 	}
 	if len(out) > limit {
-		return nil, fmt.Errorf("invalid snapshot query: %s count %d exceeds %d", field, len(out), limit)
+		return nil, fmt.Errorf("%w: invalid snapshot query: %s count %d exceeds %d", domain.ErrInvalidArgument, field, len(out), limit)
 	}
 	return out, nil
 }

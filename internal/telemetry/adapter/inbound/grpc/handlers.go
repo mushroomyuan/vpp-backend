@@ -2,10 +2,12 @@ package grpc
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	telemetrypb "github.com/mushroomyuan/vpp-backend/api/telemetry/proto/gen"
 	"github.com/mushroomyuan/vpp-backend/telemetry/application/query"
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/model"
 )
 
@@ -51,6 +53,9 @@ func (s *Server) QueryTelemetry(ctx context.Context, req *telemetrypb.QueryTelem
 // ── Snapshots ─────────────────────────────────────────────────────────────────
 
 func (s *Server) GetSnapshot(ctx context.Context, req *telemetrypb.GetSnapshotRequest) (*telemetrypb.Snapshot, error) {
+	if req.GetStaleAgeSeconds() < 0 {
+		return nil, toGRPCError(fmt.Errorf("%w: stale_age_seconds must be non-negative", domain.ErrInvalidArgument))
+	}
 	var staleAge time.Duration
 	if req.GetStaleAgeSeconds() > 0 {
 		staleAge = time.Duration(req.GetStaleAgeSeconds()) * time.Second
@@ -68,6 +73,9 @@ func (s *Server) GetSnapshot(ctx context.Context, req *telemetrypb.GetSnapshotRe
 }
 
 func (s *Server) GetSnapshots(ctx context.Context, req *telemetrypb.GetSnapshotsRequest) (*telemetrypb.GetSnapshotsResponse, error) {
+	if req.GetStaleAgeSeconds() < 0 {
+		return nil, toGRPCError(fmt.Errorf("%w: stale_age_seconds must be non-negative", domain.ErrInvalidArgument))
+	}
 	var staleAge time.Duration
 	if req.GetStaleAgeSeconds() > 0 {
 		staleAge = time.Duration(req.GetStaleAgeSeconds()) * time.Second
@@ -91,6 +99,9 @@ func (s *Server) GetSnapshots(ctx context.Context, req *telemetrypb.GetSnapshots
 }
 
 func (s *Server) GetFleetSnapshot(ctx context.Context, req *telemetrypb.GetFleetSnapshotRequest) (*telemetrypb.GetFleetSnapshotResponse, error) {
+	if req.GetStaleAgeSeconds() < 0 {
+		return nil, toGRPCError(fmt.Errorf("%w: stale_age_seconds must be non-negative", domain.ErrInvalidArgument))
+	}
 	var staleAge time.Duration
 	if req.GetStaleAgeSeconds() > 0 {
 		staleAge = time.Duration(req.GetStaleAgeSeconds()) * time.Second

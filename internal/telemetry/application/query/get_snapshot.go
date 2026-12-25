@@ -36,6 +36,16 @@ func NewGetSnapshotHandler(
 }
 
 func (h getSnapshotHandler) Handle(ctx context.Context, q GetSnapshot) (*SnapshotView, error) {
+	if err := validateKeySegment(q.TenantID, "tenant_id"); err != nil {
+		return nil, err
+	}
+	if err := validateKeySegment(q.CUCode, "cu_code"); err != nil {
+		return nil, err
+	}
+	if err := validateStaleAge(q.StaleAge); err != nil {
+		return nil, err
+	}
+
 	snapshot, err := h.snapshotRepo.Find(ctx, q.TenantID, q.CUCode)
 	if err != nil {
 		return nil, err

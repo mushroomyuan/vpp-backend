@@ -84,6 +84,7 @@ timescaledb:
   sslmode: disable
   max-conns: 20
   min-conns: 2
+  retention-days: 90
 
 redis:
   addr: 127.0.0.1:6379

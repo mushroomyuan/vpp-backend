@@ -1,8 +1,10 @@
 package model
 
 import (
-	"errors"
+	"fmt"
 	"time"
+
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 )
 
 // AggFunction specifies which statistical function to compute over a time window.
@@ -32,24 +34,39 @@ type AggregationQuery struct {
 	Functions []AggFunction
 }
 
+// IsValid reports whether f is a recognized aggregation function.
+func (f AggFunction) IsValid() bool {
+	switch f {
+	case AggAvg, AggMax, AggMin, AggSum, AggCount, AggLast:
+		return true
+	default:
+		return false
+	}
+}
+
 func (q AggregationQuery) Validate() error {
 	if q.TenantID == "" || q.CUCode == "" {
-		return errors.New("domain: aggregation query must specify tenant_id and cu_code")
+		return fmt.Errorf("domain: %w: aggregation query must specify tenant_id and cu_code", domain.ErrInvalidArgument)
 	}
 	if err := RequireNumericMetricID(q.MetricID); err != nil {
 		return err
 	}
 	if q.StartTime.IsZero() || q.EndTime.IsZero() {
-		return errors.New("domain: aggregation query time range cannot be zero")
+		return fmt.Errorf("domain: %w: aggregation query time range cannot be zero", domain.ErrInvalidArgument)
 	}
 	if q.StartTime.After(q.EndTime) {
-		return errors.New("domain: start_time cannot be after end_time")
+		return fmt.Errorf("domain: %w: start_time cannot be after end_time", domain.ErrInvalidArgument)
 	}
-	if q.Step <= 0 {
-		return errors.New("domain: aggregation step must be a positive duration")
+	if q.Step < time.Second {
+		return fmt.Errorf("domain: %w: aggregation step must be at least 1s", domain.ErrInvalidArgument)
 	}
 	if len(q.Functions) == 0 {
-		return errors.New("domain: aggregation query must specify at least one function")
+		return fmt.Errorf("domain: %w: aggregation query must specify at least one function", domain.ErrInvalidArgument)
+	}
+	for _, fn := range q.Functions {
+		if !fn.IsValid() {
+			return fmt.Errorf("domain: %w: unsupported aggregation function %q", domain.ErrInvalidArgument, fn)
+		}
 	}
 	return nil
 }

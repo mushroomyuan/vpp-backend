@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mushroomyuan/vpp-backend/telemetry/application/types"
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/model"
 	"github.com/mushroomyuan/vpp-backend/telemetry/domain/port"
 )
@@ -105,11 +106,19 @@ func TestQueryTelemetry_RangePolicy(t *testing.T) {
 	_, err = h3.Handle(ctx, QueryTelemetry{
 		TenantID: "", CUCode: "c", StartTime: start, EndTime: end,
 	})
-	if err == nil {
-		t.Fatal("want domain validation error")
+	if !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("want ErrInvalidArgument, got %v", err)
 	}
 	if repo3.called {
 		t.Fatal("should not call repo on invalid condition")
+	}
+
+	// Zero start/end must fail validation before hitting range policy or repo.
+	_, err = h3.Handle(ctx, QueryTelemetry{
+		TenantID: "t", CUCode: "c", StartTime: time.Time{}, EndTime: end,
+	})
+	if !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("zero start time: got %v, want ErrInvalidArgument", err)
 	}
 }
 
@@ -146,6 +155,17 @@ func TestQueryAggregation_RangeAndValidate(t *testing.T) {
 	})
 	if err != nil || !repo.called || repo.q.Functions[0] != model.AggMax {
 		t.Fatalf("err=%v called=%v q=%+v", err, repo.called, repo.q)
+	}
+
+	// Excessive bucket count (30d / 1s > 10000) must be rejected.
+	repo.called = false
+	_, err = h2.Handle(ctx, QueryAggregation{
+		TenantID: "t", CUCode: "c", MetricID: "electrical.active_power.v1",
+		StartTime: start, EndTime: start.Add(24 * time.Hour),
+		Step: time.Second, Functions: []model.AggFunction{model.AggAvg},
+	})
+	if !errors.Is(err, domain.ErrInvalidArgument) || repo.called {
+		t.Fatalf("excessive buckets: err=%v called=%v", err, repo.called)
 	}
 }
 
@@ -222,5 +242,36 @@ func TestGetSnapshots_FiltersMetricsAndSkipsMissingCUs(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid metric id") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSnapshotQueries_InputValidation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := &stubSnapshotRepo{}
+
+	gs := getSnapshotHandler{snapshotRepo: repo}
+	if _, err := gs.Handle(ctx, GetSnapshot{TenantID: "", CUCode: "cu-1"}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("empty tenant: %v", err)
+	}
+	if _, err := gs.Handle(ctx, GetSnapshot{TenantID: "t", CUCode: ""}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("empty cu: %v", err)
+	}
+	if _, err := gs.Handle(ctx, GetSnapshot{TenantID: "t", CUCode: "cu-1", StaleAge: -time.Second}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("negative stale age: %v", err)
+	}
+
+	gfs := getFleetSnapshotHandler{snapshotRepo: repo}
+	if _, err := gfs.Handle(ctx, GetFleetSnapshot{TenantID: ""}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("fleet empty tenant: %v", err)
+	}
+	if _, err := gfs.Handle(ctx, GetFleetSnapshot{TenantID: "*"}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("fleet glob wildcard tenant: %v", err)
+	}
+	if _, err := gfs.Handle(ctx, GetFleetSnapshot{TenantID: "t:other"}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("fleet separator tenant: %v", err)
+	}
+	if _, err := gfs.Handle(ctx, GetFleetSnapshot{TenantID: "t", StaleAge: -time.Second}); !errors.Is(err, domain.ErrInvalidArgument) {
+		t.Fatalf("fleet negative stale age: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/mushroomyuan/vpp-backend/api/contracts"
+	"github.com/mushroomyuan/vpp-backend/telemetry/domain"
 )
 
 // MetricType distinguishes continuous measurements from discrete state values.
@@ -51,11 +52,11 @@ func NewMetricWithQuality(metricID string, value float64, typ MetricType, qualit
 func RequireNumericMetricID(raw string) error {
 	id, err := contracts.ParseMetricID(raw)
 	if err != nil {
-		return fmt.Errorf("invalid metric id: %w", err)
+		return fmt.Errorf("%w: invalid metric id: %v", domain.ErrInvalidArgument, err)
 	}
 	desc, ok := contracts.LookupMetric(id)
 	if !ok || desc.ValueKind != contracts.ValueKindFloat64 {
-		return fmt.Errorf("invalid metric id %q: only numeric canonical metrics are accepted", raw)
+		return fmt.Errorf("%w: invalid metric id %q: only numeric canonical metrics are accepted", domain.ErrInvalidArgument, raw)
 	}
 	return nil
 }
@@ -67,12 +68,12 @@ func (m Metric) Validate() error {
 	switch m.Quality {
 	case QualityGood, QualityBad, QualityUncertain:
 	default:
-		return fmt.Errorf("domain: invalid quality status")
+		return fmt.Errorf("domain: %w: invalid quality status", domain.ErrInvalidArgument)
 	}
 	switch m.Type {
 	case Analog, Discrete:
 	default:
-		return fmt.Errorf("domain: invalid metric type")
+		return fmt.Errorf("domain: %w: invalid metric type", domain.ErrInvalidArgument)
 	}
 	return nil
 }
